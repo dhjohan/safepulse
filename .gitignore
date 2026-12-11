@@ -1,0 +1,50 @@
+# Secrets and local configuration
+.env*
+!.env.example
+!.env.*.example
+**/.mcp.json
+**/.claude/settings.local.json
+**/.cursor/mcp.json
+**/.vscode/mcp.json
+.safepulse/
+
+# Local tooling and virtual environments
+.tools/
+.venv/
+.pre-commit-cache/
+
+# IDE and operating system artifacts
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs and temporary files
+*.log
+logs/
+tmp/
+temp/
+*.tmp
+
+# Dependencies, builds, and coverage
+node_modules/
+dist/
+build/
+out/
+coverage/
+.turbo/
+.cache/
+
+# Local databases and durable runtime state
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal

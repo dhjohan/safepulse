@@ -1,0 +1,6 @@
+title = "SafePulse secret scanning"
+
+# Keep the maintained upstream rules. Any future exception must identify one
+# benign value or fixture; repository-wide and path-wide bypasses are forbidden.
+[extend]
+useDefault = true
