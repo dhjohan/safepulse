@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@safepulse/fingerprint": ["./src/index.ts"],
+      "@safepulse/fingerprint/node": ["./src/node-digest.ts"],
+      "@safepulse/schema": ["../schema/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"]
+}
