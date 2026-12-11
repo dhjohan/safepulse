@@ -11,7 +11,7 @@ export default [
       '.tools/**',
       '.venv/**',
       '.pnpm-store/**',
-      'dist/**',
+      '**/dist/**',
       'build/**',
       'coverage/**',
       'node_modules/**',
@@ -19,6 +19,16 @@ export default [
     ],
   },
   js.configs.recommended,
+  {
+    name: 'safepulse/node-script-globals',
+    files: ['**/*.mjs', '**/*.js'],
+    languageOptions: {
+      globals: {
+        process: 'readonly',
+        console: 'readonly',
+      },
+    },
+  },
   ...tseslint.configs.strictTypeChecked.map(toTypeCheckedConfiguration),
   ...tseslint.configs.stylisticTypeChecked.map(toTypeCheckedConfiguration),
   {

@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "fromState": {
+      "type": "string",
+      "enum": [
+        "INTENT_PREPARED",
+        "DISPATCHED",
+        "FAILED_SAFE",
+        "COMMITTED",
+        "UNKNOWN_OUTCOME",
+        "RECONCILED_COMMIT",
+        "RECONCILED_ABSENT",
+        "NEEDS_HUMAN_RESOLUTION",
+        "ABORTED"
+      ]
+    },
+    "toState": {
+      "type": "string",
+      "enum": [
+        "INTENT_PREPARED",
+        "DISPATCHED",
+        "FAILED_SAFE",
+        "COMMITTED",
+        "UNKNOWN_OUTCOME",
+        "RECONCILED_COMMIT",
+        "RECONCILED_ABSENT",
+        "NEEDS_HUMAN_RESOLUTION",
+        "ABORTED"
+      ]
+    },
+    "occurredAt": {
+      "type": "string",
+      "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$"
+    },
+    "reasonCode": {
+      "type": "string",
+      "enum": [
+        "DISPATCH_REQUESTED",
+        "PRE_DISPATCH_POLICY_DENIED",
+        "CRASH_INTERRUPTED",
+        "CANCELLED_IN_FLIGHT",
+        "COMMAND_FAILED_NONZERO",
+        "DISPATCH_SUCCEEDED",
+        "RECONCILED_COMMIT_OBSERVED",
+        "RECONCILED_ABSENT_OBSERVED",
+        "RECONCILIATION_INCONCLUSIVE",
+        "HUMAN_RESOLUTION_REQUIRED",
+        "PARTIAL_TARGET_OUTCOME",
+        "HUMAN_RESOLVED",
+        "RETRY_AUTHORIZED_BY_OPERATOR",
+        "ABORTED_BY_OPERATOR"
+      ]
+    },
+    "reasonDetail": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[\\x20-\\x7E]*$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "fromState",
+    "toState",
+    "occurredAt",
+    "reasonCode",
+    "reasonDetail"
+  ],
+  "additionalProperties": false,
+  "$id": "https://safepulse.dev/contracts/transition-v1.schema.json",
+  "title": "SafePulse intent state transition contract version 1",
+  "description": "The frozen legal transition matrix for intent contract version 1. A transition is legal only when the matrix permits the pair; timestamp monotonicity and evidence requirements are enforced separately and are documented in docs/contracts/intent-v1.md.",
+  "x-safepulse": {
+    "schemaVersion": 1,
+    "states": [
+      "INTENT_PREPARED",
+      "DISPATCHED",
+      "FAILED_SAFE",
+      "COMMITTED",
+      "UNKNOWN_OUTCOME",
+      "RECONCILED_COMMIT",
+      "RECONCILED_ABSENT",
+      "NEEDS_HUMAN_RESOLUTION",
+      "ABORTED"
+    ],
+    "terminalStates": [
+      "FAILED_SAFE",
+      "COMMITTED",
+      "RECONCILED_COMMIT",
+      "RECONCILED_ABSENT",
+      "ABORTED"
+    ],
+    "legalTransitions": {
+      "INTENT_PREPARED": [
+        "DISPATCHED",
+        "FAILED_SAFE",
+        "UNKNOWN_OUTCOME"
+      ],
+      "DISPATCHED": [
+        "COMMITTED",
+        "UNKNOWN_OUTCOME"
+      ],
+      "FAILED_SAFE": [],
+      "COMMITTED": [],
+      "UNKNOWN_OUTCOME": [
+        "RECONCILED_COMMIT",
+        "RECONCILED_ABSENT",
+        "NEEDS_HUMAN_RESOLUTION"
+      ],
+      "RECONCILED_COMMIT": [],
+      "RECONCILED_ABSENT": [],
+      "NEEDS_HUMAN_RESOLUTION": [
+        "RECONCILED_COMMIT",
+        "ABORTED"
+      ],
+      "ABORTED": []
+    },
+    "targetAggregatePrecedence": [
+      {
+        "match": "any needs-human-resolution",
+        "state": "NEEDS_HUMAN_RESOLUTION"
+      },
+      {
+        "match": "any unknown-outcome",
+        "state": "UNKNOWN_OUTCOME"
+      },
+      {
+        "match": "any dispatched",
+        "state": "DISPATCHED"
+      },
+      {
+        "match": "any intent-prepared",
+        "state": "INTENT_PREPARED"
+      },
+      {
+        "match": "all failed-safe",
+        "state": "FAILED_SAFE"
+      },
+      {
+        "match": "all aborted",
+        "state": "ABORTED"
+      },
+      {
+        "match": "all committed with at least one reconciled-commit",
+        "state": "RECONCILED_COMMIT"
+      },
+      {
+        "match": "all directly committed",
+        "state": "COMMITTED"
+      },
+      {
+        "match": "all reconciled-absent",
+        "state": "RECONCILED_ABSENT"
+      },
+      {
+        "match": "mixed terminal outcomes",
+        "state": "PARTIAL_TARGET_OUTCOME"
+      }
+    ],
+    "evidenceBound": 8
+  }
+}

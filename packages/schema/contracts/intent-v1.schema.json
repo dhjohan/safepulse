@@ -1,0 +1,719 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "intentId": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+    },
+    "operation": {
+      "type": "string",
+      "enum": [
+        "create-pull-request",
+        "push-git-refs",
+        "apply-kubernetes-manifest",
+        "delete-kubernetes-resource"
+      ]
+    },
+    "surface": {
+      "type": "string",
+      "enum": [
+        "mcp",
+        "cli",
+        "http"
+      ]
+    },
+    "adapter": {
+      "type": "string",
+      "enum": [
+        "github",
+        "git",
+        "kubernetes"
+      ]
+    },
+    "agent": {
+      "type": "object",
+      "properties": {
+        "identityId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+        },
+        "identityKind": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "operator",
+            "system"
+          ]
+        },
+        "displayName": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^[\\x20-\\x7E]*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "identityId",
+        "identityKind",
+        "displayName"
+      ],
+      "additionalProperties": false
+    },
+    "payload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "storage": {
+              "type": "string",
+              "const": "none"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "storage",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "storage": {
+              "type": "string",
+              "const": "redacted"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "redactionPolicyVersion": {
+              "type": "number",
+              "const": 1
+            }
+          },
+          "required": [
+            "storage",
+            "sha256",
+            "redactionPolicyVersion"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "targets": {
+      "minItems": 1,
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "targetId": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+          },
+          "naturalKey": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$"
+          },
+          "targetState": {
+            "type": "string",
+            "enum": [
+              "INTENT_PREPARED",
+              "DISPATCHED",
+              "FAILED_SAFE",
+              "COMMITTED",
+              "UNKNOWN_OUTCOME",
+              "RECONCILED_COMMIT",
+              "RECONCILED_ABSENT",
+              "NEEDS_HUMAN_RESOLUTION",
+              "ABORTED"
+            ]
+          },
+          "payloadSha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "anchorRef": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 8,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidenceRefs": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 96,
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+            }
+          }
+        },
+        "required": [
+          "targetId",
+          "naturalKey",
+          "targetState",
+          "payloadSha256",
+          "anchorRef",
+          "evidenceRefs"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "INTENT_PREPARED",
+        "DISPATCHED",
+        "FAILED_SAFE",
+        "COMMITTED",
+        "UNKNOWN_OUTCOME",
+        "RECONCILED_COMMIT",
+        "RECONCILED_ABSENT",
+        "NEEDS_HUMAN_RESOLUTION",
+        "ABORTED"
+      ]
+    },
+    "stateReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "DISPATCH_REQUESTED",
+            "PRE_DISPATCH_POLICY_DENIED",
+            "CRASH_INTERRUPTED",
+            "CANCELLED_IN_FLIGHT",
+            "COMMAND_FAILED_NONZERO",
+            "DISPATCH_SUCCEEDED",
+            "RECONCILED_COMMIT_OBSERVED",
+            "RECONCILED_ABSENT_OBSERVED",
+            "RECONCILIATION_INCONCLUSIVE",
+            "HUMAN_RESOLUTION_REQUIRED",
+            "PARTIAL_TARGET_OUTCOME",
+            "HUMAN_RESOLVED",
+            "RETRY_AUTHORIZED_BY_OPERATOR",
+            "ABORTED_BY_OPERATOR"
+          ]
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^[\\x20-\\x7E]*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "detail"
+      ],
+      "additionalProperties": false
+    },
+    "createdAt": {
+      "type": "string",
+      "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$"
+    },
+    "updatedAt": {
+      "type": "string",
+      "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$"
+    },
+    "dispatch": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "dispatchedAt": {
+              "type": "string",
+              "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$"
+            },
+            "adapter": {
+              "type": "string",
+              "enum": [
+                "github",
+                "git",
+                "kubernetes"
+              ]
+            },
+            "surface": {
+              "type": "string",
+              "enum": [
+                "mcp",
+                "cli",
+                "http"
+              ]
+            }
+          },
+          "required": [
+            "dispatchedAt",
+            "adapter",
+            "surface"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supersedesIntentId": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supersededByIntentId": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "retryAuthorization": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "authorizationId": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 64,
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+            },
+            "originalIntentId": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 64,
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+            },
+            "originalTargetNaturalKeys": {
+              "minItems": 1,
+              "maxItems": 32,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 128,
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$"
+              }
+            },
+            "operatorId": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 64,
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+            },
+            "authorizedAt": {
+              "type": "string",
+              "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$"
+            },
+            "justification": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "^[\\x20-\\x7E]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "supersedingIntentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 64,
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "authorizationId",
+            "originalIntentId",
+            "originalTargetNaturalKeys",
+            "operatorId",
+            "authorizedAt",
+            "justification",
+            "supersedingIntentId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "evidence": {
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "evidenceId": {
+                "type": "string",
+                "minLength": 8,
+                "maxLength": 64,
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+              },
+              "kind": {
+                "type": "string",
+                "const": "commit"
+              },
+              "adapter": {
+                "type": "string",
+                "enum": [
+                  "github",
+                  "git",
+                  "kubernetes"
+                ]
+              },
+              "observedAt": {
+                "type": "string",
+                "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$"
+              },
+              "evidenceDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "upstreamResourceId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "provenance": {
+                "type": "string",
+                "enum": [
+                  "AUTOMATED_PROBE",
+                  "HUMAN_CONFIRMATION"
+                ]
+              },
+              "anchorRef": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "evidenceId",
+              "kind",
+              "adapter",
+              "observedAt",
+              "evidenceDigest",
+              "upstreamResourceId",
+              "provenance",
+              "anchorRef"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "evidenceId": {
+                "type": "string",
+                "minLength": 8,
+                "maxLength": 64,
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+              },
+              "kind": {
+                "type": "string",
+                "const": "absence"
+              },
+              "adapter": {
+                "type": "string",
+                "enum": [
+                  "github",
+                  "git",
+                  "kubernetes"
+                ]
+              },
+              "probedAt": {
+                "type": "string",
+                "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$"
+              },
+              "absenceClassification": {
+                "type": "string",
+                "enum": [
+                  "NOT_FOUND",
+                  "RESOURCE_ABSENT",
+                  "REF_NOT_FOUND",
+                  "EMPTY_LIST"
+                ]
+              },
+              "evidenceDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "anchorRef": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "evidenceId",
+              "kind",
+              "adapter",
+              "probedAt",
+              "absenceClassification",
+              "evidenceDigest",
+              "anchorRef"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "evidenceId": {
+                "type": "string",
+                "minLength": 8,
+                "maxLength": 64,
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+              },
+              "kind": {
+                "type": "string",
+                "const": "inconclusive"
+              },
+              "adapter": {
+                "type": "string",
+                "enum": [
+                  "github",
+                  "git",
+                  "kubernetes"
+                ]
+              },
+              "probedAt": {
+                "type": "string",
+                "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "RATE_LIMITED_429",
+                  "TIMEOUT",
+                  "SOCKET_RESET",
+                  "UNAUTHORIZED_OR_FORBIDDEN",
+                  "PERMISSION_DENIED",
+                  "STALE_RESPONSE",
+                  "MISSING_REQUIRED_ANCHOR",
+                  "RECONCILER_FAILURE"
+                ]
+              },
+              "upstreamStatus": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 599
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "anchorRef": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "evidenceId",
+              "kind",
+              "adapter",
+              "probedAt",
+              "reason",
+              "upstreamStatus",
+              "anchorRef"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "resolution": {
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "resolutionId": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+          },
+          "operatorId": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+          },
+          "resolvedAt": {
+            "type": "string",
+            "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "RECONCILED_COMMIT",
+              "ABORTED"
+            ]
+          },
+          "justification": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "pattern": "^[\\x20-\\x7E]*$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidenceRefs": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 96,
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+            }
+          }
+        },
+        "required": [
+          "resolutionId",
+          "operatorId",
+          "resolvedAt",
+          "outcome",
+          "justification",
+          "evidenceRefs"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "version",
+    "intentId",
+    "operation",
+    "surface",
+    "adapter",
+    "agent",
+    "payload",
+    "targets",
+    "state",
+    "stateReason",
+    "createdAt",
+    "updatedAt",
+    "dispatch",
+    "supersedesIntentId",
+    "supersededByIntentId",
+    "retryAuthorization",
+    "evidence",
+    "resolution"
+  ],
+  "additionalProperties": false,
+  "$id": "https://safepulse.dev/contracts/intent-v1.schema.json",
+  "title": "SafePulse intent record contract version 1",
+  "description": "Versioned metadata about one intended external mutation. Records carry no raw payload, no credentials, and no arbitrary metadata bags. Reconciliation and resolution fields are read-only observations plus bounded references."
+}

@@ -6,3 +6,4 @@ dist/
 build/
 coverage/
 pnpm-lock.yaml
+packages/schema/contracts/*.json
