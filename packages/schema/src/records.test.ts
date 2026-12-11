@@ -76,8 +76,10 @@ describe('intent record validation', () => {
       'labels',
     ];
     for (const field of forbidden) {
-      expectFailure(
+      expectFailureCode(
         parseIntentRecord({ ...preparedSingleTargetIntent(), [field]: 'secret-material' }),
+        'E_SCHEMA_VALIDATION',
+        `field ${field} must be rejected`,
       );
     }
   });
@@ -162,6 +164,7 @@ describe('timestamp rules', () => {
       }),
     );
     expect(Object.keys(error.details)).toContain('$.updatedAt');
+    expect(error.details['$.updatedAt']).toBe('custom');
   });
 });
 

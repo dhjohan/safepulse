@@ -10,7 +10,7 @@ import { strict as assert } from 'node:assert';
 import { describe, expect, test } from 'vitest';
 
 import { FIXTURE_INSTANTS } from '../test/fixtures.js';
-import { expectFailure, expectSuccess } from '../test/results.js';
+import { expectFailure, expectSchemaRejection, expectSuccess } from '../test/results.js';
 import { unknownSingleTargetIntent } from '../test/fixtures.js';
 import { SCHEMA_ERROR_CODES, type SchemaError, type SchemaErrorCode } from './errors.js';
 import {
@@ -119,9 +119,8 @@ describe('error construction bounds', () => {
 describe('validation errors', () => {
   test('a validation failure names the failing path, never the value', () => {
     const parsed = ErrorDetailsSchema.safeParse({ bad: 1 });
-    const error = parsed.success
-      ? createSchemaError({ code: 'E_SCHEMA_VALIDATION', message: 'bounded' })
-      : createValidationError(parsed.error);
+    expect(parsed.success).toBe(false);
+    const error = createValidationError(expectSchemaRejection(parsed));
     assert.equal(error.code, 'E_SCHEMA_VALIDATION');
     assert.equal(serializeSchemaError(error).includes('at '), false);
   });

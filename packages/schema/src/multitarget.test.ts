@@ -154,27 +154,6 @@ describe('retry authorization', () => {
       false,
     );
 
-    buildSupersedingIntent({
-      authorization,
-      originalIntent: original,
-      intentId: FIXTURE_IDS.retryIntent,
-      operation: original.operation,
-      surface: original.surface,
-      agent: original.agent,
-      payload: original.payload,
-      targets: [
-        {
-          targetId: 'target-pr-retry-0001',
-          naturalKey: FIXTURE_NATURAL_KEYS.pullRequest,
-          targetState: 'INTENT_PREPARED',
-          payloadSha256: null,
-          anchorRef: null,
-          evidenceRefs: [],
-        },
-      ],
-      createdAt: FIXTURE_INSTANTS.retryCreated,
-    });
-
     const supersedingIntent = expectSuccess(
       buildSupersedingIntent({
         authorization,

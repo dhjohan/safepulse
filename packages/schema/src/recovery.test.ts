@@ -30,6 +30,7 @@ import {
   reconcileAbsent,
   reconcileCommit,
 } from './transitions.js';
+import { AbsenceEvidenceSchema, parseIntentRecord } from './records.js';
 
 describe('dispatch lifecycle', () => {
   test('a prepared intent dispatches and records the dispatch instant', () => {
@@ -223,6 +224,18 @@ describe('verification evidence', () => {
     );
     assert.equal(result.state, 'RECONCILED_ABSENT');
     assert.equal(result.stateReason.code, 'RECONCILED_ABSENT_OBSERVED');
+  });
+
+  test('absent evidence must be an absence classification, not a guess', () => {
+    const guessed = {
+      ...absenceEvidenceFixture(),
+      absenceClassification: 'PROBABLY_GONE',
+    };
+    expectFailure(parseIntentRecord(guessed));
+    // The record-level rejection alone is not enough: the evidence contract
+    // itself must refuse a classification that is not in the frozen vocabulary,
+    // otherwise any object could be smuggled in as proven absence.
+    assert.equal(AbsenceEvidenceSchema.safeParse(guessed).success, false);
   });
 
   test('commit evidence without an anchor reference is rejected', () => {

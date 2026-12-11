@@ -21,7 +21,7 @@ import {
   reconcileAbsent,
   reconcileCommit,
 } from './transitions.js';
-import { InconclusiveEvidenceSchema, parseIntentRecord } from './records.js';
+import { InconclusiveEvidenceSchema } from './records.js';
 
 function isInconclusiveEvidence(value: unknown): boolean {
   return InconclusiveEvidenceSchema.safeParse(value).success;
@@ -167,10 +167,7 @@ describe('inconclusive evidence', () => {
       ...inconclusiveEvidenceFixture('RATE_LIMITED_429', 429),
       body: 'rate limit exceeded for user',
     };
-    assert.equal(
-      parseIntentRecord({ ...unknownSingleTargetIntent(), evidence: [evidence] }).ok,
-      false,
-    );
+    assert.equal(isInconclusiveEvidence(evidence), false);
   });
 });
 
