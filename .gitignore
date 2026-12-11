@@ -37,6 +37,7 @@ out/
 coverage/
 .turbo/
 .cache/
+*.tsbuildinfo
 
 # Local databases and durable runtime state
 *.db

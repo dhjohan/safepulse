@@ -1,0 +1,8 @@
+.tools/
+.venv/
+.pnpm-store/
+node_modules/
+dist/
+build/
+coverage/
+pnpm-lock.yaml
