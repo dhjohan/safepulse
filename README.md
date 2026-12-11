@@ -47,10 +47,10 @@ Agent / subagent
 
 Interception surfaces:
 
-| Surface | Purpose |
-| :--- | :--- |
-| MCP proxy | Transparent stdio and Streamable HTTP forwarding with manifest overrides. |
-| CLI shims | PATH interception for `gh`, `git`, `kubectl`, and similar tools, executing raw argv arrays. |
+| Surface              | Purpose                                                                                                       |
+| :------------------- | :------------------------------------------------------------------------------------------------------------ |
+| MCP proxy            | Transparent stdio and Streamable HTTP forwarding with manifest overrides.                                     |
+| CLI shims            | PATH interception for `gh`, `git`, `kubectl`, and similar tools, executing raw argv arrays.                   |
 | HTTP(S) egress proxy | Destination tracking and method/path inspection; payload-level HTTPS inspection only when explicitly enabled. |
 
 The `ledgerd` daemon owns the durable SQLite WAL ledger, natural-key locking across subagents, dispatch, crash recovery, pluggable read-only reconcilers, and the human escalation queue. The daemon and its database are intended to live outside the agent's writable sandbox.
@@ -78,14 +78,27 @@ This roadmap is directional and is not a release commitment.
 
 ## Development
 
-The toolchain is not yet established. Once the first implementation milestone lands, this section will list exact setup, build, lint, typecheck, and test commands.
+SafePulse uses a strict pnpm workspace with Node.js and TypeScript. The toolchain is established; no release or install is published yet.
 
 ```sh
 git clone https://github.com/dhjohan/safepulse.git
 cd safepulse
 ```
 
-Repository rules, architecture boundaries, and verification commands are documented in [AGENTS.md](AGENTS.md).
+Local verification commands:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm format:check
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm run build
+pnpm run test:integration
+pnpm audit --audit-level=high
+```
+
+Exact launcher preparation, repository hooks, secret scanning, workflow validation, architecture boundaries, and Git discipline are documented in [AGENTS.md](AGENTS.md).
 
 ## Contributing
 

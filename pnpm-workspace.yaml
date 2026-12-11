@@ -1,0 +1,13 @@
+packages:
+  - 'packages/*'
+
+storeDir: .tools/pnpm-store
+minimumReleaseAge: 10080
+minimumReleaseAgeStrict: true
+blockExoticSubdeps: true
+saveExact: true
+resolutionMode: highest
+dedupeDirectDeps: true
+strictPeerDependencies: true
+verifyStoreIntegrity: true
+engineStrict: true

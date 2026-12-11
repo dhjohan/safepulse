@@ -1,0 +1,106 @@
+name: Quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  COREPACK_HOME: ${{ github.workspace }}/.tools/corepack
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
+
+jobs:
+  quality:
+    name: Quality (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Resolve pinned pnpm
+        run: corepack install
+
+      - name: Add pinned pnpm to PATH
+        run: echo "$COREPACK_HOME/v1/pnpm/12.29.0" >> "$GITHUB_PATH"
+        shell: bash
+
+      - name: Show runtime versions
+        run: |
+          node --version
+          pnpm --version
+
+      - name: Install dependencies with frozen lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Check formatting
+        run: pnpm run format:check
+
+      - name: Lint with zero warnings
+        run: pnpm run lint
+
+      - name: Typecheck strict sources
+        run: pnpm run typecheck
+
+      - name: Run unit tests
+        run: pnpm run test
+
+      - name: Build package
+        run: pnpm run build
+
+      - name: Run built-artifact integration tests
+        run: pnpm run test:integration
+
+      - name: Verify clean workspace
+        shell: bash
+        run: |
+          if [[ -n "$(git status --porcelain)" ]]; then
+            echo "Build or tests changed tracked files:" >&2
+            git status --porcelain >&2
+            exit 1
+          fi
+
+  dependency-audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Resolve pinned pnpm
+        run: corepack install
+
+      - name: Add pinned pnpm to PATH
+        run: echo "$COREPACK_HOME/v1/pnpm/12.29.0" >> "$GITHUB_PATH"
+        shell: bash
+
+      - name: Show pnpm version
+        run: pnpm --version
+
+      - name: Audit dependencies
+        run: pnpm audit --audit-level=high

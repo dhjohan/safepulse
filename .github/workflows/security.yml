@@ -64,5 +64,5 @@ jobs:
           fail-on-scopes: runtime, development
           vulnerability-check: true
           license-check: true
-          allow-licenses: Apache-2.0, BSD-2-Clause, BSD-3-Clause, CC0-1.0, ISC, MIT, MPL-2.0, Python-2.0
+          allow-licenses: Apache-2.0, BlueOak-1.0.0, BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, CC0-1.0, ISC, MIT, MPL-2.0, Python-2.0
           comment-summary-in-pr: never
