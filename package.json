@@ -7,9 +7,9 @@
     "node": ">=22.13.0 <23"
   },
   "scripts": {
-    "build": "pnpm --filter @safepulse/core build",
+    "build": "pnpm --recursive --if-present build",
     "lint": "eslint . --max-warnings=0",
-    "typecheck": "tsc -p tsconfig.json --noEmit && pnpm --filter @safepulse/core typecheck",
+    "typecheck": "tsc -p tsconfig.json --noEmit && pnpm --recursive --if-present typecheck",
     "test": "vitest run --config vitest.config.ts",
     "test:integration": "pnpm build && vitest run --config vitest.integration.config.ts",
     "format": "prettier --write .",
