@@ -14,7 +14,9 @@ import {
   FIXTURE_NATURAL_KEYS,
   absenceEvidenceFixture,
   commitEvidenceFixture,
+  dispatchedSingleTargetIntent,
   preparedMultiTargetIntent,
+  resolutionAbortFixture,
   resolutionCommitFixture,
   retryAuthorizationFixture,
   unknownSingleTargetIntent,
@@ -23,6 +25,7 @@ import { expectFailure, expectSuccess } from '../test/results.js';
 import {
   applyTargetEvidence,
   buildSupersedingIntent,
+  evaluateIntentCollision,
   evaluatePartialTargetOutcome,
   isRetryAuthorizedFor,
   markDispatched,
@@ -30,7 +33,7 @@ import {
   resolveHuman,
   validateRetryAuthorization,
 } from './transitions.js';
-import { targetStates } from './targets.js';
+import { targetNaturalKeys, targetStates } from './targets.js';
 
 function unknownMultiTargetIntent(): ReturnType<typeof preparedMultiTargetIntent> {
   const dispatched = markDispatched(preparedMultiTargetIntent(), {
@@ -141,6 +144,62 @@ describe('multi-target outcomes', () => {
 });
 
 describe('retry authorization', () => {
+  test('a committed target stays blocked after an operator aborts a partial outcome', () => {
+    const unknown = unknownMultiTargetIntent();
+    const committed = expectSuccess(
+      applyTargetEvidence(unknown, {
+        naturalKey: FIXTURE_NATURAL_KEYS.pushBranch,
+        evidence: {
+          ...commitEvidenceFixture(),
+          evidenceId: 'evidence-multitarget-commit-0003',
+          adapter: 'git',
+        },
+        occurredAt: FIXTURE_INSTANTS.resolved,
+      }),
+    );
+    const partial = expectSuccess(
+      applyTargetEvidence(committed, {
+        naturalKey: FIXTURE_NATURAL_KEYS.applyManifest,
+        evidence: {
+          ...absenceEvidenceFixture(),
+          evidenceId: 'evidence-multitarget-absence-0003',
+          adapter: 'git',
+          absenceClassification: 'REF_NOT_FOUND',
+        },
+        occurredAt: FIXTURE_INSTANTS.aborted,
+      }),
+    );
+    const aborted = expectSuccess(
+      resolveHuman(partial, {
+        resolution: resolutionAbortFixture(),
+        occurredAt: FIXTURE_INSTANTS.later,
+      }),
+    );
+    const authorization = {
+      ...retryAuthorizationFixture(aborted),
+      originalTargetNaturalKeys: [
+        FIXTURE_NATURAL_KEYS.pushBranch,
+        FIXTURE_NATURAL_KEYS.applyManifest,
+      ],
+      authorizedAt: FIXTURE_INSTANTS.later,
+    };
+
+    assert.equal(aborted.state, 'ABORTED');
+    assert.equal(
+      expectFailure(
+        evaluateIntentCollision(aborted, [FIXTURE_NATURAL_KEYS.pushBranch], authorization),
+      ).code,
+      'E_ALREADY_COMMITTED',
+    );
+    assert.equal(
+      expectFailure(evaluateIntentCollision(aborted, [FIXTURE_NATURAL_KEYS.applyManifest])).code,
+      'E_RETRY_NOT_AUTHORIZED',
+    );
+    expectSuccess(
+      evaluateIntentCollision(aborted, [FIXTURE_NATURAL_KEYS.applyManifest], authorization),
+    );
+  });
+
   test('an authorization licenses a new intent without reopening the original', () => {
     const original = unknownSingleTargetIntent();
     const authorization = retryAuthorizationFixture(original);
@@ -183,6 +242,101 @@ describe('retry authorization', () => {
     assert.equal(original.state, 'UNKNOWN_OUTCOME');
     assert.equal(original.supersededByIntentId, null);
     assert.equal(original.retryAuthorization, null);
+  });
+
+  test('an authorization can license a subset of the original targets', () => {
+    const original = unknownMultiTargetIntent();
+    const authorization = {
+      ...retryAuthorizationFixture(original),
+      originalTargetNaturalKeys: [
+        FIXTURE_NATURAL_KEYS.pushBranch,
+        FIXTURE_NATURAL_KEYS.applyManifest,
+      ],
+    };
+
+    const superseding = expectSuccess(
+      buildSupersedingIntent({
+        authorization,
+        originalIntent: original,
+        intentId: FIXTURE_IDS.retryIntent,
+        operation: original.operation,
+        surface: original.surface,
+        agent: original.agent,
+        payload: original.payload,
+        targets: [
+          {
+            targetId: 'target-subset-retry-0001',
+            naturalKey: FIXTURE_NATURAL_KEYS.pushBranch,
+            targetState: 'INTENT_PREPARED',
+            payloadSha256: null,
+            anchorRef: null,
+            evidenceRefs: [],
+          },
+        ],
+        createdAt: FIXTURE_INSTANTS.retryCreated,
+      }),
+    );
+
+    expect(targetNaturalKeys(superseding)).toEqual([FIXTURE_NATURAL_KEYS.pushBranch]);
+  });
+
+  test('a retry authorization must name the new intent', () => {
+    const original = unknownSingleTargetIntent();
+    const authorization = {
+      ...retryAuthorizationFixture(original),
+      supersedingIntentId: null,
+    };
+    const result = buildSupersedingIntent({
+      authorization,
+      originalIntent: original,
+      intentId: FIXTURE_IDS.retryIntent,
+      operation: original.operation,
+      surface: original.surface,
+      agent: original.agent,
+      payload: original.payload,
+      targets: [
+        {
+          targetId: 'target-pr-retry-0001',
+          naturalKey: FIXTURE_NATURAL_KEYS.pullRequest,
+          targetState: 'INTENT_PREPARED',
+          payloadSha256: null,
+          anchorRef: null,
+          evidenceRefs: [],
+        },
+      ],
+      createdAt: FIXTURE_INSTANTS.retryCreated,
+    });
+    assert.equal(expectFailure(result).code, 'E_RETRY_NOT_AUTHORIZED');
+  });
+
+  test('stale or in-flight retry authorization cannot bypass collision blocks', () => {
+    const original = unknownSingleTargetIntent();
+    const staleAuthorization = {
+      ...retryAuthorizationFixture(original),
+      authorizedAt: FIXTURE_INSTANTS.created,
+    };
+    assert.equal(
+      expectFailure(
+        validateRetryAuthorization({ authorization: staleAuthorization, originalIntent: original }),
+      ).code,
+      'E_RETRY_NOT_AUTHORIZED',
+    );
+
+    const dispatched = dispatchedSingleTargetIntent();
+    const inFlightAuthorization = {
+      ...retryAuthorizationFixture(dispatched),
+      authorizedAt: FIXTURE_INSTANTS.later,
+    };
+    assert.equal(
+      expectFailure(
+        evaluateIntentCollision(
+          dispatched,
+          [FIXTURE_NATURAL_KEYS.pullRequest],
+          inFlightAuthorization,
+        ),
+      ).code,
+      'E_INTENT_COLLISION_UNKNOWN_OUTCOME',
+    );
   });
 
   test('an invalid authorization cannot approve a retry or settle the original', () => {

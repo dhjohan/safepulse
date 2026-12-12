@@ -115,7 +115,6 @@ export {
 } from './targets.js';
 export {
   applyTargetEvidence,
-  applyTransition,
   buildSupersedingIntent,
   cancelInFlight,
   COLLISION_BLOCKERS,
@@ -152,12 +151,10 @@ export {
   type DetailRequest,
   type EvidenceRequest,
   type HumanResolutionRequest,
-  type IntentRecordChanges,
   type RetryAuthorizationRequest,
   type RetryGrant,
   type SupersedingIntentSpec,
   type TargetEvidenceRequest,
-  type TransitionRequest,
   type UnknownOutcomeCause,
   type UnknownOutcomeRequest,
 } from './transitions.js';

@@ -18,6 +18,7 @@ import {
   committedSingleTargetIntent,
   reconciledCommitIntent,
   preparedSingleTargetIntent,
+  unknownSingleTargetIntent,
 } from '../test/fixtures.js';
 import type { DomainResult } from '../src/errors.js';
 import { expectFailure, expectFailureCode } from '../test/results.js';
@@ -86,6 +87,39 @@ describe('intent record validation', () => {
 
   test('rejects untracked top-level fields', () => {
     expectFailure(parseIntentRecord({ ...preparedSingleTargetIntent(), surprise: true }));
+  });
+
+  test('rejects an aggregate outcome unsupported by target states', () => {
+    const unknown = unknownSingleTargetIntent();
+    const error = expectFailure(
+      parseIntentRecord({
+        ...unknown,
+        state: 'RECONCILED_ABSENT',
+        stateReason: { code: 'RECONCILED_ABSENT_OBSERVED', detail: null },
+      }),
+    );
+    expect(Object.keys(error.details)).toContain('$.state');
+  });
+
+  test('rejects reconciliation evidence that predates dispatch', () => {
+    const unknown = unknownSingleTargetIntent();
+    const error = expectFailure(
+      parseIntentRecord({
+        ...unknown,
+        evidence: [
+          {
+            evidenceId: 'evidence-stale-0001',
+            kind: 'absence',
+            adapter: 'github',
+            probedAt: '2026-01-05T09:00:01Z',
+            absenceClassification: 'NOT_FOUND',
+            evidenceDigest: FIXTURE_DIGESTS.absence,
+            anchorRef: 'anchor-preflight-0001',
+          },
+        ],
+      }),
+    );
+    expect(Object.keys(error.details)).toContain('$.evidence.0');
   });
 });
 

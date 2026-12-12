@@ -44,6 +44,7 @@ import {
   UpstreamStatusCodeSchema,
   UtcTimestampSchema,
 } from './identifiers.js';
+import { deriveIntentStateFromTargets } from './targets.js';
 
 /** Intent lifecycle states, shared by records, transitions, and contracts. */
 export const IntentStateSchema = z.enum(INTENT_STATES);
@@ -334,6 +335,50 @@ export const IntentRecordSchema = z
           path: ['updatedAt'],
         });
       }
+      if (
+        record.dispatch.adapter !== record.adapter ||
+        record.dispatch.surface !== record.surface
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'dispatch metadata must match the intent adapter and surface',
+          path: ['dispatch'],
+        });
+      }
+    }
+    if (
+      (record.state === 'DISPATCHED' || record.state === 'COMMITTED') &&
+      record.dispatch === null
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'dispatched and directly committed records require dispatch metadata',
+        path: ['dispatch'],
+      });
+    }
+    const aggregate = deriveIntentStateFromTargets(
+      record.targets.map((target) => target.targetState),
+    );
+    if (
+      aggregate.ok &&
+      aggregate.value.state !== record.state &&
+      record.stateReason.code !== 'HUMAN_RESOLVED'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'intent state must equal the aggregate target outcome',
+        path: ['state'],
+      });
+    }
+    if (
+      record.stateReason.code === 'HUMAN_RESOLVED' &&
+      record.resolution.at(-1)?.outcome !== record.state
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'a human aggregate override requires a matching resolution',
+        path: ['resolution'],
+      });
     }
     const evidenceIds = new Set(record.evidence.map((evidence) => evidence.evidenceId));
     if (evidenceIds.size !== record.evidence.length) {
@@ -361,16 +406,42 @@ export const IntentRecordSchema = z
     }
     for (const [index, target] of record.targets.entries()) {
       for (const [refIndex, ref] of target.evidenceRefs.entries()) {
-        if (!evidenceIds.has(ref)) {
+        const referencedEvidence = record.evidence.find((evidence) => evidence.evidenceId === ref);
+        if (referencedEvidence === undefined) {
           ctx.addIssue({
             code: 'custom',
             message: 'target evidence reference does not resolve',
+            path: ['targets', index, 'evidenceRefs', refIndex],
+          });
+          continue;
+        }
+        if (
+          (referencedEvidence.kind !== 'inconclusive' || referencedEvidence.anchorRef !== null) &&
+          (target.anchorRef === null || referencedEvidence.anchorRef !== target.anchorRef)
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'target evidence anchor does not match the target anchor',
             path: ['targets', index, 'evidenceRefs', refIndex],
           });
         }
       }
     }
     for (const [index, resolution] of record.resolution.entries()) {
+      if (!isTimestampNotBefore(resolution.resolvedAt, record.createdAt)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'resolution must not predate intent creation',
+          path: ['resolution', index, 'resolvedAt'],
+        });
+      }
+      if (!isTimestampNotBefore(record.updatedAt, resolution.resolvedAt)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'resolution must not postdate the record update',
+          path: ['resolution', index, 'resolvedAt'],
+        });
+      }
       for (const [refIndex, ref] of resolution.evidenceRefs.entries()) {
         if (!evidenceIds.has(ref)) {
           ctx.addIssue({
@@ -381,6 +452,13 @@ export const IntentRecordSchema = z
         }
       }
     }
+    if (record.supersedesIntentId !== null && record.retryAuthorization === null) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'a superseding intent requires its retry authorization',
+        path: ['retryAuthorization'],
+      });
+    }
     if (record.retryAuthorization !== null) {
       if (record.retryAuthorization.originalIntentId === record.intentId) {
         ctx.addIssue({
@@ -389,23 +467,19 @@ export const IntentRecordSchema = z
           path: ['retryAuthorization', 'originalIntentId'],
         });
       }
-      if (
-        record.retryAuthorization.supersedingIntentId === record.retryAuthorization.originalIntentId
-      ) {
+      if (record.supersedesIntentId !== record.retryAuthorization.originalIntentId) {
         ctx.addIssue({
           code: 'custom',
-          message: 'a retry authorization cannot supersede its own original',
-          path: ['retryAuthorization', 'supersedingIntentId'],
+          message: 'retry authorization must match the superseded intent',
+          path: ['supersedesIntentId'],
         });
       }
-      for (const key of record.retryAuthorization.originalTargetNaturalKeys) {
-        if (!naturalKeys.has(key)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: 'authorized target key is not part of the intent',
-            path: ['retryAuthorization', 'originalTargetNaturalKeys'],
-          });
-        }
+      if (record.retryAuthorization.supersedingIntentId !== record.intentId) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'retry authorization must name exactly one superseding intent',
+          path: ['retryAuthorization', 'supersedingIntentId'],
+        });
       }
     }
     for (const [index, evidence] of record.evidence.entries()) {
@@ -413,6 +487,16 @@ export const IntentRecordSchema = z
         ctx.addIssue({
           code: 'custom',
           message: 'evidence must not predate intent creation',
+          path: ['evidence', index],
+        });
+      }
+      if (
+        record.dispatch !== null &&
+        !isTimestampNotBefore(evidenceTimestamp(evidence), record.dispatch.dispatchedAt)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'reconciliation evidence must not predate dispatch',
           path: ['evidence', index],
         });
       }
