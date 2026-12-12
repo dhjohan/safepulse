@@ -1,0 +1,121 @@
+/**
+ * Purity guard for the schema root export.
+ *
+ * `AGENTS.md` forbids Node I/O, time, randomness, network, process, filesystem,
+ * and environment access in `packages/schema/src` production source. That rule was
+ * previously enforced only by review. The ledger package already proved the guard
+ * is cheap, so it is duplicated here rather than assumed.
+ *
+ * The walk starts at `index.ts` and follows relative imports, so it checks what is
+ * actually reachable from the published entrypoint instead of every file in the
+ * directory. Test files are outside the graph because the root never imports them.
+ */
+
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { describe, expect, test } from 'vitest';
+
+const sourceDirectory = dirname(fileURLToPath(import.meta.url));
+const rootEntry = join(sourceDirectory, 'index.ts');
+
+/** Packages that inherently touch the host; the schema may never import them. */
+const FORBIDDEN_SPECIFIERS = ['@safepulse/ledger', '@safepulse/fingerprint', '@safepulse/core'];
+
+const FORBIDDEN_SOURCE_PATTERNS: readonly (readonly [RegExp, string])[] = [
+  [/\bprocess\b/u, 'process access'],
+  [/\bDate\.now\b/u, 'clock read'],
+  [/\bnew Date\(/u, 'clock read'],
+  [/\bMath\.random\b/u, 'randomness'],
+  [/\bfetch\(/u, 'network access'],
+  [/\brequire\(/u, 'CommonJS require'],
+];
+
+function resolveRelative(fromFile: string, specifier: string): string | null {
+  if (!specifier.startsWith('.')) {
+    return null;
+  }
+  return resolve(dirname(fromFile), specifier).replace(/\.js$/u, '.ts');
+}
+
+/**
+ * Removes comments before scanning for forbidden behaviour.
+ *
+ * Without this the guard is unusable: prose such as "can depend on it from any
+ * process" would fail the build. Only full-line `//` comments and block comments
+ * are removed, so a `https://` string literal is left intact.
+ */
+function stripComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/^\s*\/\/.*$/gmu, '');
+}
+
+interface GraphScan {
+  readonly files: readonly string[];
+  readonly problems: readonly string[];
+}
+
+function scanRootGraph(): GraphScan {
+  const files: string[] = [];
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  const stack: string[] = [rootEntry];
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+    files.push(current);
+
+    const text = readFileSync(current, 'utf8');
+    const label = current.slice(sourceDirectory.length + 1);
+
+    for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/gu)) {
+      const specifier = match[1];
+      if (specifier === undefined) {
+        continue;
+      }
+      if (specifier.startsWith('node:')) {
+        problems.push(`${label} imports ${specifier}`);
+        continue;
+      }
+      if (FORBIDDEN_SPECIFIERS.includes(specifier)) {
+        problems.push(`${label} imports ${specifier}`);
+        continue;
+      }
+      const next = resolveRelative(current, specifier);
+      if (next !== null) {
+        stack.push(next);
+      }
+    }
+
+    for (const [pattern, description] of FORBIDDEN_SOURCE_PATTERNS) {
+      if (pattern.test(stripComments(text))) {
+        problems.push(`${label} uses ${description}`);
+      }
+    }
+  }
+
+  return { files, problems };
+}
+
+describe('schema root purity', () => {
+  test('the root import graph reaches no Node built-in or host package', () => {
+    const { problems } = scanRootGraph();
+    expect(problems, problems.join('; ')).toEqual([]);
+  });
+
+  test('the root import graph is non-trivial', () => {
+    const relative = scanRootGraph().files.map((file) => file.slice(sourceDirectory.length + 1));
+    expect(relative).toContain('index.ts');
+    expect(relative).toContain('transitions.ts');
+    expect(relative).toContain('records.ts');
+  });
+
+  test('the root import graph stays inside the package', () => {
+    const relative = scanRootGraph().files.map((file) => file.slice(sourceDirectory.length + 1));
+    expect(relative.filter((file) => file.startsWith('..'))).toEqual([]);
+  });
+});

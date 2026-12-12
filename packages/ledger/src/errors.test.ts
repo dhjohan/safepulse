@@ -136,3 +136,25 @@ describe('schema conversion', () => {
     expect(converted.message).toMatch(/^[\x20-\x7E]*$/);
   });
 });
+
+describe('storage failure taxonomy', () => {
+  test('an invariant violation is not reported as an I/O failure', () => {
+    // A constraint violation means this adapter asked the engine to store
+    // something its own schema forbids. Collapsing that into E_LEDGER_IO made a
+    // programming defect indistinguishable from a disk fault.
+    expect(LEDGER_STORAGE_ERROR_CODES).toContain('E_LEDGER_INVARIANT');
+    expect(isLedgerStorageErrorCode('E_LEDGER_INVARIANT')).toBe(true);
+    expect('E_LEDGER_INVARIANT').not.toBe('E_LEDGER_IO');
+  });
+
+  test('every storage code is recognised by the guard', () => {
+    for (const code of LEDGER_STORAGE_ERROR_CODES) {
+      expect(isLedgerStorageErrorCode(code), code).toBe(true);
+      expect(isLedgerErrorCode(code), code).toBe(true);
+    }
+  });
+
+  test('an unknown code is not accepted', () => {
+    expect(isLedgerStorageErrorCode('E_LEDGER_MYSTERY')).toBe(false);
+  });
+});

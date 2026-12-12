@@ -52,6 +52,15 @@ export default [
           message: 'Use unknown and validate domain input at trust boundaries.',
         },
         {
+          selector: 'TSAsExpression > TSAnyKeyword',
+          message:
+            'Never cast to any. It erases the boundary type that the surrounding validation depends on.',
+        },
+        {
+          selector: 'TSTypeAssertion > TSAnyKeyword',
+          message: 'Never assert to any. Validate the value instead.',
+        },
+        {
           selector: 'Identifier[name="require"]',
           message: 'Use ESM imports instead of CommonJS require.',
         },
@@ -70,6 +79,28 @@ export default [
         },
       ],
       'no-process-env': 'off',
+    },
+  },
+  {
+    // `ledger-v1.md` states that a thrown exception escaping the storage adapter
+    // is a defect, because engine text can carry a path, a statement, or a value.
+    // Failures are values: every port method returns `LedgerResult`. That rule was
+    // previously only prose, and read paths violated it for a whole release.
+    name: 'safepulse/ledger-adapter-must-not-throw',
+    files: ['packages/ledger/src/node/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ThrowStatement',
+          message:
+            'The storage adapter must never throw: return a bounded LedgerResult instead. Engine errors are mapped by mapEngineError.',
+        },
+        {
+          selector: 'Identifier[name="require"]',
+          message: 'Use ESM imports instead of CommonJS require.',
+        },
+      ],
     },
   },
   prettier,
