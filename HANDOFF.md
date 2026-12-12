@@ -1,26 +1,27 @@
 # SafePulse Handoff
 
 **Last updated:** 2026-12-12
-**Main:** `bc42265fe377bac05ec57d18c75e29da50c192e1`
-**Active branch:** none (`docs/refresh-project-status` refreshes this document)
+**Main:** `4b36d7bf2a1eedfc1279a9ebc0a56c34c1871993`
+**Active branch:** `docs/handoff-refresh-after-step-3b`
 
 ## Status snapshot
 
-| Area                                                   | State                    |
-| :----------------------------------------------------- | :----------------------- |
-| Repository hardening                                   | Done and merged          |
-| Public governance                                      | Done and merged          |
-| Node/TypeScript vertical slice                         | Done and merged          |
-| Intent schema and state machine                        | Done and merged in PR #6 |
-| Deterministic fingerprinting and redaction             | Done and merged in PR #7 |
-| Project status documentation                           | Done and merged in PR #8 |
-| Intent collision and reconciliation safety remediation | Done and merged in PR #9 |
-| Fingerprint redaction and normalization hardening      | Not started              |
-| Mutation classification corpus                         | Not started              |
-| Ledger daemon / SQLite                                 | Not started              |
-| CLI/MCP/HTTP interceptors                              | Not started              |
-| Reconcilers                                            | Not started              |
-| Sandbox anti-bypass profiles                           | Not started              |
+| Area                                                   | State                     |
+| :----------------------------------------------------- | :------------------------ |
+| Repository hardening                                   | Done and merged           |
+| Public governance                                      | Done and merged           |
+| Node/TypeScript vertical slice                         | Done and merged           |
+| Intent schema and state machine                        | Done and merged in PR #6  |
+| Deterministic fingerprinting and redaction             | Done and merged in PR #7  |
+| Project status documentation                           | Done and merged in PR #8  |
+| Intent collision and reconciliation safety remediation | Done and merged in PR #9  |
+| Fingerprint redaction hardening                        | Done and merged in PR #11 |
+| Fingerprint normalization hardening                    | Done and merged in PR #12 |
+| Mutation classification and request corpus             | Done and merged in PR #13 |
+| Ledger daemon / SQLite                                 | Not started               |
+| CLI/MCP/HTTP interceptors                              | Not started               |
+| Reconcilers                                            | Not started               |
+| Sandbox anti-bypass profiles                           | Not started               |
 
 ## What is done
 
@@ -80,12 +81,12 @@
 
 ```text
 pnpm test
-=> 13 test files passed
-=> 159 tests passed
+=> 16 test files passed
+=> 269 tests passed
 
 pnpm run test:integration
-=> 3 integration test files passed
-=> 9 integration tests passed
+=> 4 integration test files passed
+=> 19 integration tests passed
 ```
 
 ### Current CI state
@@ -203,17 +204,32 @@ resulting records are revalidated:
 Why: a caller should never be able to settle an external mutation's outcome
 with nothing but a state pair.
 
-### 7. Classification deferred until after fingerprinting
+### 7. Classification is a separate contract from fingerprinting
 
-Fingerprint v1 intentionally does not classify operations.
+Fingerprinting v1 canonicalizes and redacts; it deliberately does not classify
+operations. Classification lives in `docs/contracts/classification-v1.md` and
+was added in PR #13, after redaction and normalization were hardened.
 
-Why: canonicalization and redaction must be deterministic and stable before adding a heuristic classification layer. Classification must remain fail-closed and testable independently.
+Why: canonicalization and redaction must be deterministic and stable before a
+classifier consumes them, so a redaction gap would otherwise become a
+classification bug. Classification is also inert by design: it is not wired into
+dispatch, replay, or retry paths, and it never grants permission.
 
 ### 8. No new runtime dependency in Step 3A
 
 `zod@4.6.7` remains the only runtime validation dependency and was added during the intent schema phase.
 
 Why: Step 3A did not need another runtime dependency, and every dependency addition requires registry, maintainer history, license, and release-age verification.
+
+### 8a. Unknown is ambiguous, and ambiguity is not permission (PR #13)
+
+Classification grants a class only when exactly one rule describes a request.
+Anything unmodelled, unparsed, or execution-shaped is `ambiguous`.
+
+Why: a permission-looking default is the dangerous default. `ambiguous` is not
+an error and not a green light; it means a human decision or a trusted parser is
+required. The corpus conformance suite enforces that every allow rule carries a
+negative near miss, so a rule cannot quietly lose its adversarial counterpart.
 
 ### 9. Corepack launcher workaround preserved
 
@@ -242,36 +258,57 @@ Why: this environment’s installed Corepack cannot directly launch the newer pn
 
 ## Known issues
 
-### Outstanding fingerprint defects found in architecture review
+### Fingerprint review findings — all closed
 
-Architecture review of PR #7 produced findings that are not yet fixed. They
-are security-relevant and block mutation classification, which depends on
-trustworthy normalization and redaction:
+Architecture review of PR #7 produced five security-relevant findings. All five
+are now fixed, and each shipped with conformance tests rather than a suppression:
 
-1. **Common credential field names are not redacted.** `token`, `refreshToken`,
-   `secretAccessKey`, and similar names are absent from the sensitive-key table,
-   so those values reach canonical processing without salted equality.
-2. **URL sanitization is incomplete.** Only the userinfo password is redacted, so
-   credentials embedded in the query string survive in the sanitized URL.
-   Username-only userinfo is also incorrectly treated as a password.
-3. **HMAC provider output is not validated.** A provider returning a non-digest
-   string is accepted even though payload digests are validated.
-4. **CLI normalization can collide and can throw.** Unknown short flags are
-   lowercased so `-A` and `-a` normalize identically, and `--constructor=value`
-   raises a `TypeError` instead of a structured failure.
-5. **Minor:** `docs/contracts/fingerprint-v1.md` and source comments cite RFC
-   8789 where RFC 8785 is meant.
+1. **Credential field names** — closed in PR #11. `token`, `refreshToken`,
+   `idToken`, `secretAccessKey`, `awsSecretAccessKey`, `awsSessionToken`,
+   `x-amz-security-token`, `x-goog-api-key`, and signing parameters are now
+   redacted. Matching is exact after normalization, so `tokenCount`,
+   `tokenizer`, and `secretary` remain untouched.
+2. **URL sanitization** — closed in PR #11. Username-only userinfo is no longer
+   treated as a password, credential and token-shaped query parameters are
+   redacted, and a sanitized URL is verified before it is returned. When no
+   secret-free representation can be proven, the readable URL is dropped
+   entirely.
+3. **Digest provider output** — closed in PR #11. HMAC and payload digest output
+   must be lowercase 64-character hex; a throwing provider becomes a bounded
+   structured error.
+4. **CLI normalization** — closed in PR #12. Flag case is preserved, unsafe
+   property names fail closed instead of throwing, `--` ends option parsing, and
+   a dash followed by a digit is a negative value. Canonical byte limits are
+   enforced while emitting.
+5. **RFC reference** — closed in PR #12. Canonicalization is documented as RFC 8785.
 
-### Open Dependabot PRs require manual review
+### Open Dependabot PRs — closed after review
 
-As of this handoff, open PRs include:
+PR #4 (`@types/node` 26.6.11) and PR #5 (TypeScript 6.0.3) were closed rather than
+merged. `@types/node@26.x` is a Node 26-era type package while the project
+targets Node 22, so it can hide incompatibilities at the type level. TypeScript
+6.0.3 fails the Quality workflow because `typescript-eslint@8.74.0` predates it.
 
-- PR #4: `chore(deps-dev): bump @types/node from 22.20.7 to 26.6.11`
-- PR #5: `chore(deps-dev): bump typescript from 5.9.3 to 6.0.3`
+A move to Node 26 types or TypeScript 6 should be a deliberate, separately
+approved toolchain change, not a Dependabot bump. Consider configuring Dependabot
+to offer the 22.x types line.
 
-Do not blindly merge them:
+### Remaining classification limitations
 
-- `@types/node@26.x` is a Node 26-era type package while the project targets Node 22.
+Mutation classification is deliberately conservative. These limits are documented
+in `docs/contracts/classification-v1.md` and are not defects:
+
+- The trusted HTTP host list is narrow. Hosts with non-standard conventions
+  (Slack's POST-for-reads, model APIs, payment and issue-tracker APIs) are
+  excluded and default to ambiguous rather than misclassified.
+- The blanket rule that GET on a trusted host is a read assumes that host exposes
+  no state-changing GET routes. The correct fix for such a host is a per-route
+  rule, and that limitation is documented.
+- No SQL, GraphQL, or shell grammar is parsed. Those inputs stay ambiguous.
+- Only `gh`, `git`, `kubectl`, `npm`, `pnpm`, `pip`, and `docker` are modelled.
+  Any other executable is ambiguous.
+- MCP classification requires a caller-supplied manifest. There is no on-disk or
+  environment-loaded manifest in the pure package, by design.
 - TypeScript `6.0.3` must be checked against `typescript-eslint@8.74.0` peer support before any merge.
 
 ### Initial remote CI failure was fixed
@@ -307,64 +344,50 @@ There is currently no:
 
 ## Next steps
 
+The request-semantics phase is complete: the intent contract, redaction,
+normalization, and classification are all merged and covered.
+
 ### Immediate next step
 
-Fix the outstanding fingerprint defects listed above first, then start Step 3B.
+Plan the durable storage layer, and start it only after explicit approval.
 
 Recommended branch:
 
 ```text
-fix/fingerprint-redaction-hardening
+feat/ledger-durable-intents
 ```
 
-Rationale: mutation classification will consume the same normalization and
-redaction pipeline, so redaction gaps would become classification bugs. This
-ordering was agreed in the architecture review.
+Required scope, in this order:
 
-### After fingerprint hardening
-
-Start **Step 3B: mutation classification and agent request corpus** only after explicit approval.
-
-Recommended branch:
-
-```text
-feat/mutation-classification-corpus
-```
-
-Scope:
-
-- Add `MutationClass` output:
-  - `read-only`
-  - `local-mutating`
-  - `external-mutating`
-  - `ambiguous`
-- Add CLI classification rules.
-- Add HTTP classification rules.
-- Add MCP classification rules.
-- Do not trust MCP `idempotentHint`.
-- Treat unknown commands, tools, and routes as `ambiguous`.
-- Add a machine-readable corpus of at least 100 real agent-style requests.
-- Include ambiguous fixtures, not only known-safe cases.
-- Keep replay eligibility separate from mutation classification.
-
-Suggested commits:
-
-```text
-feat/fingerprint: classify external mutations conservatively
-test/fingerprint: add agent request classification corpus
-docs/fingerprint: document classification and ambiguity rules
-```
-
-### After Step 3B
-
-Then plan the storage layer:
-
-- `@safepulse/ledger` or equivalent
-- SQLite WAL schema
-- fsync-before-dispatch enforcement
-- Startup crash-recovery sweep
-- Natural-key locking
+- SQLite WAL schema for intent records, targets, evidence, and resolutions
+- Write-ahead intent persistence with fsync before any mutating dispatch
+- Atomic natural-key collision checks, so two agents cannot both dispatch the
+  same real-world object
+- Atomic one-time retry-grant consumption, so one authorization cannot license
+  two intents
+- Startup crash-recovery sweep that promotes unfinished intents to
+  `UNKNOWN_OUTCOME`, never to unsent
 - Retention and tombstones
+
+Non-negotiable invariants, carried over from the intent contract:
+
+- An interrupted or unfinished dispatch is `UNKNOWN_OUTCOME`, never unsent
+- Reconciliation probes stay read-only, and inconclusive probes never prove
+  absence
+- Abortion never proves absence, and arbitration of a collision requires explicit
+  operator authorization
+- Crash-window and fault-injection coverage is part of the work, not an
+  afterthought
+
+### After the ledger
+
+Then, each separately approved:
+
+- MCP and CLI interception surfaces
+- HTTP(S) egress proxy
+- GitHub, Git, and Kubernetes reconcilers
+- Operator resolution and administration API, kept separate from agent dispatch
+- Sandbox integration and anti-bypass profiles
 
 ### Explicitly not next
 
@@ -403,6 +426,9 @@ Do not weaken checks to make CI green.
 
 ## Stop gate
 
-The repository is in a clean stopping state after PR #9.
+The repository is in a clean stopping state after PR #13. The request-semantics
+phase is complete and the only remaining defects are the documented
+classification limitations.
 
-Do not begin fingerprint hardening, Step 3B, or any later implementation step without explicit user approval.
+Do not begin the ledger daemon or any later implementation step without explicit
+user approval.
