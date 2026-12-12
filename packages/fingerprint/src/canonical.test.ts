@@ -1,5 +1,5 @@
 /**
- * RFC 8789-compatible canonicalization conformance tests for the strict JSON
+ * RFC 8785-compatible canonicalization conformance tests for the strict JSON
  * subset accepted by SafePulse fingerprint version 1.
  */
 

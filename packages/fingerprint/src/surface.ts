@@ -29,6 +29,24 @@ export interface HttpPayloadInput {
 type ParsedFlagValue = boolean | string | readonly (boolean | string)[];
 type ParsedFlags = Record<string, ParsedFlagValue>;
 
+/**
+ * Property names that must never reach a parsed map. They are rejected as
+ * unsupported payloads instead of being assigned, because assigning them either
+ * throws or silently replaces the map's prototype.
+ */
+const UNSAFE_PROPERTY_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isUnsafePropertyName(name: string): boolean {
+  return UNSAFE_PROPERTY_NAMES.has(name);
+}
+
+function nullPrototype<T extends object>(value: T): T {
+  // `Object.setPrototypeOf` is typed as returning `any`; the prototype is
+  // unchanged as far as the value's own type is concerned.
+  Object.setPrototypeOf(value, null);
+  return value;
+}
+
 const cliValueFlags = new Set([
   'title',
   'body',
@@ -52,14 +70,6 @@ const cliValueFlags = new Set([
   'credentials',
   'private-key',
 ]);
-
-const cliShortAliases: Readonly<Record<string, string>> = {
-  t: 'title',
-  b: 'body',
-  B: 'base',
-  H: 'head',
-  R: 'repo',
-};
 
 function failUnsupported(detail: string): DomainResult<unknown> {
   return failure('E_UNSUPPORTED_PAYLOAD', 'payload shape is not supported', { detail });
@@ -111,13 +121,39 @@ function normalizeCliPayload({ executable, argv }: CliPayloadInput): DomainResul
 
   const subcommands: string[] = [];
   const operands: string[] = [];
-  const flags: ParsedFlags = {};
+  const flags: ParsedFlags = nullPrototype({});
   let sawFlag = false;
+  let endOfOptions = false;
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === undefined) {
       return failUnsupported('argv has an empty slot');
+    }
+
+    if (endOfOptions) {
+      // Everything after `--` is an operand, including something that looks
+      // like a flag.
+      operands.push(argument);
+      continue;
+    }
+
+    if (argument === '--') {
+      sawFlag = true;
+      endOfOptions = true;
+      continue;
+    }
+
+    // A leading dash followed by a digit is a negative value, not a flag.
+    // Treating it as a short flag made `--depth -1` invent a flag named `1`.
+    if (argument.startsWith('-') && argument.length > 1 && /^[0-9]$/.test(argument[1] ?? '')) {
+      if (sawFlag) {
+        operands.push(argument);
+      } else {
+        subcommands.push(argument);
+      }
+      sawFlag = true;
+      continue;
     }
 
     if (!argument.startsWith('-')) {
@@ -136,8 +172,14 @@ function normalizeCliPayload({ executable, argv }: CliPayloadInput): DomainResul
       if (rawName.length === 0) {
         return failUnsupported('long flag has no name');
       }
+      if (isUnsafePropertyName(rawName)) {
+        return failUnsupported('long flag name is not supported');
+      }
 
-      const name = rawName.toLowerCase();
+      // Case is preserved. CLI flags are frequently case-sensitive, and
+      // lowercasing them made distinct requests such as `--Force` and
+      // `--force` normalize to the same representation.
+      const name = rawName;
       if (equals >= 0) {
         const value = argument.slice(equals + 1);
         if (value.length === 0) {
@@ -161,11 +203,14 @@ function normalizeCliPayload({ executable, argv }: CliPayloadInput): DomainResul
     if (rawShort.length === 0) {
       return failUnsupported('short flag has no name');
     }
-
-    const alias = cliShortAliases[rawShort] ?? rawShort.toLowerCase();
-    if (alias.length === 0) {
-      return failUnsupported('short flag has no name');
+    if (isUnsafePropertyName(rawShort)) {
+      return failUnsupported('short flag name is not supported');
     }
+
+    // Case is preserved. No adapter-independent alias table is applied: the
+    // normalizer receives only an executable name, and applying one tool's
+    // short aliases to another executable changes the meaning of its argv.
+    const alias = rawShort;
 
     if (equals >= 0) {
       const value = argument.slice(equals + 1);
@@ -209,8 +254,11 @@ function normalizeHttpPayload({ method, url, body }: HttpPayloadInput): DomainRe
     return failUnsupported('url is not a valid absolute URL');
   }
 
-  const query: Record<string, string | string[]> = {};
+  const query: Record<string, string | string[]> = nullPrototype({});
   for (const [key, value] of parsedUrl.searchParams.entries()) {
+    if (isUnsafePropertyName(key)) {
+      return failUnsupported('query parameter name is not supported');
+    }
     const existing = query[key];
     if (existing === undefined) {
       query[key] = value;
