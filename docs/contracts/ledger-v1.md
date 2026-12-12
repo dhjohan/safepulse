@@ -129,6 +129,13 @@ A claim is the database's second line of defense against a race that the collisi
 
 A `REQUIRES_AUTHORIZATION` claim is the encoded form of an important rule: **abortion and proven absence both still require an explicit operator grant before a new intent may touch that natural key.** Deleting the full record must never silently convert an aborted or absent key into an unguarded retry.
 
+A claim is **moved, not copied**, when an authorized superseding intent is created:
+the successor becomes the owner of the key. If that successor then ends without
+dispatching (`FAILED_SAFE`), the claim is returned to the original intent rather
+than released, because the original's absence or abortion is precisely what made
+the key sensitive. Ownership is therefore always exactly one live intent per
+natural key, which is what `inspectIntegrity` verifies.
+
 Collision decisions are per target, not per intent. An operator's aggregate override on a mixed outcome must not hide a committed target.
 
 ## Retry authorization
@@ -203,8 +210,14 @@ E_LEDGER_IO
 E_LEDGER_CORRUPT
 E_LEDGER_UNSUPPORTED_SCHEMA
 E_LEDGER_NOT_FOUND
+E_LEDGER_INVARIANT
 E_RETRY_AUTHORIZATION_CONSUMED
 ```
+
+`E_LEDGER_INVARIANT` is reserved for a statement the storage schema itself forbids.
+It exists so a constraint violation is never reported as `E_LEDGER_IO`: one is a
+defect in this adapter, the other is a storage fault, and an operator needs to be
+able to tell them apart.
 
 An envelope may carry:
 
@@ -314,40 +327,48 @@ version 1 asserts today:
 - recovery promotes every unfinished record to `UNKNOWN_OUTCOME` and is
   idempotent;
 - retention never touches a record that was not `FAILED_SAFE`;
-- integrity projections agree with the authoritative records of a record that has
-  not been superseded.
+- integrity projections and claim ownership agree with the authoritative records,
+  including after a claim has moved to a superseding intent.
 
 It does **not** yet assert abrupt-termination durability, injected commit
 failures, corruption recovery refusals, or true process-level races. Those are
 required before the phase's definition of done is met, and they are deliberately
 not claimed here.
 
-### Known defects in this version
+### Resolved defects
 
-Three defects are known and scheduled. They are recorded here because this
-document describes the intended contract, and silence would make it a false
-claim.
+Three defects were found by probing the built adapter after the storage core
+landed, and are fixed:
 
-1. **`inspectIntegrity` reports a false problem after a legitimate retry.** A
-   retry authorization moves a natural-key claim from the original intent to the
-   superseding intent. Integrity still requires every record to own the claims of
-   its own targets, so the original intent is reported as `MISSING_CLAIM`.
-   Integrity must model "exactly one live owner per natural key" instead. Until it
-   does, do not use the report as a fail-closed gate.
-2. **`runRetention` cannot compact a superseded `FAILED_SAFE` intent.**
-   `retry_authorizations.consumed_by_intent_id` references the intent with no
-   delete action, so deleting the row violates the constraint. The failure is
-   reported as `E_LEDGER_IO`, which does not name the cause, and retention is
-   blocked for the affected batch on every attempt.
-3. **Integrity does not cross-check identity or storage version.** A stored
-   record whose `intentId` disagrees with its row key, or whose `record_version`
-   was altered directly in the database, is reported as healthy. Only the
-   projection columns and claim tables are verified today.
+1. **Retention could not compact a superseded intent.** The consumed-authorization
+   foreign key had no delete action, so deleting the row failed and the sweep
+   stopped. A superseding intent that ends `FAILED_SAFE` now also returns its
+   borrowed natural-key claim to the original, which is what keeps an absent or
+   aborted key requiring authorization.
+2. **Integrity reported a false problem after a legitimate retry.** The sweep
+   required every record to own its targets' claims, which is false by design once a
+   claim moves to a superseding intent. It now checks "exactly one live owner per
+   natural key", and accepts a claim owned by a superseding intent.
+3. **Integrity ignored identity and projection columns.** A row whose
+   `record_json` names a different `intentId` is now refused on read with
+   `E_LEDGER_CORRUPT`, and the sweep compares every projection column against the
+   record.
 
-None of these is reachable without a caller, because no daemon, CLI, MCP, or HTTP
-surface consumes the ledger in version 1. Each needs its own focused tests before
-it is fixed, and defect 1 must be fixed before anything gates startup on an
-integrity report.
+`E_LEDGER_INVARIANT` was added so a constraint violation is not reported as an I/O
+fault. Deferred work and the reasoning behind it live in
+[`docs/deferred-findings.md`](../deferred-findings.md).
+
+### Durability limits of the current implementation
+
+- `:memory:` is rejected. An in-memory database cannot hold a WAL journal, so it
+  cannot satisfy this contract; the store returns `UNSUPPORTED_IN_MEMORY` instead of
+  silently opening a non-durable database.
+- `runRecovery` is documented above as a precondition for accepting mutations, but
+  **is not yet enforced** by `openLedgerStore`. Until it is, a caller owns that
+  ordering. Tracked as D-5 in `docs/deferred-findings.md`.
+- `intents.superseded_by_intent_id` is reserved and always `null`: a superseding
+  intent must leave the original record byte-identical, so the forward edge is
+  derived from `intents_supersedes_idx` instead. Tracked as D-2.
 
 ## Explicit exclusions
 

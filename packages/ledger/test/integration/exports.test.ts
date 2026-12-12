@@ -35,6 +35,7 @@ test('the built package exposes the ledger contract surface', () => {
     'isLedgerStorageErrorCode',
     'isRecordVersion',
     'isNaturalKeyClaimDisposition',
+    'claimDispositionFor',
     'requiresRecovery',
     'mayInvokeExternalMutation',
     'ok',

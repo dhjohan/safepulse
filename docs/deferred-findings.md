@@ -1,0 +1,188 @@
+# Deferred findings
+
+This file records defects and design gaps that are **known, deliberately not fixed
+yet, and not forgotten**. It exists because a finding that lives only in a pull
+request comment is a finding that will be rediscovered from scratch by the next
+agent.
+
+Every entry names the evidence, why it is deferred, and what would have to be true
+to close it. Do not delete an entry; move it to "Closed" with the commit that
+closed it.
+
+## How to use this file
+
+- An entry is a contract between the reviewer who found it and the agent who
+  eventually fixes it.
+- If you defer a _new_ finding, add it here in the same change.
+- If a finding turns out to be wrong, correct it **here** rather than deleting it,
+  so the same wrong conclusion is not re-derived.
+
+---
+
+## Corrections to earlier findings
+
+These were reported during the storage-core review and later found to be **wrong
+or overstated**. They are recorded so nobody repeats the conclusion.
+
+### C-1 — "An operator grant can clear `UNKNOWN_OUTCOME`; this is a latent critical defect"
+
+**Wrong direction.** `docs/contracts/intent-v1.md` states explicitly that _"a valid
+authorization can cover unknown, human-resolution, reconciled-absent, and aborted
+targets in a new superseding intent. It never bypasses a committed, prepared, or
+in-flight target."_ The schema layer permits exactly that, and it is intentional:
+an unknown mutation has to be resolvable by a human decision, and the grant is the
+mechanism.
+
+What is actually true is the inverse: the **ledger is stricter than the contract**.
+`claimDispositionFor` retains `UNKNOWN_OUTCOME` and `NEEDS_HUMAN_RESOLUTION` keys as
+`UNRESOLVED`, which blocks every candidate including an authorized one. So the
+defect is that a documented operator capability is unreachable through the store,
+not that a safety hole exists. Tracked as **D-1**.
+
+Do not "fix" this by loosening the schema. The schema is correct.
+
+### C-2 — "A forged `record_version` is undetected by integrity"
+
+**Not a defect.** `intents.record_version` has `CHECK (record_version >= 1)`, so an
+invalid token cannot be written at all, and any valid positive integer is a
+legitimate optimistic-concurrency token — there is no "correct" value to compare
+against. Forging it forward only makes a stale writer's `expectedRecordVersion`
+mismatch, which fails closed. No check was added, and none should be.
+
+### C-3 — "Concurrent opens of a fresh database fail with `SQLITE_BUSY`"
+
+**Hypothesis, not a reproduced failure.** 3 × 8 concurrent process opens all
+succeeded on Windows. The ordering issue was real (`journal_mode = WAL` was
+acquired before `busy_timeout` was set), and it has been fixed by setting
+`busy_timeout` first, but it was never observed. Do not describe it as a
+confirmed defect.
+
+---
+
+## Open deferrals
+
+### D-1 — The ledger is stricter than the intent contract on unknown outcomes
+
+|             |                                                                     |
+| :---------- | :------------------------------------------------------------------ |
+| Where       | `packages/ledger/src/claims.ts`, `claimDispositionFor`              |
+| Contradicts | `docs/contracts/intent-v1.md` ("Human retry authorization")         |
+| Guard       | `packages/ledger/src/claims.test.ts` pins the divergence explicitly |
+
+`UNKNOWN_OUTCOME` and `NEEDS_HUMAN_RESOLUTION` retain an `UNRESOLVED` claim. The
+intent contract says a valid grant may cover them. `docs/contracts/ledger-v1.md`
+says `UNRESOLVED`, so the two contract documents disagree.
+
+**Why deferred:** choosing a side changes collision semantics, which per
+`AGENTS.md` requires a transition-matrix update plus a contract document change in
+the same commit. That is a product decision, not a bug fix.
+
+**To close:** decide which document is authoritative for these two states, then make
+the other side match and delete the corresponding entry from `DIVERGENT_STATES` in
+`claims.test.ts` — the test will fail until both are updated together.
+
+### D-2 — `supersededByIntentId` is permanently `null`
+
+|            |                                                                                                    |
+| :--------- | :------------------------------------------------------------------------------------------------- |
+| Where      | `packages/schema/src/transitions.ts` (`buildSupersedingIntent`), `intents.superseded_by_intent_id` |
+| Blocked by | `docs/contracts/intent-v1.md`: a superseding intent "leaves the original record byte-identical"    |
+
+The record models a forward link, and the column is persisted, but no code path
+ever sets it. Because the original record must stay byte-identical, it **cannot**
+be set on the original — the forward edge is derived by querying
+`intents_supersedes_idx` in reverse.
+
+**Why deferred:** the field is not wrong, it is reserved. Implementing it would
+require relaxing the immutability rule for original records, which is a contract
+change.
+
+**To close:** either delete the field and the column in a versioned migration, or
+introduce an explicit derived-view API (`getSupersedingIntents`) and document the
+field as reserved in the JSON Schema.
+
+### D-3 — The pure root export still requires a native dependency at install time
+
+|       |                                |
+| :---- | :----------------------------- |
+| Where | `packages/ledger/package.json` |
+
+`better-sqlite3` is a plain `dependency`, so a consumer of the pure
+`@safepulse/ledger` contract still installs a native module. The import graph is
+pure (asserted by `packages/ledger/src/purity.test.ts`), but installation is not.
+glibc, musl, Windows, and arm64 variance therefore becomes a failure mode of the
+_contract_ package.
+
+**Why deferred:** the fix is a package split, not a patch.
+
+**To close:** move the adapter into `@safepulse/ledger-sqlite` (or demote to
+`optionalDependencies` and document the fallback). Then the contract package has no
+native dependency at all.
+
+### D-4 — Retention has no tombstone, and `ledger_events` grows without bound
+
+|          |                                                               |
+| :------- | :------------------------------------------------------------ |
+| Where    | `runRetention`, `ledger_events`                               |
+| Contract | `docs/contracts/ledger-v1.md` §Retention describes tombstones |
+
+`runRetention` deletes the intent row and appends a `COMPACTED` event carrying only
+`{state}`. The documented tombstone (natural key, terminal disposition, evidence or
+resolution digest, final update timestamp, authorization-required flag) is not
+written. `ledger_events` has no foreign key to `intents` and is never trimmed, so
+audit rows outlive the records they describe and accumulate forever.
+
+**Why deferred:** today retention only deletes `FAILED_SAFE`, which never requires
+authorization, so no key loses its constraint. The tombstone only becomes load-bearing
+when absent/aborted records are compactable — which is the retention phase (PR D).
+
+**To close:** in the retention phase, write a real `tombstones` table, add
+`ledger_events.intent_id` as a foreign key or an explicit retention policy, and
+cover both with a test that a tombstone still blocks a candidate key.
+
+### D-5 — Recovery is documented as a precondition but is not enforced
+
+|          |                                                                                        |
+| :------- | :------------------------------------------------------------------------------------- |
+| Where    | `openLedgerStore`                                                                      |
+| Contract | `docs/contracts/ledger-v1.md` §Recovery: "runs before the store accepts new mutations" |
+
+`openLedgerStore` applies pragmas and migrations and returns a usable store. It
+never runs recovery, and no mutation is gated on a completed sweep. A store opened
+over a crash-interrupted database accepts new mutations with unfinished rows
+present.
+
+**Why deferred:** the crash-window and multi-process harness is PR C, and recovery
+ordering should be enforced together with the tests that prove it.
+
+**To close:** require an explicit `runRecovery` sweep (token or flag) before
+mutating methods become usable, and assert it with a real subprocess crash test.
+
+### D-6 — `@safepulse/core` is vestigial
+
+|       |                 |
+| :---- | :-------------- |
+| Where | `packages/core` |
+
+The package exports one string constant (`CORE_PACKAGE_NAME`) from the initial
+vertical slice. It costs a workspace member, a build, and CI time.
+
+**To close:** delete it once nothing references it, or give it the shared
+error/result primitives that ledger and fingerprint currently duplicate.
+
+---
+
+## Closed
+
+| Finding                                                                       | Closed by                                                                                                                                 |
+| :---------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| `runRetention` failed with `E_LEDGER_IO` on a superseded `FAILED_SAFE` intent | `ON DELETE SET NULL` on `retry_authorizations.consumed_by_intent_id`; a superseding intent now returns its borrowed claim to the original |
+| `inspectIntegrity` reported `MISSING_CLAIM` after a legitimate retry          | Integrity now models "exactly one live owner per natural key" and accepts a claim owned by a superseding intent                           |
+| Integrity ignored `record_json.intentId` and projection columns               | `parseRow` refuses a row whose record names a different intent; integrity compares every projection column                                |
+| Public read paths could throw a raw engine exception                          | All reads go through `guard`, and `no-restricted-syntax` now bans `throw` in `packages/ledger/src/node`                                   |
+| `E_LEDGER_IO` masked constraint violations                                    | New bounded code `E_LEDGER_INVARIANT` for `SQLITE_CONSTRAINT*`                                                                            |
+| `remainingEligibleCount` undercounted                                         | Computed with a query over eligible rows instead of the fetch window                                                                      |
+| `:memory:` was documented but cannot hold a WAL journal                       | Rejected explicitly with `UNSUPPORTED_IN_MEMORY` and documented                                                                           |
+| Open-time WAL acquisition had no retry budget                                 | `busy_timeout` is now set before `journal_mode`                                                                                           |
+| Integrity swept without a read transaction                                    | `BEGIN DEFERRED` snapshot                                                                                                                 |
+| `schema` and `fingerprint` had no purity guard                                | `packages/schema/src/purity.test.ts`, `packages/fingerprint/src/purity.test.ts`                                                           |

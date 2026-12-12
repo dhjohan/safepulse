@@ -17,6 +17,8 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, test } from 'vitest';
 
+import Database from 'better-sqlite3';
+
 import { openLedgerStore } from '@safepulse/ledger/node';
 import type { LedgerResult, LedgerStore } from '@safepulse/ledger';
 import type { IntentRecord, ReconciliationEvidence, RetryAuthorization } from '@safepulse/schema';
@@ -629,5 +631,388 @@ describe('retention', () => {
     );
     expect(report.compactedIntentIds).toEqual([]);
     expect(unwrap(await store.inspectIntegrity()).intentCount).toBe(1);
+  });
+});
+
+/**
+ * Regression coverage for the defects recorded in
+ * `docs/contracts/ledger-v1.md` and `docs/deferred-findings.md`.
+ *
+ * Each test reproduces the originally reported symptom. They are grouped here so
+ * that a future change to retention or to the integrity sweep cannot silently
+ * reintroduce the behaviour without failing a named property.
+ */
+describe('retention after a consumed authorization', () => {
+  test('a superseded failed-safe intent is compactable and integrity stays clean', async () => {
+    const store = openStore();
+    const oldCreated = '2020-01-01T00:00:00Z';
+    const oldDispatched = '2020-01-01T00:00:05Z';
+    const oldProbed = '2020-01-01T00:00:10Z';
+    const oldUnknown = '2020-01-01T00:00:20Z';
+    const oldAbsent = '2020-01-01T00:01:00Z';
+    const oldAuthorized = '2020-01-01T00:02:00Z';
+    const oldRetry = '2020-01-01T00:03:00Z';
+
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({
+          intentId: 'intent-ledger-0120',
+          naturalKey: KEY,
+          createdAt: oldCreated,
+        }),
+      }),
+    );
+    const dispatched = unwrap(
+      await store.recordDispatchStart({
+        intentId: 'intent-ledger-0120',
+        expectedRecordVersion: 1,
+        dispatchedAt: oldDispatched,
+      }),
+    );
+    const unknown = unwrap(
+      await store.markUnknownOutcome({
+        intentId: 'intent-ledger-0120',
+        expectedRecordVersion: dispatched.recordVersion,
+        occurredAt: oldUnknown,
+        cause: 'COMMAND_FAILED_NONZERO',
+      }),
+    );
+    unwrap(
+      await store.reconcileAbsent({
+        intentId: 'intent-ledger-0120',
+        expectedRecordVersion: unknown.recordVersion,
+        occurredAt: oldAbsent,
+        evidence: absenceEvidence({ probedAt: oldProbed }),
+      }),
+    );
+
+    const grant: RetryAuthorization = {
+      ...retryGrant('intent-ledger-0120', [KEY]),
+      authorizedAt: oldAuthorized,
+      supersedingIntentId: 'intent-ledger-retry-0120',
+    };
+    unwrap(await store.registerRetryAuthorization({ authorization: grant }));
+    const retry = unwrap(
+      await store.createSupersedingIntent({
+        authorization: grant,
+        originalIntentId: 'intent-ledger-0120',
+        intentId: 'intent-ledger-retry-0120',
+        operation: 'create-pull-request',
+        surface: 'cli',
+        agent: { identityId: 'agent-ledger-01', identityKind: 'agent', displayName: null },
+        payload: { storage: 'none', sha256: DIGEST },
+        targets: [
+          {
+            targetId: 'target-retry-0120',
+            naturalKey: KEY,
+            targetState: 'INTENT_PREPARED',
+            payloadSha256: null,
+            anchorRef: 'anchor-preflight-0210',
+            evidenceRefs: [],
+          },
+        ],
+        createdAt: oldRetry,
+      }),
+    );
+
+    // The retry is denied by policy before dispatch.
+    unwrap(
+      await store.markFailedSafe({
+        intentId: 'intent-ledger-retry-0120',
+        expectedRecordVersion: retry.recordVersion,
+        occurredAt: oldRetry,
+      }),
+    );
+
+    const before = unwrap(await store.inspectIntegrity());
+    expect(before.problems, 'a legitimate retry must not look like a defect').toEqual([]);
+
+    const report = unwrap(
+      await store.runRetention({
+        retainedAt: recoveredAt,
+        maxFailedSafeAgeDays: 30,
+        batchSize: 10,
+      }),
+    );
+    expect(report.compactedIntentIds).toEqual(['intent-ledger-retry-0120']);
+    expect(report.remainingEligibleCount).toBe(0);
+
+    const after = unwrap(await store.inspectIntegrity());
+    expect(after.problems).toEqual([]);
+    expect(after.intentCount).toBe(1);
+  });
+
+  test('retention reports the true remaining eligible count, not the window', async () => {
+    const store = openStore();
+    const oldCreated = '2020-01-01T00:00:00Z';
+    for (let index = 0; index < 6; index += 1) {
+      const intentId = `intent-ledger-013${String(index)}`;
+      unwrap(
+        await store.prepareIntent({
+          candidate: buildIntent({
+            intentId,
+            naturalKey: `github:acme/widgets:pull-request-13${String(index)}`,
+            targetId: `target-pr-013${String(index)}`,
+            createdAt: oldCreated,
+          }),
+        }),
+      );
+      unwrap(
+        await store.markFailedSafe({
+          intentId,
+          expectedRecordVersion: 1,
+          occurredAt: '2020-01-01T00:00:05Z',
+        }),
+      );
+    }
+
+    const report = unwrap(
+      await store.runRetention({
+        retainedAt: recoveredAt,
+        maxFailedSafeAgeDays: 30,
+        batchSize: 2,
+      }),
+    );
+    expect(report.compactedIntentIds).toHaveLength(2);
+    expect(report.remainingEligibleCount).toBe(4);
+  });
+});
+
+/**
+ * The bounded-envelope guarantee, asserted rather than assumed.
+ *
+ * `ledger-v1.md` states that a thrown exception escaping the adapter is a defect.
+ * Read paths are the easy place to violate it, because `prepare().get()` looks
+ * harmless. This table drives every public method against a closed store and a
+ * damaged database and requires a `LedgerResult` every time.
+ */
+describe('bounded failures', () => {
+  const closedStore = async (): Promise<LedgerStore> => {
+    const store = openStore();
+    unwrap(await store.close());
+    return store;
+  };
+
+  const evidence = absenceEvidence();
+
+  test('every port method returns a result, never a throw, on a closed store', async () => {
+    const store = await closedStore();
+    const calls: readonly [string, () => Promise<unknown>][] = [
+      ['getIntent', () => store.getIntent({ intentId: 'intent-ledger-0300' })],
+      ['listClaims', () => store.listClaims('intent-ledger-0300')],
+      [
+        'evaluateIntentCollision',
+        () => store.evaluateIntentCollision({ candidateNaturalKeys: [KEY] }),
+      ],
+      ['inspectIntegrity', () => store.inspectIntegrity()],
+      ['describe', () => store.describe()],
+      [
+        'prepareIntent',
+        () =>
+          store.prepareIntent({
+            candidate: buildIntent({ intentId: 'intent-ledger-0300', naturalKey: KEY }),
+          }),
+      ],
+      [
+        'recordDispatchStart',
+        () =>
+          store.recordDispatchStart({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            dispatchedAt,
+          }),
+      ],
+      [
+        'commitDispatchedIntent',
+        () =>
+          store.commitDispatchedIntent({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'markFailedSafe',
+        () =>
+          store.markFailedSafe({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'markUnknownOutcome',
+        () =>
+          store.markUnknownOutcome({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+            cause: 'CRASH_INTERRUPTED',
+          }),
+      ],
+      [
+        'recordInconclusiveProbe',
+        () =>
+          store.recordInconclusiveProbe({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            evidence,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'reconcileCommit',
+        () =>
+          store.reconcileCommit({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            evidence,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'reconcileAbsent',
+        () =>
+          store.reconcileAbsent({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            evidence,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'applyTargetEvidence',
+        () =>
+          store.applyTargetEvidence({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            naturalKey: KEY,
+            evidence,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'requestHumanResolution',
+        () =>
+          store.requestHumanResolution({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'resolveHuman',
+        () =>
+          store.resolveHuman({
+            intentId: 'intent-ledger-0300',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+            resolution: {
+              resolutionId: 'resolution-0300',
+              operatorId: 'operator-oncall-1',
+              resolvedAt: probedAt,
+              outcome: 'RECONCILED_COMMIT',
+              justification: null,
+              evidenceRefs: [],
+            },
+          }),
+      ],
+      [
+        'registerRetryAuthorization',
+        () =>
+          store.registerRetryAuthorization({
+            authorization: retryGrant('intent-ledger-0300', [KEY]),
+          }),
+      ],
+      ['runRecovery', () => store.runRecovery({ recoveredAt })],
+      [
+        'runRetention',
+        () =>
+          store.runRetention({ retainedAt: recoveredAt, maxFailedSafeAgeDays: 30, batchSize: 10 }),
+      ],
+      ['close', () => store.close()],
+    ];
+
+    for (const [name, call] of calls) {
+      const result = (await call()) as LedgerResult<unknown>;
+      expect(result, `${name} must return a result`).toHaveProperty('ok');
+      if (!result.ok) {
+        expect(result.error.code).toMatch(/^E_/u);
+      }
+    }
+  });
+
+  test('a closed store refuses reads with a bounded code instead of throwing', async () => {
+    const store = await closedStore();
+    const result = await store.getIntent({ intentId: 'intent-ledger-0301' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('E_LEDGER_IO');
+    }
+  });
+
+  test('an in-memory database is refused rather than silently non-durable', () => {
+    const result = openLedgerStore({ databasePath: ':memory:' }, created);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('E_LEDGER_IO');
+      expect(result.error.details['reason']).toBe('UNSUPPORTED_IN_MEMORY');
+    }
+  });
+});
+
+/**
+ * Direct-database tampering must be visible.
+ *
+ * The threat model excludes a privileged local attacker who can write the file,
+ * but it does not exclude *detecting* one. Integrity is the only signal an
+ * operator has, so a forged identity or version must not report healthy.
+ */
+describe('tamper detection', () => {
+  const tamper = async (
+    mutate: (db: InstanceType<typeof Database>) => void,
+  ): Promise<{ readonly getCode: string; readonly problems: readonly string[] }> => {
+    const directory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-'));
+    directories.push(directory);
+    const databasePath = join(directory, 'ledger.db');
+    const store = openStore(databasePath);
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0400', naturalKey: KEY }),
+      }),
+    );
+    unwrap(await store.close());
+
+    const raw = new Database(databasePath);
+    mutate(raw);
+    raw.close();
+
+    const reopened = openStore(databasePath);
+    const read = await reopened.getIntent({ intentId: 'intent-ledger-0400' });
+    const getCode = read.ok ? 'OK' : read.error.code;
+    const report = unwrap(await reopened.inspectIntegrity());
+    return { getCode, problems: report.problems.map((problem) => problem.problem) };
+  };
+
+  test('a record whose intentId does not match its row is refused and reported', async () => {
+    const outcome = await tamper((raw) => {
+      const row = raw.prepare('SELECT record_json FROM intents').get() as { record_json: string };
+      const parsed: unknown = JSON.parse(row.record_json);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        throw new Error('expected a stored record object');
+      }
+      const record: Record<string, unknown> = { ...parsed, intentId: 'intent-forged-0001' };
+      raw.prepare('UPDATE intents SET record_json = ?').run(JSON.stringify(record));
+    });
+    expect(outcome.getCode).toBe('E_LEDGER_CORRUPT');
+    expect(outcome.problems).toContain('E_LEDGER_CORRUPT');
+  });
+
+  test('a projection column that disagrees with the record is reported', async () => {
+    const outcome = await tamper((raw) => {
+      raw.prepare("UPDATE intents SET operation = 'push-git-refs'").run();
+    });
+    expect(outcome.getCode).toBe('OK');
+    expect(outcome.problems).toContain('RECORD_PROJECTION_MISMATCH');
   });
 });
