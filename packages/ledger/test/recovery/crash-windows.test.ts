@@ -1,4 +1,159 @@
 /**
+ * Unacknowledged crash windows.
+ *
+ * These are the windows the original matrix claimed but did not create. A worker
+ * that announces `READY` and is then killed has already told the parent the call
+ * returned, so that is an *acknowledged* crash. Here the worker kills itself after
+ * the durable write and says nothing at all, which is the only way to prove that a
+ * committed write survives when nobody learned about it.
+ *
+ * The assertion order matters: `sawAnnouncement` must be false first, otherwise the
+ * test would pass on a scenario it never created.
+ */
+describe('unacknowledged crash windows', () => {
+  const cases: readonly {
+    name: string;
+    checkpoint: string;
+    expectedState: string;
+    expectedVersion: number;
+  }[] = [
+    {
+      name: 'prepare committed, caller never learned',
+      checkpoint: 'AFTER_PREPARE_NO_ACK',
+      expectedState: 'UNKNOWN_OUTCOME',
+      expectedVersion: 2,
+    },
+    {
+      name: 'dispatch committed, caller never learned',
+      checkpoint: 'AFTER_DISPATCH_COMMIT_NO_ACK',
+      expectedState: 'UNKNOWN_OUTCOME',
+      expectedVersion: 3,
+    },
+    {
+      name: 'settle committed, caller never learned',
+      checkpoint: 'AFTER_SETTLE_NO_ACK',
+      expectedState: 'COMMITTED',
+      expectedVersion: 3,
+    },
+  ];
+
+  for (const scenario of cases) {
+    test(`${scenario.name} still leaves the write on disk`, async () => {
+      const space = workspace();
+      const outcome = await runToAbruptExit(
+        'crash-worker.mjs',
+        crashConfig(space, scenario.checkpoint),
+      );
+
+      // The whole point: nothing was acknowledged.
+      expect(outcome.sawAnnouncement, 'the worker must die without announcing').toBe(false);
+      // Windows has no real signals: a self-kill surfaces as a non-zero exit code
+      // rather than a terminated-by signal. Either way the point is that the
+      // process did not shut down cleanly.
+      const diedAbruptly = outcome.signal !== null || outcome.exitCode !== 0;
+      expect(
+        diedAbruptly,
+        `the worker must die abruptly (signal=${String(outcome.signal)}, code=${String(outcome.exitCode)})`,
+      ).toBe(true);
+
+      const store = reopen(space);
+      const report = unwrap(await store.runRecovery({ recoveredAt }));
+
+      if (scenario.checkpoint === 'AFTER_SETTLE_NO_ACK') {
+        expect(report.recoveredIntentIds).toEqual([]);
+      } else {
+        expect(report.recoveredIntentIds).toEqual([INTENT_ID]);
+      }
+
+      const record = unwrap(await store.getIntent({ intentId: INTENT_ID }));
+      expect(record.record.state).toBe(scenario.expectedState);
+      expect(record.recordVersion).toBe(scenario.expectedVersion);
+      expect(unwrap(await store.inspectIntegrity()).problems).toEqual([]);
+    });
+  }
+
+  test('C9 — a crash after grant consumption keeps the grant spent', async () => {
+    const space = workspace();
+    const key = 'github:acme/widgets:grant-c9';
+    const config = {
+      dbPath: space.dbPath,
+      journalPath: space.journalPath,
+      checkpoint: 'AFTER_GRANT_CONSUMED',
+      originalIntentId: 'intent-c9-original',
+      originalTargetId: 'target-c9-original',
+      successorIntentId: 'intent-c9-successor',
+      successorTargetId: 'target-c9-successor',
+      naturalKey: key,
+      successorAnchor: 'anchor-preflight-c9',
+      createdAt: created,
+      dispatchedAt,
+      unknownAt: '2026-03-01T10:00:20Z',
+      absentAt: '2026-03-01T10:01:00Z',
+      authorizedAt: '2026-03-01T10:02:00Z',
+      successorCreatedAt: '2026-03-01T10:03:00Z',
+      recoveredAt,
+    };
+
+    const outcome = await runToAbruptExit('grant-crash-worker.mjs', config);
+    expect(outcome.sawAnnouncement, 'the worker must die without announcing').toBe(false);
+
+    const store = reopen(space);
+    const report = unwrap(await store.runRecovery({ recoveredAt }));
+
+    // The successor was prepared but never dispatched, so recovery promotes it.
+    expect(report.recoveredIntentIds).toEqual(['intent-c9-successor']);
+    const successor = unwrap(await store.getIntent({ intentId: 'intent-c9-successor' }));
+    expect(successor.record.state).toBe('UNKNOWN_OUTCOME');
+
+    // The original keeps its absence proof and is untouched by recovery.
+    const original = unwrap(await store.getIntent({ intentId: 'intent-c9-original' }));
+    expect(original.record.state).toBe('RECONCILED_ABSENT');
+
+    // One live owner, and it is the successor.
+    const claims = unwrap(await store.listClaims('intent-c9-successor'));
+    expect(claims).toHaveLength(1);
+    expect(claims[0]?.disposition).toBe('UNRESOLVED');
+
+    // The grant must still be spent: reusing it would let one operator decision
+    // authorize repeated dispatches.
+    const reuse = await store.createSupersedingIntent({
+      authorization: {
+        authorizationId: 'retry-auth-c9',
+        originalIntentId: 'intent-c9-original',
+        originalTargetNaturalKeys: [key],
+        operatorId: 'operator-oncall-1',
+        authorizedAt: '2026-03-01T10:02:00Z',
+        justification: 'crash window C9',
+        supersedingIntentId: 'intent-c9-successor',
+      },
+      originalIntentId: 'intent-c9-original',
+      intentId: 'intent-c9-successor',
+      operation: 'create-pull-request',
+      surface: 'cli',
+      agent: { identityId: 'agent-crash-01', identityKind: 'agent', displayName: null },
+      payload: { storage: 'none', sha256: 'a'.repeat(64) },
+      targets: [
+        {
+          targetId: 'target-c9-replay',
+          naturalKey: key,
+          targetState: 'INTENT_PREPARED',
+          payloadSha256: null,
+          anchorRef: 'anchor-preflight-c9b',
+          evidenceRefs: [],
+        },
+      ],
+      createdAt: '2026-03-01T10:05:00Z',
+    });
+    expect(reuse.ok).toBe(false);
+    if (!reuse.ok) {
+      expect(reuse.error.code).toBe('E_RETRY_AUTHORIZATION_CONSUMED');
+    }
+
+    expect(unwrap(await store.inspectIntegrity()).problems).toEqual([]);
+  });
+});
+
+/**
  * Crash-window matrix.
  *
  * Each scenario kills a real child process at a named point, then inspects the
@@ -21,6 +176,7 @@ import type { LedgerResult, LedgerStore } from '@safepulse/ledger';
 
 import {
   createWorkspace,
+  runToAbruptExit,
   runToCompletion,
   runUntilCheckpointThenKill,
 } from './support/process-harness.js';

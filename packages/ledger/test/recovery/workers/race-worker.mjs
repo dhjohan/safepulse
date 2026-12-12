@@ -129,4 +129,7 @@ if (config.mode === 'prepare') {
 
 announce('RESULT', { workerId: config.workerId, outcome });
 await store.close();
-process.exit(0);
+// Exit naturally: the parent waits for every child to finish before it inspects
+// anything. Calling process.exit here would cut stdout short and could kill a peer
+// mid-close, turning a clean race into a crash test.
+process.stdin.destroy();

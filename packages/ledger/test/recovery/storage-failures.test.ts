@@ -10,7 +10,7 @@
  * limit, not a full disk, and is labelled that way.
  */
 
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import Database from 'better-sqlite3';
@@ -198,6 +198,57 @@ describe('write-time failures', () => {
     check.close();
 
     expect(unwrap(await reopened.inspectIntegrity()).problems).toEqual([]);
+  });
+});
+
+describe('read-only storage', () => {
+  test('a write-protected database fails closed and never writes a partial intent', async () => {
+    const space = workspace();
+    const store = await prepared(space);
+    unwrap(await store.close());
+
+    // SQLite needs the file writable for its journal. Windows enforces the
+    // read-only attribute differently from POSIX permissions, so the assertion is
+    // split: a bounded result is required everywhere, and failing outright is
+    // required only where the platform actually enforces the attribute.
+    chmodSync(space.dbPath, 0o444);
+    try {
+      const reopened = openLedgerStore({ databasePath: space.dbPath }, created);
+      let sawFailure = !reopened.ok;
+
+      if (reopened.ok) {
+        const recovery = await reopened.value.runRecovery({ recoveredAt });
+        if (!recovery.ok) {
+          sawFailure = true;
+        }
+        const prepare = await reopened.value.prepareIntent({
+          candidate: intent('intent-readonly-0001', 'github:acme/widgets:pull-request-readonly'),
+        });
+        // Whatever happens, it must be a bounded result and never a thrown error.
+        expect(prepare).toHaveProperty('ok');
+        if (!prepare.ok) {
+          sawFailure = true;
+          expect(prepare.error.code).toMatch(/^E_LEDGER_/u);
+        }
+        unwrap(await reopened.value.close());
+      } else {
+        expect(reopened.error.code).toMatch(/^E_LEDGER_/u);
+      }
+
+      if (process.platform !== 'win32') {
+        expect(sawFailure, 'a write-protected database must refuse writes').toBe(true);
+      }
+    } finally {
+      chmodSync(space.dbPath, 0o644);
+    }
+
+    // No half-written intent exists, whatever the platform did above.
+    const check = new Database(space.dbPath, { readonly: true });
+    const row = check
+      .prepare("SELECT COUNT(*) AS t FROM intents WHERE intent_id = 'intent-readonly-0001'")
+      .get() as { t: number };
+    expect(row.t).toBe(0);
+    check.close();
   });
 });
 

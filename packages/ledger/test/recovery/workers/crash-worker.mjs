@@ -63,6 +63,18 @@ function must(result, label) {
   return result.value;
 }
 
+/**
+ * Dies abruptly without writing a single byte to stdout.
+ *
+ * This is the difference between an acknowledged crash and an unacknowledged one.
+ * Announcing `READY` and *then* being killed proves only that the parent saw the
+ * announcement, so a checkpoint that must model "committed, never reported" has to
+ * avoid stdout entirely.
+ */
+function dieSilently() {
+  process.kill(process.pid, 'SIGKILL');
+}
+
 function waitForTermination() {
   // The parent kills this process. Keeping stdin open means the event loop stays
   // alive without a busy loop or a timer that could drift.
@@ -91,6 +103,10 @@ if (checkpoint === 'BEFORE_PREPARE') {
     'prepareIntent',
   );
 
+  if (checkpoint === 'AFTER_PREPARE_NO_ACK') {
+    dieSilently();
+  }
+
   if (checkpoint === 'AFTER_PREPARE' || checkpoint === 'BEFORE_DISPATCH') {
     announce('READY', { checkpoint, recordVersion: prepared.recordVersion });
     waitForTermination();
@@ -103,6 +119,10 @@ if (checkpoint === 'BEFORE_PREPARE') {
       }),
       'recordDispatchStart',
     );
+
+    if (checkpoint === 'AFTER_DISPATCH_COMMIT_NO_ACK') {
+      dieSilently();
+    }
 
     if (checkpoint === 'AFTER_DISPATCH_COMMIT' || checkpoint === 'BEFORE_INVOCATION') {
       announce('READY', { checkpoint, recordVersion: dispatched.recordVersion });
@@ -130,6 +150,10 @@ if (checkpoint === 'BEFORE_PREPARE') {
             }),
             'commitDispatchedIntent',
           );
+
+          if (checkpoint === 'AFTER_SETTLE_NO_ACK') {
+            dieSilently();
+          }
 
           if (checkpoint === 'AFTER_SETTLE_ACK') {
             must(await store.close(), 'close');
