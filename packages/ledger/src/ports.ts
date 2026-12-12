@@ -62,6 +62,9 @@ export interface AgentLedgerPort {
   /** Records a definite successful response. */
   commitDispatchedIntent(request: CommitRequest): Promise<LedgerResult<LedgerIntent>>;
 
+  /** Records a pre-dispatch policy denial. Nothing was ever sent. */
+  markFailedSafe(request: CommitRequest): Promise<LedgerResult<LedgerIntent>>;
+
   /** Promotes an ambiguous or interrupted outcome to unknown. */
   markUnknownOutcome(request: UnknownOutcomeCommandRequest): Promise<LedgerResult<LedgerIntent>>;
 
@@ -123,7 +126,7 @@ export interface LedgerEngineDescriptor {
 }
 
 /** A complete store, used by the daemon that owns the trust boundary. */
-export interface LedgerStore extends AgentLedgerPort, OperatorLedgerPort {
+export interface LedgerStore extends AgentLedgerPort, OperatorLedgerPort, LedgerEngineDescriptor {
   /** Closes the store. Recovery and retention must not run afterwards. */
   close(): Promise<LedgerResult<void>>;
 }

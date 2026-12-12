@@ -6,7 +6,8 @@
     "baseUrl": ".",
     "paths": {
       "@safepulse/ledger": ["./src/index.ts"],
-      "@safepulse/schema": ["../schema/src/index.ts"]
+      "@safepulse/schema": ["../schema/src/index.ts"],
+      "@safepulse/ledger/node": ["./src/node-store.ts"]
     }
   },
   "include": ["src/**/*.ts", "test/**/*.ts"]
