@@ -236,15 +236,21 @@ describe('retry authorization history survives retention', () => {
       }),
     );
 
-    // The successor is old enough to be compactable, but it is the sole durable
-    // record of the grant's consumption.
+    // The successor is old enough to be compactable. Since migration version 2 the
+    // consumption marker is stored as history rather than as a foreign key, so the
+    // row may go: deleting it must not resurrect the grant.
     const retention = unwrap(
       await store.runRetention({ retainedAt: LATER, maxFailedSafeAgeDays: 30, batchSize: 10 }),
     );
-    expect(retention.compactedIntentIds).toEqual([]);
-    expect(unwrap(await store.getIntent({ intentId: 'intent-succ-reset' })).record.state).toBe(
-      'FAILED_SAFE',
+    expect(retention.compactedIntentIds).toEqual(['intent-succ-reset']);
+    expect(code(await store.getIntent({ intentId: 'intent-succ-reset' }))).toBe(
+      'E_LEDGER_NOT_FOUND',
     );
+
+    // The identity is spent: the tombstone records it and refuses reuse.
+    const integrity = unwrap(await store.inspectIntegrity());
+    expect(integrity.tombstoneCount).toBe(1);
+    expect(integrity.problems).toEqual([]);
 
     // Replaying the same grant must stay refused.
     const replay = await store.createSupersedingIntent({
@@ -313,15 +319,16 @@ describe('retry authorization history survives retention', () => {
       }),
     );
 
-    // Both records are FAILED_SAFE and both are referenced by one grant. Neither
-    // may be deleted, and crucially the sweep must not fail either.
+    // Both records are FAILED_SAFE and both are referenced by one grant, which is
+    // consumed. History lives in the grant row, so both may be compacted and the
+    // sweep must not fail while doing it.
     const retention = await store.runRetention({
       retainedAt: LATER,
       maxFailedSafeAgeDays: 30,
       batchSize: 10,
     });
     expect(code(retention)).toBe('OK');
-    expect(unwrap(retention).compactedIntentIds).toEqual([]);
+    expect(unwrap(retention).compactedIntentIds).toEqual(['intent-orig-safe', 'intent-succ-safe']);
 
     const integrity = unwrap(await store.inspectIntegrity());
     expect(integrity.problems).toEqual([]);
