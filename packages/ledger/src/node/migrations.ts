@@ -70,7 +70,7 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
          superseding_intent_id TEXT,
          authorization_json TEXT NOT NULL,
          authorized_at TEXT NOT NULL,
-         consumed_by_intent_id TEXT REFERENCES intents (intent_id) ON DELETE SET NULL
+         consumed_by_intent_id TEXT REFERENCES intents (intent_id) ON DELETE RESTRICT
        )`,
       `CREATE UNIQUE INDEX retry_authorizations_superseding_idx
          ON retry_authorizations (superseding_intent_id)

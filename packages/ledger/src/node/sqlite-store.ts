@@ -107,6 +107,22 @@ interface IntentRow {
 }
 
 /**
+ * True for a row that a retry authorization still references.
+ *
+ * Deleting such a row is not a storage detail. The authorization table holds the
+ * only durable record that a grant was issued and whether it was consumed, so a
+ * cascade or a `SET NULL` would silently turn a spent grant back into an unspent
+ * one, and retention would become a way to launder a one-time authorization into
+ * an unlimited one. Grant-referenced records are therefore never compactable, and
+ * the foreign key refuses the delete as a second line of defence.
+ */
+const GRANT_REFERENCED_PREDICATE = `EXISTS (
+           SELECT 1 FROM retry_authorizations r
+           WHERE r.original_intent_id = intents.intent_id
+              OR r.consumed_by_intent_id = intents.intent_id
+         )`;
+
+/**
  * Columns read for every intent row.
  *
  * The record is parsed and compared in TypeScript rather than through
@@ -1257,7 +1273,10 @@ class SqliteLedgerCore {
       const rows = this.db
         .prepare(
           `SELECT ${INTENT_ROW_COLUMNS}
-           FROM intents WHERE state = 'FAILED_SAFE' ORDER BY updated_at LIMIT ?`,
+           FROM intents
+           WHERE state = 'FAILED_SAFE'
+             AND NOT ${GRANT_REFERENCED_PREDICATE}
+           ORDER BY updated_at LIMIT ?`,
         )
         .all(policy.batchSize * 4) as IntentRow[];
 
@@ -1287,7 +1306,10 @@ class SqliteLedgerCore {
 
   private countEligibleFailedSafeBefore(cutoff: bigint): number {
     const rows = this.db
-      .prepare(`SELECT updated_at FROM intents WHERE state = 'FAILED_SAFE'`)
+      .prepare(
+        `SELECT updated_at FROM intents
+         WHERE state = 'FAILED_SAFE' AND NOT ${GRANT_REFERENCED_PREDICATE}`,
+      )
       .all() as { updated_at: string }[];
     let count = 0;
     for (const row of rows) {
@@ -1297,6 +1319,43 @@ class SqliteLedgerCore {
       }
     }
     return count;
+  }
+
+  /**
+   * Walks the supersession chain from `ownerIntentId` looking for `ancestorIntentId`.
+   *
+   * Bounded by the number of stored records and by a visited set, so a forged
+   * cycle in `supersedes_intent_id` is reported rather than looping forever.
+   */
+  private supersessionAncestry(
+    ownerIntentId: string,
+    ancestorIntentId: string,
+    records: ReadonlyMap<string, IntentRecord>,
+  ): 'DESCENDANT' | 'UNRELATED' | 'BROKEN' | 'CYCLE' {
+    const visited = new Set<string>();
+    let current = records.get(ownerIntentId);
+    while (current !== undefined) {
+      if (visited.has(current.intentId)) {
+        return 'CYCLE';
+      }
+      visited.add(current.intentId);
+      if (visited.size > records.size) {
+        return 'CYCLE';
+      }
+      const parentId = current.supersedesIntentId;
+      if (parentId === null) {
+        return 'UNRELATED';
+      }
+      if (parentId === ancestorIntentId) {
+        return 'DESCENDANT';
+      }
+      const parent = records.get(parentId);
+      if (parent === undefined) {
+        return 'BROKEN';
+      }
+      current = parent;
+    }
+    return 'UNRELATED';
   }
 
   /**
@@ -1408,19 +1467,29 @@ class SqliteLedgerCore {
           continue;
         }
         if (claim.intent_id !== row.intent_id) {
-          // A claim owned by another intent is legitimate only when that intent
-          // superseded this one for the same key. Anything else is lost
-          // ownership, which would silently free a key that must stay blocked.
+          // A claim owned by another intent is legitimate when that intent is a
+          // descendant through the supersession chain. Checking only the direct
+          // parent rejected a perfectly legal A -> B -> C retry chain and, because
+          // recovery refuses on integrity problems, made that ledger unopenable.
+          const ancestry = this.supersessionAncestry(claim.intent_id, row.intent_id, records);
+          if (ancestry === 'CYCLE') {
+            problems.push({ intentId: row.intent_id, problem: 'SUPERSESSION_CYCLE' });
+            continue;
+          }
+          if (ancestry === 'BROKEN') {
+            problems.push({ intentId: row.intent_id, problem: 'CLAIM_OWNER_MISSING' });
+            continue;
+          }
+          if (ancestry === 'UNRELATED') {
+            problems.push({ intentId: row.intent_id, problem: 'CLAIM_OWNERSHIP_MISMATCH' });
+            continue;
+          }
           const owner = records.get(claim.intent_id);
           const ownerTarget = owner?.targets.find(
             (candidate) => candidate.naturalKey === target.naturalKey,
           );
           if (owner === undefined || ownerTarget === undefined) {
             problems.push({ intentId: row.intent_id, problem: 'CLAIM_OWNER_MISSING' });
-            continue;
-          }
-          if (owner.supersedesIntentId !== row.intent_id) {
-            problems.push({ intentId: row.intent_id, problem: 'CLAIM_OWNERSHIP_MISMATCH' });
             continue;
           }
           const ownerDisposition = claimDispositionFor(ownerTarget.targetState);
