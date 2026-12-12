@@ -50,11 +50,25 @@ Input shape:
 
 Normalization:
 
-- Only the executable basename is retained.
+- Only the executable basename is retained. Path separators are stripped; the
+  file extension is preserved, because the record names the executable as
+  invoked.
 - Raw `argv` is normalized into subcommands, operands, and flags.
 - Includes `includesRawArgv: false`.
 - Never reconstructs a shell command.
 - Never executes the command or resolves the real binary.
+
+Flag identity rules:
+
+- Flag names preserve case, because CLI flags are frequently case-sensitive and
+  `--Force`, `-A`, and `--force` are different requests. No adapter-independent
+  alias table is applied: the normalizer receives only an executable name, and
+  one tool's short aliases must not be applied to another.
+- `--` ends option parsing; every following argument is an operand.
+- A leading dash followed by a digit is a negative value, not a short flag.
+- Repeated flags accumulate in order instead of overwriting each other.
+- `__proto__`, `constructor`, and `prototype` are rejected as unsupported
+  payloads rather than assigned into a parsed map.
 
 ### MCP
 
@@ -95,10 +109,15 @@ Normalization:
 - Redirect state is not represented.
 - Headers are excluded by default and marked with `includesHeaders: false`.
 - Response bodies are never accepted.
+- `__proto__`, `constructor`, and `prototype` are rejected as unsupported
+  payloads rather than assigned into the query map.
 
 ## Canonicalization
 
 Canonicalization follows the RFC 8785-compatible strict JSON subset.
+
+The canonical byte budget is enforced while emitting, so an oversized payload
+is rejected before the full canonical form is assembled.
 
 Accepted values:
 

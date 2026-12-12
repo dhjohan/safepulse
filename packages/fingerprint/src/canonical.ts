@@ -57,6 +57,24 @@ function compareKeysUtf16(left: string, right: string): number {
 
 class CanonicalWriter {
   private readonly chunks: string[] = [];
+  private bytes = 0;
+
+  /**
+   * Appends a chunk and enforces the canonical byte budget while emitting, so
+   * an oversized payload is rejected without assembling the full canonical
+   * string. The contract boundary is unchanged.
+   */
+  private push(text: string): DomainResult<void> {
+    const size = byteLengthOfUtf8(text);
+    if (this.bytes + size > MAX_CANONICAL_BYTES) {
+      return failure('E_PAYLOAD_TOO_LARGE', 'canonical payload exceeds byte limit', {
+        limit: MAX_CANONICAL_BYTES,
+      });
+    }
+    this.chunks.push(text);
+    this.bytes += size;
+    return okVoid();
+  }
 
   private text(value: unknown, depth: number, ancestors: Set<object>): DomainResult<void> {
     if (depth > MAX_PAYLOAD_DEPTH) {
@@ -71,26 +89,22 @@ class CanonicalWriter {
     }
 
     if (value === null) {
-      this.chunks.push('null');
-      return okVoid();
+      return this.push('null');
     }
 
     if (typeof value === 'boolean') {
-      this.chunks.push(value ? 'true' : 'false');
-      return okVoid();
+      return this.push(value ? 'true' : 'false');
     }
 
     if (typeof value === 'string') {
-      this.chunks.push(JSON.stringify(value));
-      return okVoid();
+      return this.push(JSON.stringify(value));
     }
 
     if (typeof value === 'number') {
       if (!Number.isFinite(value)) {
         return failure('E_CANONICALIZATION', 'numbers must be finite', { number: String(value) });
       }
-      this.chunks.push(String(value));
-      return okVoid();
+      return this.push(String(value));
     }
 
     if (isUnknownArray(value)) {
@@ -98,10 +112,17 @@ class CanonicalWriter {
         return failure('E_CANONICALIZATION', 'cyclic arrays are not supported');
       }
       ancestors.add(value);
-      this.chunks.push('[');
+      const opened = this.push('[');
+      if (!opened.ok) {
+        return opened;
+      }
       for (const [index, entry] of value.entries()) {
         if (index > 0) {
-          this.chunks.push(',');
+          const separated = this.push(',');
+          if (!separated.ok) {
+            ancestors.delete(value);
+            return separated;
+          }
         }
         const encoded = this.text(entry, depth + 1, ancestors);
         if (!encoded.ok) {
@@ -110,8 +131,7 @@ class CanonicalWriter {
         }
       }
       ancestors.delete(value);
-      this.chunks.push(']');
-      return okVoid();
+      return this.push(']');
     }
 
     if (!isPlainObject(value)) {
@@ -123,7 +143,10 @@ class CanonicalWriter {
     }
     ancestors.add(value);
     const entries = Object.entries(value).sort(([left], [right]) => compareKeysUtf16(left, right));
-    this.chunks.push('{');
+    const opened = this.push('{');
+    if (!opened.ok) {
+      return opened;
+    }
     let wroteKey = false;
     for (const [key, entry] of entries) {
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
@@ -133,10 +156,22 @@ class CanonicalWriter {
         return failure('E_CANONICALIZATION', 'object value is not a supported JSON value', { key });
       }
       if (wroteKey) {
-        this.chunks.push(',');
+        const separated = this.push(',');
+        if (!separated.ok) {
+          ancestors.delete(value);
+          return separated;
+        }
       }
-      this.chunks.push(JSON.stringify(key));
-      this.chunks.push(':');
+      const wroteName = this.push(JSON.stringify(key));
+      if (!wroteName.ok) {
+        ancestors.delete(value);
+        return wroteName;
+      }
+      const wroteColon = this.push(':');
+      if (!wroteColon.ok) {
+        ancestors.delete(value);
+        return wroteColon;
+      }
       wroteKey = true;
       const encoded = this.text(entry, depth + 1, ancestors);
       if (!encoded.ok) {
@@ -145,8 +180,7 @@ class CanonicalWriter {
       }
     }
     ancestors.delete(value);
-    this.chunks.push('}');
-    return okVoid();
+    return this.push('}');
   }
 
   canonicalize(value: unknown): DomainResult<string> {
@@ -154,19 +188,13 @@ class CanonicalWriter {
     if (!written.ok) {
       return written;
     }
-    const canonical = this.chunks.join('');
-    const bytes = encoder.encode(canonical);
-    if (bytes.length > MAX_CANONICAL_BYTES) {
-      return failure('E_PAYLOAD_TOO_LARGE', 'canonical payload exceeds byte limit', {
-        byteLength: bytes.length,
-        limit: MAX_CANONICAL_BYTES,
-      });
-    }
-    return { ok: true, value: canonical };
+    // The byte budget was enforced while emitting, so the joined result is
+    // already known to fit.
+    return { ok: true, value: this.chunks.join('') };
   }
 }
 
-/** Canonicalizes a safe JSON value according to RFC 8789-compatible rules. */
+/** Canonicalizes a safe JSON value according to RFC 8785-compatible rules. */
 export function canonicalizeJson(value: unknown): DomainResult<string> {
   return new CanonicalWriter().canonicalize(value);
 }
