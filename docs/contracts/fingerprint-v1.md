@@ -302,6 +302,14 @@ The result fields map directly to `@safepulse/schema` intent payload v1:
 
 This contract consumes the intent schema. It does not define a second payload version or change intent state semantics.
 
+## Related contracts
+
+Payload shape is defined here. What a payload _does_ is defined separately by the
+mutation classification contract in
+[`classification-v1.md`](classification-v1.md), which classifies CLI, MCP, and
+HTTP requests as `read-only`, `local-mutating`, `external-mutating`, or
+`ambiguous`. Fingerprinting v1 does not classify operations.
+
 ## Explicit exclusions
 
 Fingerprint v1 does not:

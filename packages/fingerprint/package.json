@@ -21,7 +21,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "corpus:generate": "pnpm run build && node test/corpus/generate-corpus.mjs"
   },
   "devDependencies": {
     "@safepulse/schema": "workspace:*"

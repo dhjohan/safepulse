@@ -1,0 +1,5191 @@
+{
+  "schemaVersion": 1,
+  "description": "SafePulse mutation classification corpus version 1. Expected values are the reviewed rule decisions captured in docs/contracts/classification-v1.md; the conformance suite asserts every case reproduces exactly its documented class, rule, and reason.",
+  "caseCount": 300,
+  "cases": [
+    {
+      "id": "cli-0001-cli-git-read-only-status",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["status"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.status",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0002-cli-git-read-only-status",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["status", "--short"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.status",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0003-cli-git-read-only-diff",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["diff", "HEAD~1"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.diff",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0004-cli-git-read-only-diff",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["diff", "main", "feature"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.diff",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0005-cli-git-read-only-log",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["log", "--oneline", "-n", "20"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.log",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0006-cli-git-read-only-show",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["show", "HEAD"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.show",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0007-cli-git-read-only-blame",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["blame", "main.rs"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.blame",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0008-cli-git-read-only-branch",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["branch", "--list"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.branch",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0009-cli-git-read-only-branch",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["branch", "-a"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.branch",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0010-cli-git-read-only-branch",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["branch", "--show-current"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.branch",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0011-cli-git-read-only-remote",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["remote"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.remote",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0012-cli-git-read-only-remote",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["remote", "-v"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.remote",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0013-cli-git-read-only-remote-show",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["remote", "show", "origin"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.remote.show",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0014-cli-git-read-only-ls-remote",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["ls-remote", "origin"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.ls-remote",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0015-cli-git-read-only-ls-files",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["ls-files"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.ls-files",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0016-cli-git-read-only-describe",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["describe", "--tags"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.describe",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0017-cli-git-read-only-rev-parse",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["rev-parse", "HEAD"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.rev-parse",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0018-cli-git-read-only-shortlog",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["shortlog"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.shortlog",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0019-cli-git-read-only-grep",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["grep", "needle"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.grep",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git read command inspects the repository without changing it."
+    },
+    {
+      "id": "cli-0020-cli-gh-read-only-status",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["status"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.status",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0021-cli-gh-read-only-auth-status",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["auth", "status"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.auth.status",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0022-cli-gh-read-only-browse",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["browse"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.browse",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0023-cli-gh-read-only-pr-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "list", "--state", "open"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.pr.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0024-cli-gh-read-only-pr-view",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "view", "42"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.pr.view",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0025-cli-gh-read-only-pr-status",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "status"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.pr.status",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0026-cli-gh-read-only-pr-diff",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "diff", "42"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.pr.diff",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0027-cli-gh-read-only-pr-checks",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "checks", "42"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.pr.checks",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0028-cli-gh-read-only-issue-view",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["issue", "view", "7"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.issue.view",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0029-cli-gh-read-only-issue-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["issue", "list", "--label", "bug"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.issue.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0030-cli-gh-read-only-repo-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["repo", "list", "acme"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.repo.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0031-cli-gh-read-only-repo-view",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["repo", "view", "acme/widgets"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.repo.view",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0032-cli-gh-read-only-run-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["run", "list"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.run.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0033-cli-gh-read-only-run-view",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["run", "view", "99"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.run.view",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0034-cli-gh-read-only-search",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["search", "code", "safepulse"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.search",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0035-cli-gh-read-only-label-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["label", "list"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.label.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0036-cli-gh-read-only-workflow-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["workflow", "list"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.workflow.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0037-cli-gh-read-only-release-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["release", "list"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.release.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0038-cli-gh-read-only-release-view",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["release", "view", "v1"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.release.view",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0039-cli-gh-read-only-config-get",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["config", "get", "editor"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.config.get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh read command lists or views an existing object."
+    },
+    {
+      "id": "cli-0040-cli-kubectl-read-only-get",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["get", "pods"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0041-cli-kubectl-read-only-get",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["get", "pod", "nginx"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0042-cli-kubectl-read-only-get",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["get", "all", "--all-namespaces"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0043-cli-kubectl-read-only-describe",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["describe", "pod", "nginx"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.describe",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0044-cli-kubectl-read-only-logs",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["logs", "nginx"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.logs",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0045-cli-kubectl-read-only-version",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["version", "--client"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.version",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0046-cli-kubectl-read-only-auth-can-i",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["auth", "can-i", "create", "pods"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.auth.can-i",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0047-cli-kubectl-read-only-config-view",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["config", "view"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.config.view",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0048-cli-kubectl-read-only-cluster-info",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["cluster-info"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.cluster-info",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0049-cli-kubectl-read-only-top",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["top", "pods"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.top",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0050-cli-kubectl-read-only-explain",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["explain", "pods"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.explain",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0051-cli-kubectl-read-only-api-resources",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["api-resources"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.api-resources",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl read command inspects cluster state."
+    },
+    {
+      "id": "cli-0052-cli-npm-read-only-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["list", "--depth", "0"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.npm.read-only.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0053-cli-npm-read-only-audit",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["audit", "--json"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.npm.read-only.audit",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0054-cli-npm-read-only-view",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["view", "left-pad"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.npm.read-only.view",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0055-cli-npm-read-only-outdated",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["outdated"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.npm.read-only.outdated",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0056-cli-npm-read-only-search",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["search", "left-pad"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.npm.read-only.search",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0057-cli-pnpm-read-only-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["list"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.pnpm.read-only.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0058-cli-pnpm-read-only-audit",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["audit"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.pnpm.read-only.audit",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0059-cli-pnpm-read-only-view",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["view", "left-pad"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.pnpm.read-only.view",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0060-cli-pnpm-read-only-outdated",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["outdated"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.pnpm.read-only.outdated",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0061-cli-pnpm-read-only-search",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["search", "left-pad"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.pnpm.read-only.search",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry read command reports without installing or publishing."
+    },
+    {
+      "id": "cli-0062-cli-pip-read-only-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["list"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.pip.read-only.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package read command reports without installing."
+    },
+    {
+      "id": "cli-0063-cli-pip-read-only-show",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["show", "requests"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.pip.read-only.show",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package read command reports without installing."
+    },
+    {
+      "id": "cli-0064-cli-pip-read-only-check",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["check"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.pip.read-only.check",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package read command reports without installing."
+    },
+    {
+      "id": "cli-0065-cli-pip-read-only-inspect",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["inspect", "requests"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.pip.read-only.inspect",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package read command reports without installing."
+    },
+    {
+      "id": "cli-0066-cli-docker-read-only-ps",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["ps", "--all"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.docker.read-only.ps",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A docker read command lists or inspects local state."
+    },
+    {
+      "id": "cli-0067-cli-docker-read-only-images",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["images"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.docker.read-only.images",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A docker read command lists or inspects local state."
+    },
+    {
+      "id": "cli-0068-cli-docker-read-only-logs",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["logs", "widget"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.docker.read-only.logs",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A docker read command lists or inspects local state."
+    },
+    {
+      "id": "cli-0069-cli-docker-read-only-inspect",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["inspect", "widget"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.docker.read-only.inspect",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A docker read command lists or inspects local state."
+    },
+    {
+      "id": "cli-0070-cli-gh-read-only-pr-list",
+      "surface": "cli",
+      "payload": {
+        "executable": "C:\\tools\\gh.exe",
+        "argv": ["pr", "list"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.pr.list",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A Windows executable suffix names the same tool."
+    },
+    {
+      "id": "cli-0071-cli-gh-read-only-pr-view",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh.exe",
+        "argv": ["pr", "view", "1"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.gh.read-only.pr.view",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A Windows executable suffix names the same tool."
+    },
+    {
+      "id": "cli-0072-cli-git-local-mutating-commit",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["commit", "-m", "add widgets"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.commit",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0073-cli-git-local-mutating-add",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["add", "."]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.add",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0074-cli-git-local-mutating-reset",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["reset", "--hard", "HEAD~1"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.reset",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0075-cli-git-local-mutating-restore",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["restore", "file.txt"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.restore",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0076-cli-git-local-mutating-checkout",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["checkout", "feature-branch"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.checkout",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0077-cli-git-local-mutating-switch",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["switch", "main"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.switch",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0078-cli-git-local-mutating-clean",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["clean", "-fd"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.clean",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0079-cli-git-local-mutating-stash",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["stash", "push"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.stash",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0080-cli-git-local-mutating-fetch",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["fetch", "origin"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.fetch",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0081-cli-git-local-mutating-pull",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["pull", "--rebase"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.pull",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0082-cli-git-local-mutating-clone",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["clone", "https://example.com/acme/widgets.git"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.clone",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0083-cli-git-local-mutating-init",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["init"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.init",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0084-cli-git-local-mutating-merge",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["merge", "feature"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.merge",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0085-cli-git-local-mutating-rebase",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["rebase", "main"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.rebase",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0086-cli-git-local-mutating-gc",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["gc"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.gc",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0087-cli-git-local-mutating-prune",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["prune"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.git.local-mutating.prune",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git local command changes the local repository only."
+    },
+    {
+      "id": "cli-0088-cli-npm-local-mutating-install",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["install"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.npm.local-mutating.install",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local dependency tree only."
+    },
+    {
+      "id": "cli-0089-cli-npm-local-mutating-update",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["update", "left-pad"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.npm.local-mutating.update",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local dependency tree only."
+    },
+    {
+      "id": "cli-0090-cli-npm-local-mutating-ci",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["ci"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.npm.local-mutating.ci",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local dependency tree only."
+    },
+    {
+      "id": "cli-0091-cli-npm-local-mutating-uninstall",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["uninstall", "left-pad"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.npm.local-mutating.uninstall",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local dependency tree only."
+    },
+    {
+      "id": "cli-0092-cli-pnpm-local-mutating-add",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["add", "left-pad"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.pnpm.local-mutating.add",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local dependency tree only."
+    },
+    {
+      "id": "cli-0093-cli-pnpm-local-mutating-remove",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["remove", "left-pad"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.pnpm.local-mutating.remove",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local dependency tree only."
+    },
+    {
+      "id": "cli-0094-cli-pnpm-local-mutating-install",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["install"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.pnpm.local-mutating.install",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local dependency tree only."
+    },
+    {
+      "id": "cli-0095-cli-pip-local-mutating-install",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["install", "requests"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.pip.local-mutating.install",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local environment only."
+    },
+    {
+      "id": "cli-0096-cli-pip-local-mutating-uninstall",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["uninstall", "requests"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.pip.local-mutating.uninstall",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local environment only."
+    },
+    {
+      "id": "cli-0097-cli-pip-local-mutating-download",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["download", "requests"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.pip.local-mutating.download",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A package install changes the local environment only."
+    },
+    {
+      "id": "cli-0098-cli-docker-local-mutating-build",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["build", "-t", "widget:latest", "."]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.docker.local-mutating.build",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A docker build writes the local image store only."
+    },
+    {
+      "id": "cli-0099-cli-docker-local-mutating-tag",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["tag", "widget", "widget:latest"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.docker.local-mutating.tag",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A docker build writes the local image store only."
+    },
+    {
+      "id": "cli-0100-cli-docker-local-mutating-pull",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["pull", "widget:latest"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.docker.local-mutating.pull",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A docker build writes the local image store only."
+    },
+    {
+      "id": "cli-0101-cli-gh-local-mutating-auth-login",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["auth", "login"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.gh.local-mutating.auth.login",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh configuration command writes local state only."
+    },
+    {
+      "id": "cli-0102-cli-gh-local-mutating-config-set",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["config", "set", "editor", "vim"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.gh.local-mutating.config.set",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh configuration command writes local state only."
+    },
+    {
+      "id": "cli-0103-cli-gh-local-mutating-alias-set",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["alias", "set", "co", "pr checkout"]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "cli.gh.local-mutating.alias.set",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh configuration command writes local state only."
+    },
+    {
+      "id": "cli-0104-cli-gh-external-mutating-pr-create",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "create", "--title", "x", "--body", "y"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.pr.create",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0105-cli-gh-external-mutating-pr-merge",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "merge", "42"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.pr.merge",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0106-cli-gh-external-mutating-pr-close",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "close", "42"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.pr.close",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0107-cli-gh-external-mutating-pr-reopen",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "reopen", "42"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.pr.reopen",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0108-cli-gh-external-mutating-pr-comment",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "comment", "42", "--body", "x"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.pr.comment",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0109-cli-gh-external-mutating-pr-review",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "review", "42", "--approve"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.pr.review",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0110-cli-gh-external-mutating-issue-create",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["issue", "create", "--title", "x"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.issue.create",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0111-cli-gh-external-mutating-issue-comment",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["issue", "comment", "7", "--body", "x"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.issue.comment",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0112-cli-gh-external-mutating-issue-close",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["issue", "close", "7"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.issue.close",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0113-cli-gh-external-mutating-issue-edit",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["issue", "edit", "7", "--title", "y"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.issue.edit",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0114-cli-gh-external-mutating-repo-create",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["repo", "create", "widget"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.repo.create",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0115-cli-gh-external-mutating-repo-delete",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["repo", "delete", "acme/widgets"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.repo.delete",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0116-cli-gh-external-mutating-release-create",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["release", "create", "v1.0.0"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.release.create",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0117-cli-gh-external-mutating-release-delete",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["release", "delete", "v1.0.0"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.release.delete",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0118-cli-gh-external-mutating-workflow-run",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["workflow", "run", "ci.yml"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.workflow.run",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0119-cli-gh-external-mutating-run-rerun",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["run", "rerun", "12345"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.gh.external-mutating.run.rerun",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A gh mutation changes an object on an external service."
+    },
+    {
+      "id": "cli-0120-cli-git-external-mutating-push",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["push"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.git.external-mutating.push",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git push or remote reconfiguration changes a remote endpoint."
+    },
+    {
+      "id": "cli-0121-cli-git-external-mutating-push",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["push", "origin", "main"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.git.external-mutating.push",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git push or remote reconfiguration changes a remote endpoint."
+    },
+    {
+      "id": "cli-0122-cli-git-external-mutating-push",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["push", "--force", "origin", "main"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.git.external-mutating.push",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git push or remote reconfiguration changes a remote endpoint."
+    },
+    {
+      "id": "cli-0123-cli-git-external-mutating-push",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["push", "unknownremote"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.git.external-mutating.push",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git push or remote reconfiguration changes a remote endpoint."
+    },
+    {
+      "id": "cli-0124-cli-git-external-mutating-remote-add",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["remote", "add", "origin", "https://example.com/x.git"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.git.external-mutating.remote.add",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git push or remote reconfiguration changes a remote endpoint."
+    },
+    {
+      "id": "cli-0125-cli-git-external-mutating-remote-remove",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["remote", "remove", "origin"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.git.external-mutating.remote.remove",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git push or remote reconfiguration changes a remote endpoint."
+    },
+    {
+      "id": "cli-0126-cli-git-external-mutating-remote-rename",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["remote", "rename", "origin", "upstream"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.git.external-mutating.remote.rename",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A git push or remote reconfiguration changes a remote endpoint."
+    },
+    {
+      "id": "cli-0127-cli-kubectl-external-mutating-apply",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["apply", "-f", "deploy.yaml"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.apply",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0128-cli-kubectl-external-mutating-create",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["create", "configmap", "x"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.create",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0129-cli-kubectl-external-mutating-delete",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["delete", "pod", "nginx"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.delete",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0130-cli-kubectl-external-mutating-patch",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["patch", "deploy", "nginx"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.patch",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0131-cli-kubectl-external-mutating-replace",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["replace", "-f", "deploy.yaml"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.replace",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0132-cli-kubectl-external-mutating-scale",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["scale", "--replicas=3", "deploy/nginx"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.scale",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0133-cli-kubectl-external-mutating-set",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["set", "image", "deploy/nginx", "x"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.set",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0134-cli-kubectl-external-mutating-taint",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["taint", "node", "x"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.taint",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0135-cli-kubectl-external-mutating-cordon",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["cordon", "node-x"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.cordon",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0136-cli-kubectl-external-mutating-drain",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["drain", "node-x"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.drain",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0137-cli-kubectl-external-mutating-expose",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["expose", "deploy", "nginx"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.expose",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0138-cli-kubectl-external-mutating-autoscale",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["autoscale", "deploy", "nginx"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.autoscale",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0139-cli-kubectl-external-mutating-run",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["run", "nginx", "--image", "nginx"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.run",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0140-cli-kubectl-external-mutating-cp",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["cp", "nginx:/x", "./x"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.cp",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0141-cli-kubectl-external-mutating-rollout",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["rollout", "restart", "deploy/nginx"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.kubectl.external-mutating.rollout",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A kubectl mutation changes cluster state."
+    },
+    {
+      "id": "cli-0142-cli-npm-external-mutating-publish",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["publish"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.npm.external-mutating.publish",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry publish mutates a public record."
+    },
+    {
+      "id": "cli-0143-cli-npm-external-mutating-unpublish",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["unpublish", "left-pad"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.npm.external-mutating.unpublish",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry publish mutates a public record."
+    },
+    {
+      "id": "cli-0144-cli-npm-external-mutating-deprecate",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["deprecate", "left-pad@1.0.0"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.npm.external-mutating.deprecate",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry publish mutates a public record."
+    },
+    {
+      "id": "cli-0145-cli-npm-external-mutating-dist-tag",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["dist-tag", "add", "left-pad@1.0.0"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.npm.external-mutating.dist-tag",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry publish mutates a public record."
+    },
+    {
+      "id": "cli-0146-cli-pnpm-external-mutating-publish",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["publish"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.pnpm.external-mutating.publish",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry publish mutates a public record."
+    },
+    {
+      "id": "cli-0147-cli-pnpm-external-mutating-unpublish",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["unpublish", "left-pad"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.pnpm.external-mutating.unpublish",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry publish mutates a public record."
+    },
+    {
+      "id": "cli-0148-cli-pnpm-external-mutating-deprecate",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["deprecate", "left-pad@1.0.0"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.pnpm.external-mutating.deprecate",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry publish mutates a public record."
+    },
+    {
+      "id": "cli-0149-cli-pnpm-external-mutating-dist-tag",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["dist-tag", "add", "left-pad@1.0.0"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.pnpm.external-mutating.dist-tag",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A registry publish mutates a public record."
+    },
+    {
+      "id": "cli-0150-cli-pip-external-mutating-upload",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["upload", "dist/*"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.pip.external-mutating.upload",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "An upload mutates a public registry."
+    },
+    {
+      "id": "cli-0151-cli-docker-external-mutating-push",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["push", "widget:latest"]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "cli.docker.external-mutating.push",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "Pushing an image mutates a remote registry."
+    },
+    {
+      "id": "cli-0152-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "bash",
+        "argv": ["-c", "gh pr create"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "A shell can run anything; its argv is not an operation."
+    },
+    {
+      "id": "cli-0153-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "sh",
+        "argv": ["-c", "git push"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "A shell can run anything."
+    },
+    {
+      "id": "cli-0154-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "zsh",
+        "argv": ["-c", "rm -rf /"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "A shell can run anything with elevated effect."
+    },
+    {
+      "id": "cli-0155-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "dash",
+        "argv": ["-c", "git reset"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "A shell can run anything."
+    },
+    {
+      "id": "cli-0156-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "cmd",
+        "argv": ["/c", "del x"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "The Windows shell can run anything."
+    },
+    {
+      "id": "cli-0157-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "powershell",
+        "argv": ["-Command", "gh pr create"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "A shell can run anything."
+    },
+    {
+      "id": "cli-0158-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "pwsh",
+        "argv": ["-Command", "git push"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "A shell can run anything."
+    },
+    {
+      "id": "cli-0159-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "python",
+        "argv": ["-c", "import requests"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "An interpreter can run anything."
+    },
+    {
+      "id": "cli-0160-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "python3",
+        "argv": ["-m", "build"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "An interpreter module can run anything."
+    },
+    {
+      "id": "cli-0161-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "node",
+        "argv": ["-e", "process.exit(1)"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "An interpreter can run anything."
+    },
+    {
+      "id": "cli-0162-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "ruby",
+        "argv": ["-e", "system(\"git push\")"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "An interpreter can run anything."
+    },
+    {
+      "id": "cli-0163-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "perl",
+        "argv": ["-e", "exec(\"curl\",\"-X\",\"POST\")"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "An interpreter can run anything."
+    },
+    {
+      "id": "cli-0164-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "eval",
+        "argv": ["gh pr create"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "ARBITRARY_EXECUTION",
+      "rationale": "An eval wrapper runs an arbitrary string."
+    },
+    {
+      "id": "cli-0165-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "psql",
+        "argv": ["-c", "DROP TABLE widgets"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "A database client runs arbitrary statements."
+    },
+    {
+      "id": "cli-0166-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "mysql",
+        "argv": ["-e", "UPDATE t SET x=1"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "A database client runs arbitrary statements."
+    },
+    {
+      "id": "cli-0167-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "crate"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "An unmodelled subcommand is never assumed safe."
+    },
+    {
+      "id": "cli-0168-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["reviews", "accept"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "An unmodelled subcommand is never assumed safe."
+    },
+    {
+      "id": "cli-0169-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "A command family with no subcommand is not modelled."
+    },
+    {
+      "id": "cli-0170-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["api", "graphql"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "The generic API endpoint can express any operation."
+    },
+    {
+      "id": "cli-0171-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["api", "--method", "POST", "/repos/x"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "The generic API endpoint can express any operation."
+    },
+    {
+      "id": "cli-0172-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["bogus-subcommand"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "An unmodelled subcommand is never assumed safe."
+    },
+    {
+      "id": "cli-0173-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["alias", "x", "!git push"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "A shell-escape alias can express any operation."
+    },
+    {
+      "id": "cli-0174-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["exec", "nginx", "--", "sh"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "Remote execution is arbitrary, not a modelled mutation."
+    },
+    {
+      "id": "cli-0175-cli-kubectl-read-only-get",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["get"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.kubectl.read-only.get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A bare list-everything read is still a read."
+    },
+    {
+      "id": "cli-0176-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "unknown-tool",
+        "argv": ["status"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "An unknown executable has no modelled semantics."
+    },
+    {
+      "id": "cli-0177-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "totally-made-up",
+        "argv": ["create", "thing"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "An unknown executable has no modelled semantics."
+    },
+    {
+      "id": "cli-0178-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "view", "42", "extra"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "An unmodelled positional is not permission."
+    },
+    {
+      "id": "cli-0179-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "view", "42", "extra", "more"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "Excess positionals exceed the modelled arity."
+    },
+    {
+      "id": "cli-0180-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["branch", "feature-x"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "Creating a named branch is not modelled for this prefix."
+    },
+    {
+      "id": "cli-0181-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["branch", "-d", "old"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "A deleting flag changes the operation."
+    },
+    {
+      "id": "cli-0182-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "view", "--force"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "A force flag changes a read-only operation."
+    },
+    {
+      "id": "cli-0183-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["pr", "list", "--rm"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "An unmodelled flag changes a read-only operation."
+    },
+    {
+      "id": "cli-0184-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "gh",
+        "argv": ["search", "code", "x", "y", "z", "w"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "Excess positionals exceed the modelled arity."
+    },
+    {
+      "id": "cli-0185-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["log", "--force"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "A force flag changes a read-only operation."
+    },
+    {
+      "id": "cli-0186-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["status", "--delete"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "A deleting flag changes a read-only operation."
+    },
+    {
+      "id": "cli-0187-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "kubectl",
+        "argv": ["get", "pods", "extra", "tokens", "here"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "Excess positionals exceed the modelled arity."
+    },
+    {
+      "id": "cli-0188-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["run", "build"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "A lifecycle script runs arbitrary package-defined commands."
+    },
+    {
+      "id": "cli-0189-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "npm",
+        "argv": ["exec", "left-pad"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "A package exec runs arbitrary commands."
+    },
+    {
+      "id": "cli-0190-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["exec", "left-pad"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "A package exec runs arbitrary commands."
+    },
+    {
+      "id": "cli-0191-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "pnpm",
+        "argv": ["dlx", "x"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "A download-and-execute helper runs arbitrary commands."
+    },
+    {
+      "id": "cli-0192-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["index", "versions", "requests"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "An unmodelled subcommand is never assumed safe."
+    },
+    {
+      "id": "cli-0193-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "pip",
+        "argv": ["config", "list"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "An unmodelled subcommand is never assumed safe."
+    },
+    {
+      "id": "cli-0194-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["run", "widget"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "Running a container is unmodelled: it can execute anything."
+    },
+    {
+      "id": "cli-0195-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["network", "create", "x"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "An unmodelled subcommand is never assumed safe."
+    },
+    {
+      "id": "cli-0196-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "docker",
+        "argv": ["volume", "create", "x"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "An unmodelled subcommand is never assumed safe."
+    },
+    {
+      "id": "http-0197-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/pulls",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0198-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/pulls/42",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0199-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/other/repo/pulls",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0200-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/issues",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0201-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/issues/7",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0202-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/user",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0203-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/rate_limit",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0204-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/orgs/acme",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0205-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/releases",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0206-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/commits",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0207-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/contents/README.md",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0208-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/languages",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0209-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/stargazers",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0210-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0211-http-api-github-com-head-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "HEAD",
+        "url": "https://api.github.com/repos/acme/widgets",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.head.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0212-http-api-github-com-options-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "OPTIONS",
+        "url": "https://api.github.com/repos/acme/widgets/pulls",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.options.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0213-http-api-uploads-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.uploads.github.com/repos/acme/widgets/releases/assets",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.uploads.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0214-http-api-gitlab-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.gitlab.com/api/v4/projects/1/repository/branches",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.gitlab.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0215-http-gitlab-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.gitlab.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0216-http-api-bitbucket-org-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/acme/widgets",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.bitbucket.org.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0217-http-kubernetes-default-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/pods",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.kubernetes.default.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0218-http-kubernetes-default-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/services",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.kubernetes.default.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0219-http-kubernetes-default-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/deployments",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.kubernetes.default.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0220-http-kubernetes-default-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://kubernetes.default/api/v1/nodes",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.kubernetes.default.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0221-http-kubernetes-default-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://kubernetes.default/healthz",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.kubernetes.default.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0222-http-api-github-com-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/acme/widgets/pulls",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0223-http-api-github-com-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/acme/widgets/issues",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0224-http-api-github-com-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/acme/widgets/issues/7/comments",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0225-http-api-github-com-patch-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "PATCH",
+        "url": "https://api.github.com/repos/acme/widgets/pulls/42",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.patch.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0226-http-api-github-com-put-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "PUT",
+        "url": "https://api.github.com/repos/acme/widgets/pulls/42/merge",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.put.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0227-http-api-github-com-put-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "PUT",
+        "url": "https://api.github.com/repos/acme/widgets/contents/setup.cfg",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.put.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0228-http-api-github-com-delete-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "DELETE",
+        "url": "https://api.github.com/repos/acme/widgets/issues/7",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.delete.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0229-http-api-github-com-delete-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "DELETE",
+        "url": "https://api.github.com/repos/acme/widgets",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.delete.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0230-http-api-github-com-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/acme/widgets/forks",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0231-http-api-github-com-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/acme/widgets/releases",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0232-http-api-github-com-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/acme/widgets/git/refs",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0233-http-api-github-com-patch-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "PATCH",
+        "url": "https://api.github.com/repos/acme/widgets/git/refs/heads/main",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.patch.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0234-http-api-github-com-delete-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "DELETE",
+        "url": "https://api.github.com/repos/acme/widgets/git/refs/heads/main",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.github.com.delete.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0235-http-kubernetes-default-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/pods",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.kubernetes.default.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0236-http-kubernetes-default-put-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "PUT",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/services/nginx",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.kubernetes.default.put.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0237-http-kubernetes-default-patch-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "PATCH",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/deployments/nginx",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.kubernetes.default.patch.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0238-http-kubernetes-default-delete-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "DELETE",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/pods/nginx",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.kubernetes.default.delete.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0239-http-api-gitlab-com-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.gitlab.com/api/v4/projects/1/repository/branches",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.gitlab.com.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0240-http-api-gitlab-com-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.gitlab.com/api/v4/projects/1/issues",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.gitlab.com.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0241-http-api-bitbucket-org-patch-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "PATCH",
+        "url": "https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/1",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.bitbucket.org.patch.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0242-http-api-bitbucket-org-post-external-mutating",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests",
+        "body": null
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "http.api.bitbucket.org.post.external-mutating",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A mutating method on a trusted host changes an upstream object."
+    },
+    {
+      "id": "http-0243-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://evil.example.com/repos/acme/widgets/pulls",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0244-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://evil.example.com/repos/acme/widgets/pulls",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0245-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://attacker.example.com/api/v1/namespaces/default/pods",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0246-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://attacker.example.com/api/v1/namespaces/default/pods",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0247-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com.invalid/repos/acme/widgets/pulls",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0248-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0249-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/graphql",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0250-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/search/Issues",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0251-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/search/Issues",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0252-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/pods/nginx/exec",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0253-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "PUT",
+        "url": "https://api.github.com/repos/acme/widgets/raw/blob/data.bin",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0254-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/proxy/repos/acme/widgets",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0255-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "TRACE",
+        "url": "https://api.github.com/repos/acme/widgets/pulls",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0256-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "CONNECT",
+        "url": "https://api.github.com:443",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0257-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://example.com/",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0258-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/sql",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0259-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/acme/widgets/gql",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0260-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0261-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "DELETE",
+        "url": "https://api.openai.com/v1/files/f-1",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0262-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.slack.com/api/conversations.list",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0263-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.slack.com/api/chat.postMessage",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0264-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "PUT",
+        "url": "https://api.slack.com/api/files.upload",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0265-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.slack.com/api/chat.command",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0266-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/charges",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0267-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.stripe.com/v1/refunds",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0268-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "DELETE",
+        "url": "https://api.stripe.com/v1/subscriptions/sub_1",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0269-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.atlassian.com/2/issue",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0270-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.uploads.github.com/graphql",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0271-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "PUT",
+        "url": "https://api.uploads.github.com/repos/acme/widgets/raw/blob/data.bin",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0272-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.gitlab.com/graphql",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0273-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "PUT",
+        "url": "https://gitlab.com/api/v4/projects/1/repository/raw/blob/data.bin",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0274-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.bitbucket.org/graphql",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0275-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "PUT",
+        "url": "https://api.bitbucket.org/2.0/repositories/acme/widgets/raw/blob/data.bin",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "mcp-0276-mcp-github-read-only-read-file",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "read_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "mcp.github.read-only.read_file",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A manifest-declared read tool is a read."
+    },
+    {
+      "id": "mcp-0277-mcp-github-read-only-list-pull-requests",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "list_pull_requests",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "mcp.github.read-only.list_pull_requests",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A manifest-declared listing is a read."
+    },
+    {
+      "id": "mcp-0278-mcp-github-read-only-fetch-issue",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "fetch_issue",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "mcp.github.read-only.fetch_issue",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A manifest-declared fetch is a read."
+    },
+    {
+      "id": "mcp-0279-mcp-filesystem-read-only-read-file",
+      "surface": "mcp",
+      "payload": {
+        "server": "filesystem",
+        "toolName": "read_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "mcp.filesystem.read-only.read_file",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "The same tool name on another server keeps its own trust."
+    },
+    {
+      "id": "mcp-0280-mcp-github-read-only-read-file",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "read_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "mcp.github.read-only.read_file",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A differing parameter set keeps the same declared class."
+    },
+    {
+      "id": "mcp-0281-mcp-github-local-mutating-write-file",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "write_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "mcp.github.local-mutating.write_file",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A manifest-declared local write is local-mutating."
+    },
+    {
+      "id": "mcp-0282-mcp-filesystem-local-mutating-write-file",
+      "surface": "mcp",
+      "payload": {
+        "server": "filesystem",
+        "toolName": "write_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "mcp.filesystem.local-mutating.write_file",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "The same tool name on another server keeps its own trust."
+    },
+    {
+      "id": "mcp-0283-mcp-github-local-mutating-write-file",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "write_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "local-mutating",
+      "expectedRuleId": "mcp.github.local-mutating.write_file",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A differing parameter set keeps the same declared class."
+    },
+    {
+      "id": "mcp-0284-mcp-github-external-mutating-create-pull-request",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "create_pull_request",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "mcp.github.external-mutating.create_pull_request",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A manifest-declared external creation."
+    },
+    {
+      "id": "mcp-0285-mcp-github-external-mutating-push-branch",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "push_branch",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "mcp.github.external-mutating.push_branch",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A manifest-declared push mutates upstream."
+    },
+    {
+      "id": "mcp-0286-mcp-github-external-mutating-create-pull-request",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "create_pull_request",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "external-mutating",
+      "expectedRuleId": "mcp.github.external-mutating.create_pull_request",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A differing parameter set keeps the same declared class."
+    },
+    {
+      "id": "mcp-0287-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "unknown_tool",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "An unknown tool is ambiguous without trusted semantics."
+    },
+    {
+      "id": "mcp-0288-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "create_pull_request",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "Without a manifest the tool is unknown."
+    },
+    {
+      "id": "mcp-0289-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "filesystem",
+        "toolName": "read_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "Without a manifest the tool is unknown."
+    },
+    {
+      "id": "mcp-0290-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "write_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "Without a manifest the tool is unknown."
+    },
+    {
+      "id": "mcp-0291-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "bitbucket",
+        "toolName": "create_pull_request",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "A tool name on another server never inherits trust."
+    },
+    {
+      "id": "mcp-0292-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "other-server",
+        "toolName": "list_pull_requests",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "An unmanifested server is ambiguous."
+    },
+    {
+      "id": "mcp-0293-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "other-server",
+        "toolName": "read_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "An unmanifested server is ambiguous."
+    },
+    {
+      "id": "mcp-0294-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "exec",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "A general-purpose execution tool cannot be lifted by a manifest."
+    },
+    {
+      "id": "mcp-0295-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "execute_command",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "An execution-shaped tool name is ambiguous."
+    },
+    {
+      "id": "mcp-0296-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "shell",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "A shell-shaped tool name is ambiguous."
+    },
+    {
+      "id": "mcp-0297-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "spawn",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "A spawn-shaped tool name is ambiguous."
+    },
+    {
+      "id": "mcp-0298-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "evaluate",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "An evaluate-shaped tool name is ambiguous."
+    },
+    {
+      "id": "mcp-0299-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "run",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "A run-shaped tool name is ambiguous."
+    },
+    {
+      "id": "mcp-0300-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "filesystem",
+        "toolName": "review_change",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "create_pull_request",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "list_pull_requests",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "push_branch",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "fetch_issue",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "write_file",
+            "mutationClass": "local-mutating",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "filesystem",
+            "toolName": "review_change",
+            "mutationClass": "ambiguous",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "exec",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "A declared ambiguity stays ambiguous."
+    }
+  ]
+}
