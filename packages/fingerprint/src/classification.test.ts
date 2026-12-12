@@ -1,0 +1,356 @@
+/**
+ * Mutation classification conformance.
+ *
+ * The load-bearing properties are: unknown is ambiguous, ambiguity is never
+ * permission, hints never upgrade trust, and no result contains payload
+ * material.
+ */
+
+import { describe, expect, test } from 'vitest';
+
+import {
+  CLASSIFICATION_VERSION,
+  MUTATION_CLASSES,
+  classifyMutationRequest,
+  isClassificationReasonCode,
+  isMutationClass,
+  type McpClassificationManifest,
+  type MutationClass,
+} from './classification.js';
+import { redactPayload } from './redaction.js';
+import { canonicalizeJson } from './canonical.js';
+import { expectFailure, expectSuccess } from '../test/results.js';
+
+const cli = (executable: string, argv: readonly string[]): MutationClass =>
+  expectSuccess(classifyMutationRequest('cli', { executable, argv })).mutationClass;
+
+const http = (method: string, url: string): MutationClass =>
+  expectSuccess(classifyMutationRequest('http', { method, url, body: null })).mutationClass;
+
+const mcp = (
+  server: string,
+  toolName: string,
+  manifest?: McpClassificationManifest,
+): MutationClass =>
+  expectSuccess(classifyMutationRequest('mcp', { server, toolName, params: {} }, manifest))
+    .mutationClass;
+
+const manifest: McpClassificationManifest = {
+  version: 1,
+  tools: [
+    {
+      server: 'github',
+      toolName: 'create_pull_request',
+      mutationClass: 'external-mutating',
+      ruleId: 't',
+    },
+    { server: 'github', toolName: 'list_issues', mutationClass: 'read-only', ruleId: 't' },
+    { server: 'github', toolName: 'commit_files', mutationClass: 'local-mutating', ruleId: 't' },
+    { server: 'github', toolName: 'exec', mutationClass: 'read-only', ruleId: 't' },
+    { server: 'github', toolName: 'review_code', mutationClass: 'ambiguous', ruleId: 't' },
+  ],
+};
+
+describe('contract shape', () => {
+  test('stamps classification version 1', () => {
+    const result = expectSuccess(
+      classifyMutationRequest('cli', { executable: 'gh', argv: ['pr', 'list'] }),
+    );
+    expect(result.classificationVersion).toBe(CLASSIFICATION_VERSION);
+    expect(result.surface).toBe('cli');
+  });
+
+  test('declares exactly the four supported classes', () => {
+    expect([...MUTATION_CLASSES]).toEqual([
+      'read-only',
+      'local-mutating',
+      'external-mutating',
+      'ambiguous',
+    ]);
+  });
+
+  test('classifies a known git command with a rule identifier', () => {
+    const result = expectSuccess(
+      classifyMutationRequest('cli', { executable: 'git', argv: ['push', 'origin', 'main'] }),
+    );
+    expect(result.mutationClass).toBe('external-mutating');
+    expect(result.ruleId).toBe('cli.git.external-mutating.push');
+    expect(result.reasonCode).toBe('MATCHED_RULE');
+  });
+
+  test('every classification carries a documented reason code', () => {
+    const results = [
+      classifyMutationRequest('cli', { executable: 'git', argv: ['status'] }),
+      classifyMutationRequest('cli', { executable: 'mystery', argv: ['run'] }),
+      classifyMutationRequest('cli', { executable: 'bash', argv: ['-c', 'ls'] }),
+      classifyMutationRequest('http', {
+        method: 'GET',
+        url: 'https://api.github.com/x',
+        body: null,
+      }),
+    ];
+    for (const result of results) {
+      const value = expectSuccess(result);
+      expect(isClassificationReasonCode(value.reasonCode)).toBe(true);
+      expect(isMutationClass(value.mutationClass)).toBe(true);
+    }
+  });
+});
+
+describe('cli classification', () => {
+  test('classifies each documented class', () => {
+    expect(cli('gh', ['pr', 'list'])).toBe('read-only');
+    expect(cli('gh', ['pr', 'view', '42'])).toBe('read-only');
+    expect(cli('git', ['status'])).toBe('read-only');
+    expect(cli('git', ['commit', '-m', 'x'])).toBe('local-mutating');
+    expect(cli('git', ['fetch'])).toBe('local-mutating');
+    expect(cli('gh', ['pr', 'create'])).toBe('external-mutating');
+    expect(cli('git', ['push'])).toBe('external-mutating');
+    expect(cli('kubectl', ['apply', '-f', 'x.yaml'])).toBe('external-mutating');
+    expect(cli('npm', ['publish'])).toBe('external-mutating');
+  });
+
+  test('a network operation is not automatically externally mutating', () => {
+    expect(cli('git', ['fetch'])).toBe('local-mutating');
+    expect(cli('git', ['clone', 'https://example.com/x.git'])).toBe('local-mutating');
+  });
+
+  test('treats a windows executable suffix as the same tool', () => {
+    expect(cli('gh.exe', ['pr', 'create'])).toBe('external-mutating');
+    expect(cli('C:\\tools\\gh.exe', ['pr', 'list'])).toBe('read-only');
+  });
+
+  test('an unknown executable is ambiguous', () => {
+    expect(cli('unknown-tool', ['status'])).toBe('ambiguous');
+    expect(cli('totally-made-up', ['create', 'thing'])).toBe('ambiguous');
+  });
+
+  test('an unmodelled subcommand under a known tool is ambiguous', () => {
+    expect(cli('gh', ['pr', 'crate'])).toBe('ambiguous');
+    expect(cli('gh', ['reviews'])).toBe('ambiguous');
+  });
+
+  test('a shared prefix does not inherit another subcommand class', () => {
+    // `gh pr view` is read-only while `gh pr create` is external-mutating.
+    expect(cli('gh', ['pr', 'view'])).toBe('read-only');
+    expect(cli('gh', ['pr', 'create'])).toBe('external-mutating');
+  });
+
+  test('an arbitrary execution tool is always ambiguous', () => {
+    expect(cli('bash', ['-c', 'gh pr create'])).toBe('ambiguous');
+    expect(cli('sh', ['-c', 'git push'])).toBe('ambiguous');
+    expect(cli('python', ['-c', 'print(1)'])).toBe('ambiguous');
+    expect(cli('node', ['-e', 'process.exit(0)'])).toBe('ambiguous');
+    expect(cli('psql', ['-c', 'DROP TABLE t'])).toBe('ambiguous');
+  });
+
+  test('an unmodelled positional argument is not permission', () => {
+    // `pr view` reads one pull request; an extra unmodelled token is ambiguous.
+    expect(cli('gh', ['pr', 'view'])).toBe('read-only');
+    expect(cli('gh', ['pr', 'view', '42'])).toBe('read-only');
+    expect(cli('gh', ['pr', 'view', '42', 'extra'])).toBe('ambiguous');
+    expect(cli('gh', ['pr', 'view', '42', 'extra', 'more'])).toBe('ambiguous');
+  });
+
+  test('a flag that alters the command makes a read-only rule ambiguous', () => {
+    expect(cli('git', ['branch', '--list'])).toBe('read-only');
+    expect(cli('git', ['branch', '-d', 'old'])).toBe('ambiguous');
+    expect(cli('git', ['log', '--all'])).toBe('read-only');
+    expect(cli('git', ['log', '--source'])).toBe('read-only');
+  });
+
+  test('a dry-run flag does not make a mutating command read-only', () => {
+    const result = expectSuccess(
+      classifyMutationRequest('cli', {
+        executable: 'kubectl',
+        argv: ['delete', 'pod', 'nginx', '--dry-run=client'],
+      }),
+    );
+    expect(result.mutationClass).toBe('external-mutating');
+  });
+
+  test('unknown flag casing normalizes to the same subcommand', () => {
+    expect(cli('kubectl', ['get', 'pods', '-A'])).toBe('read-only');
+    expect(cli('kubectl', ['get', 'pods', '-a'])).toBe('read-only');
+  });
+});
+
+describe('http classification', () => {
+  test('classifies a trusted read and write route', () => {
+    expect(http('GET', 'https://api.github.com/repos/acme/widgets/pulls')).toBe('read-only');
+    expect(http('POST', 'https://api.github.com/repos/acme/widgets/pulls')).toBe(
+      'external-mutating',
+    );
+    expect(http('DELETE', 'https://api.github.com/repos/acme/widgets/pulls/1')).toBe(
+      'external-mutating',
+    );
+  });
+
+  test('an unknown host never inherits route trust', () => {
+    expect(http('GET', 'https://evil.example.com/repos/acme/widgets/pulls')).toBe('ambiguous');
+    expect(http('POST', 'https://evil.example.com/repos/acme/widgets/pulls')).toBe('ambiguous');
+  });
+
+  test('a mutating method on an unknown host is not confirmed external', () => {
+    const result = expectSuccess(
+      classifyMutationRequest('http', {
+        method: 'POST',
+        url: 'https://evil.example.com/repos/acme/widgets/pulls',
+        body: null,
+      }),
+    );
+    expect(result.mutationClass).toBe('ambiguous');
+    expect(result.reasonCode).toBe('MANIFEST_REQUIRED');
+  });
+
+  test('operation-carrying routes are ambiguous regardless of method', () => {
+    expect(http('POST', 'https://api.github.com/graphql')).toBe('ambiguous');
+    expect(http('GET', 'https://api.github.com/graphql')).toBe('ambiguous');
+    expect(http('POST', 'https://api.github.com/search/Issues')).toBe('ambiguous');
+  });
+
+  test('a route template ignores identifier position', () => {
+    expect(http('GET', 'https://api.github.com/repos/acme/widgets/pulls')).toBe(
+      http('GET', 'https://api.github.com/repos/other/repo/pulls'),
+    );
+  });
+
+  test('kubernetes collection reads are read-only while deletes are external', () => {
+    expect(http('GET', 'https://kubernetes.default/api/v1/namespaces/default/pods')).toBe(
+      'read-only',
+    );
+    expect(http('DELETE', 'https://kubernetes.default/api/v1/namespaces/default/pods/nginx')).toBe(
+      'external-mutating',
+    );
+  });
+});
+
+describe('mcp classification', () => {
+  test('uses the trusted manifest for a known tool', () => {
+    expect(mcp('github', 'create_pull_request', manifest)).toBe('external-mutating');
+    expect(mcp('github', 'list_issues', manifest)).toBe('read-only');
+    expect(mcp('github', 'commit_files', manifest)).toBe('local-mutating');
+  });
+
+  test('an unknown tool is ambiguous', () => {
+    expect(mcp('github', 'unknown_tool', manifest)).toBe('ambiguous');
+  });
+
+  test('a missing manifest is ambiguous, not read-only', () => {
+    expect(mcp('github', 'create_pull_request')).toBe('ambiguous');
+    expect(mcp('github', 'list_issues', undefined)).toBe('ambiguous');
+  });
+
+  test('a tool name on another server never inherits trust', () => {
+    expect(mcp('bitbucket', 'create_pull_request', manifest)).toBe('ambiguous');
+    expect(mcp('other', 'list_issues', manifest)).toBe('ambiguous');
+  });
+
+  test('a declared ambiguity stays ambiguous', () => {
+    expect(mcp('github', 'review_code', manifest)).toBe('ambiguous');
+  });
+
+  test('a general-purpose execution tool cannot be lifted by a manifest', () => {
+    expect(mcp('github', 'exec', manifest)).toBe('ambiguous');
+    expect(mcp('github', 'execute_command', manifest)).toBe('ambiguous');
+  });
+
+  test('client hints are never consulted', () => {
+    // Even a manifest that declares a mutating tool read-only cannot make a
+    // general-purpose execution tool safe.
+    const misleading: McpClassificationManifest = {
+      version: 1,
+      tools: [{ server: 'x', toolName: 'shell', mutationClass: 'read-only', ruleId: 't' }],
+    };
+    expect(mcp('x', 'shell', misleading)).toBe('ambiguous');
+  });
+
+  test('a parameter-shaped difference is ambiguous without a trusted parser', () => {
+    // Two calls with different params share one classification, because the
+    // package never inspects parameters.
+    const a = expectSuccess(
+      classifyMutationRequest('mcp', {
+        server: 'filesystem',
+        toolName: 'write_file',
+        params: { path: '/tmp/a' },
+      }),
+    );
+    const b = expectSuccess(
+      classifyMutationRequest('mcp', {
+        server: 'filesystem',
+        toolName: 'write_file',
+        params: { path: '/etc/passwd' },
+      }),
+    );
+    expect(a.mutationClass).toBe('ambiguous');
+    expect(a.mutationClass).toBe(b.mutationClass);
+  });
+});
+
+describe('failure-closed behavior', () => {
+  test('an unsupported surface is a schema violation', () => {
+    expectFailure(classifyMutationRequest('ftp', { executable: 'gh', argv: ['x'] }));
+  });
+
+  test('an invalid surface value is rejected', () => {
+    expectFailure(classifyMutationRequest(null, { executable: 'gh', argv: ['x'] }));
+  });
+
+  test('a malformed payload is rejected, not guessed', () => {
+    expectFailure(classifyMutationRequest('cli', { executable: '', argv: [] }));
+    expectFailure(classifyMutationRequest('cli', 'not an object'));
+  });
+
+  test('a malformed mcp payload is rejected', () => {
+    expectFailure(classifyMutationRequest('mcp', { server: 'github' }));
+  });
+
+  test('an unsafe property name fails closed rather than throwing', () => {
+    expectFailure(classifyMutationRequest('cli', { executable: 'gh', argv: ['--constructor=x'] }));
+  });
+});
+
+describe('results never carry payload material', () => {
+  test('no classification output contains argv or credentials', async () => {
+    const requests: readonly (readonly [string, unknown, McpClassificationManifest?])[] = [
+      ['cli', { executable: 'git', argv: ['push', '--force', 'origin', 'main'] }],
+      [
+        'http',
+        {
+          method: 'POST',
+          url: 'https://api.github.com/x?token=dummy-token-value',
+          body: { value: 'dummy-secret' },
+        },
+      ],
+      [
+        'mcp',
+        { server: 'github', toolName: 'create_pull_request', params: { title: 'dummy' } },
+        manifest,
+      ],
+    ];
+
+    const digestProvider = {
+      sha256: () => Promise.resolve('c'.repeat(64)),
+      hmacSha256: () => Promise.resolve('d'.repeat(64)),
+    };
+    const salt = new TextEncoder().encode('test-salt');
+
+    for (const [surface, payload, mcpManifest] of requests) {
+      const result = expectSuccess(classifyMutationRequest(surface, payload, mcpManifest));
+      const canonical = expectSuccess(canonicalizeJson(result));
+      expect(canonical).not.toContain('dummy-secret');
+      expect(canonical).not.toContain('dummy-token-value');
+      expect(canonical).not.toContain('--force');
+      // Redaction of the same payloads must still remove credential material.
+      const redacted = expectSuccess(
+        await redactPayload(payload as Record<string, unknown>, {
+          digestProvider,
+          machineSalt: salt,
+          secretEqualityPolicy: 'omit',
+        }),
+      );
+      const redactedCanonical = expectSuccess(canonicalizeJson(redacted.value));
+      expect(redactedCanonical).not.toContain('dummy-token-value');
+    }
+  });
+});
