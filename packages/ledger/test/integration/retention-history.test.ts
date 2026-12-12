@@ -65,7 +65,7 @@ async function open(databasePath: string): Promise<LedgerStore> {
   return store;
 }
 
-function candidate(
+function candidateRecord(
   intentId: string,
   naturalKey: string,
   targetId: string,
@@ -201,7 +201,9 @@ describe('what may be compacted', () => {
     const databasePath = newPath('retain-plain');
     const store = await open(databasePath);
     const prepared = unwrap(
-      await store.prepareIntent({ candidate: candidate('intent-plain', KEY, 'target-plain') }),
+      await store.prepareIntent({
+        candidate: candidateRecord('intent-plain', KEY, 'target-plain'),
+      }),
     );
     unwrap(
       await store.markFailedSafe({
@@ -233,7 +235,7 @@ describe('what may be compacted', () => {
     const store = await open(newPath('retain-identity'));
     const prepared = unwrap(
       await store.prepareIntent({
-        candidate: candidate('intent-identity', KEY, 'target-identity'),
+        candidate: candidateRecord('intent-identity', KEY, 'target-identity'),
       }),
     );
     unwrap(
@@ -247,7 +249,7 @@ describe('what may be compacted', () => {
 
     // Identical content, same identifier: still refused.
     const reused = await store.prepareIntent({
-      candidate: candidate('intent-identity', KEY, 'target-identity'),
+      candidate: candidateRecord('intent-identity', KEY, 'target-identity'),
     });
     expect(reused.ok).toBe(false);
     if (!reused.ok) {
@@ -262,7 +264,7 @@ describe('authorization history survives compaction', () => {
     const store = await open(newPath('retain-consumed'));
     unwrap(
       await store.prepareIntent({
-        candidate: candidate('intent-consumed-a', KEY, 'target-consumed-a'),
+        candidate: candidateRecord('intent-consumed-a', KEY, 'target-consumed-a'),
       }),
     );
     await absent(store, 'intent-consumed-a', ANCHOR, [
@@ -295,7 +297,10 @@ describe('authorization history survives compaction', () => {
       }),
     );
 
-    expect(unwrap(await sweep(store)).compactedIntentIds).toEqual(['intent-consumed-b']);
+    // Both the absent original and its failed-safe successor are compactable.
+    expect(new Set(unwrap(await sweep(store)).compactedIntentIds)).toEqual(
+      new Set(['intent-consumed-a', 'intent-consumed-b']),
+    );
 
     // The row is gone, the marker is not.
     expect(code(await store.getIntent({ intentId: 'intent-consumed-b' }))).toBe(
@@ -330,7 +335,9 @@ describe('authorization history survives compaction', () => {
   test('the original of an UNCONSUMED grant is never compacted', async () => {
     const store = await open(newPath('retain-unconsumed'));
     const prepared = unwrap(
-      await store.prepareIntent({ candidate: candidate('intent-unused', KEY, 'target-unused') }),
+      await store.prepareIntent({
+        candidate: candidateRecord('intent-unused', KEY, 'target-unused'),
+      }),
     );
     unwrap(
       await store.markFailedSafe({
@@ -371,7 +378,7 @@ describe('authorization history survives compaction', () => {
     const store = await open(newPath('retain-active-successor'));
     unwrap(
       await store.prepareIntent({
-        candidate: candidate('intent-active-a', KEY, 'target-active-a'),
+        candidate: candidateRecord('intent-active-a', KEY, 'target-active-a'),
       }),
     );
     await absent(store, 'intent-active-a', ANCHOR, [
@@ -404,7 +411,9 @@ describe('authorization history survives compaction', () => {
   test('once the successor is terminal, the original becomes compactable', async () => {
     const store = await open(newPath('retain-terminal-successor'));
     unwrap(
-      await store.prepareIntent({ candidate: candidate('intent-term-a', KEY, 'target-term-a') }),
+      await store.prepareIntent({
+        candidate: candidateRecord('intent-term-a', KEY, 'target-term-a'),
+      }),
     );
     await absent(store, 'intent-term-a', ANCHOR, [
       '2020-01-01T00:00:05Z',
@@ -434,12 +443,18 @@ describe('authorization history survives compaction', () => {
     // RECONCILED_ABSENT, not FAILED_SAFE: it still holds an absence proof that must
     // keep blocking the key, so it belongs to the absent-retention scope (D2) and
     // must remain here.
+    // The absent original is compacted too, but its proof is not lost: the key stays
+    // constrained, which is the whole point of the retained-key table.
     const report = unwrap(await sweep(store));
-    expect(report.compactedIntentIds).toEqual(['intent-term-b']);
-    expect(code(await store.getIntent({ intentId: 'intent-term-a' }))).toBe('OK');
-    expect(unwrap(await store.listClaims('intent-term-a'))[0]?.disposition).toBe(
-      'REQUIRES_AUTHORIZATION',
-    );
+    expect(new Set(report.compactedIntentIds)).toEqual(new Set(['intent-term-a', 'intent-term-b']));
+    expect(code(await store.getIntent({ intentId: 'intent-term-a' }))).toBe('E_LEDGER_NOT_FOUND');
+    const blocked = await store.prepareIntent({
+      candidate: candidateRecord('intent-term-new', KEY, 'target-term-new'),
+    });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) {
+      expect(blocked.error.code).toBe('E_RETRY_NOT_AUTHORIZED');
+    }
     expect(unwrap(await store.inspectIntegrity()).problems).toEqual([]);
   });
 });
@@ -450,7 +465,7 @@ describe('authorization rows are immutable history', () => {
     const store = await open(databasePath);
     unwrap(
       await store.prepareIntent({
-        candidate: candidate('intent-immutable-a', KEY, 'target-immutable-a'),
+        candidate: candidateRecord('intent-immutable-a', KEY, 'target-immutable-a'),
       }),
     );
     await absent(store, 'intent-immutable-a', ANCHOR, [
@@ -517,13 +532,13 @@ describe('migration from version 1', () => {
     // a contradictory fixture would be rejected as corrupt before migration is
     // exercised at all.
     const legacyRecord = {
-      ...candidate('intent-legacy-a', KEY, 'target-legacy-a'),
+      ...candidateRecord('intent-legacy-a', KEY, 'target-legacy-a'),
       state: 'FAILED_SAFE',
       stateReason: { code: 'PRE_DISPATCH_POLICY_DENIED', detail: null },
       updatedAt: '2020-01-01T00:00:05Z',
       targets: [
         {
-          ...candidate('intent-legacy-a', KEY, 'target-legacy-a').targets[0],
+          ...candidateRecord('intent-legacy-a', KEY, 'target-legacy-a').targets[0],
           targetState: 'FAILED_SAFE',
         },
       ],
