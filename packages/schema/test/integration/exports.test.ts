@@ -51,7 +51,6 @@ test('the built package exposes the contract surface', () => {
     'isIntentState',
     'isTransitionLegal',
     'legalTransitionsFrom',
-    'applyTransition',
     'markDispatched',
     'markFailedSafe',
     'markUnknownOutcome',
@@ -88,6 +87,10 @@ test('the built package exposes the contract surface', () => {
 
 test('the built package reports contract version 1', () => {
   expect(schema.INTENT_SCHEMA_VERSION).toBe(1);
+});
+
+test('the built package exposes no generic outcome-setting transition API', () => {
+  expect(schema).not.toHaveProperty('applyTransition');
 });
 
 test('a successful operation validates a lawful record and advances the state', () => {
@@ -182,11 +185,8 @@ test('a rejected operation reports a stable error with no payload', () => {
   const unknownRecord = expectSuccess(parsed);
 
   const error = expectFailure(
-    schema.applyTransition({
-      intent: unknownRecord,
-      nextState: 'DISPATCHED',
-      occurredAt: '2026-01-05T09:01:00Z',
-      stateReason: { code: 'DISPATCH_REQUESTED', detail: null },
+    schema.markDispatched(unknownRecord, {
+      dispatchedAt: '2026-01-05T09:01:00Z',
     }),
   );
   expect(error.code).toBe('E_INVALID_STATE_TRANSITION');

@@ -13,16 +13,18 @@ import {
   buildIntentFixture,
   commitEvidenceFixture,
   dispatchedSingleTargetIntent,
+  humanResolvedAbortIntent,
   preparedSingleTargetIntent,
   reconciledCommitIntent,
   reconciledAbsentIntent,
+  retryAuthorizationFixture,
   unknownSingleTargetIntent,
 } from '../test/fixtures.js';
 import { expectFailure, expectSuccess } from '../test/results.js';
 import {
-  applyTransition,
   cancelInFlight,
   commitDispatchedIntent,
+  evaluateIntentCollision,
   markDispatched,
   markFailedSafe,
   markUnknownOutcome,
@@ -178,11 +180,8 @@ describe('cancellation', () => {
 describe('direct commit and dispatch rejections', () => {
   test('an unknown intent cannot jump straight to committed', () => {
     const error = expectFailure(
-      applyTransition({
-        intent: unknownSingleTargetIntent(),
-        nextState: 'COMMITTED',
+      commitDispatchedIntent(unknownSingleTargetIntent(), {
         occurredAt: FIXTURE_INSTANTS.aborted,
-        stateReason: { code: 'DISPATCH_SUCCEEDED', detail: null },
       }),
     );
     assert.equal(error.code, 'E_INVALID_STATE_TRANSITION');
@@ -190,14 +189,27 @@ describe('direct commit and dispatch rejections', () => {
 
   test('an unknown intent is never re-dispatched', () => {
     const error = expectFailure(
-      applyTransition({
-        intent: unknownSingleTargetIntent(),
-        nextState: 'DISPATCHED',
-        occurredAt: FIXTURE_INSTANTS.aborted,
-        stateReason: { code: 'DISPATCH_REQUESTED', detail: null },
+      markDispatched(unknownSingleTargetIntent(), {
+        dispatchedAt: FIXTURE_INSTANTS.aborted,
       }),
     );
     assert.equal(error.code, 'E_INVALID_STATE_TRANSITION');
+  });
+
+  test('abortion alone does not authorize a colliding retry', () => {
+    const aborted = humanResolvedAbortIntent();
+    const key = aborted.targets[0]?.naturalKey;
+    assert.ok(key !== undefined);
+
+    const blocked = expectFailure(evaluateIntentCollision(aborted, [key]));
+    assert.equal(blocked.code, 'E_RETRY_NOT_AUTHORIZED');
+
+    const authorization = {
+      ...retryAuthorizationFixture(aborted),
+      authorizedAt: FIXTURE_INSTANTS.retryCreated,
+    };
+    const authorized = evaluateIntentCollision(aborted, [key], authorization);
+    expectSuccess(authorized);
   });
 });
 
@@ -238,14 +250,37 @@ describe('verification evidence', () => {
     assert.equal(AbsenceEvidenceSchema.safeParse(guessed).success, false);
   });
 
-  test('commit evidence without an anchor reference is rejected', () => {
-    const error = expectFailure(
-      reconcileCommit(unknownSingleTargetIntent(), {
+  test('commit evidence without a matching target anchor is rejected', () => {
+    const unknown = unknownSingleTargetIntent();
+    const missing = expectFailure(
+      reconcileCommit(unknown, {
         evidence: { ...commitEvidenceFixture(), anchorRef: null },
         occurredAt: FIXTURE_INSTANTS.resolved,
       }),
     );
-    assert.equal(error.code, 'E_SCHEMA_VALIDATION');
+    assert.equal(missing.code, 'E_SCHEMA_VALIDATION');
+
+    const mismatched = expectFailure(
+      reconcileCommit(unknown, {
+        evidence: { ...commitEvidenceFixture(), anchorRef: 'anchor-unrelated-0001' },
+        occurredAt: FIXTURE_INSTANTS.resolved,
+      }),
+    );
+    assert.equal(mismatched.code, 'E_SCHEMA_VALIDATION');
+
+    const target = unknown.targets[0];
+    assert.ok(target !== undefined);
+    const withoutTargetAnchor = {
+      ...unknown,
+      targets: [{ ...target, anchorRef: null }],
+    };
+    const missingTargetAnchor = expectFailure(
+      reconcileCommit(withoutTargetAnchor, {
+        evidence: commitEvidenceFixture(),
+        occurredAt: FIXTURE_INSTANTS.resolved,
+      }),
+    );
+    assert.equal(missingTargetAnchor.code, 'E_SCHEMA_VALIDATION');
   });
 
   test('evidence from a different adapter is rejected', () => {
@@ -255,6 +290,19 @@ describe('verification evidence', () => {
         occurredAt: FIXTURE_INSTANTS.resolved,
       }),
     );
+  });
+
+  test('evidence observed before dispatch cannot prove absence', () => {
+    const error = expectFailure(
+      reconcileAbsent(unknownSingleTargetIntent(), {
+        evidence: {
+          ...absenceEvidenceFixture(),
+          probedAt: '2026-01-05T09:00:01Z',
+        },
+        occurredAt: FIXTURE_INSTANTS.resolved,
+      }),
+    );
+    assert.equal(error.code, 'E_SCHEMA_VALIDATION');
   });
 
   test('evidence observed after the transition it supports is rejected', () => {

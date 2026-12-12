@@ -81,7 +81,10 @@ Every timestamp is UTC RFC 3339 with an uppercase `T`, an optional fractional
 part of at most 9 digits, and a mandatory `Z`. Local offsets such as
 `+01:00` are rejected. Timestamps are validated as real calendar instants,
 including leap years. Every transition rejects a timestamp that is not at least
-as late as the record's last update.
+as late as the record's last update. Dispatch metadata must match the intent's
+adapter and surface, and `DISPATCHED` or directly `COMMITTED` records must carry
+dispatch metadata. Resolutions and reconciliation evidence must not predate the
+intent; reconciliation evidence must not predate dispatch.
 
 ## States
 
@@ -108,6 +111,13 @@ ABORTED
 
 `FAILED_SAFE`, `COMMITTED`, `RECONCILED_COMMIT`, `RECONCILED_ABSENT`, and
 `ABORTED` are terminal and have no successors.
+
+Matrix legality is necessary but not sufficient. The package does not expose a
+generic outcome-setting transition function. Callers must use semantic
+operations such as `markDispatched`, `reconcileCommit`, `reconcileAbsent`, and
+`resolveHuman`, which supply and validate the required dispatch metadata,
+evidence, target changes, and resolution records. Both the current and resulting
+records are revalidated.
 
 ### Rejections that must stay rejected
 
@@ -147,6 +157,14 @@ several resources.
 
 Reconciliation probes are read-only. They observe upstream state and never
 mutate it.
+
+Conclusive evidence must carry exactly the same anchor reference as each target
+it settles. A missing target anchor, a missing evidence anchor, or a mismatched
+anchor is rejected; it cannot prove either commit or absence. Evidence must not
+predate dispatch. For an interrupted prepared intent with no dispatch metadata,
+evidence must not predate the unknown-outcome recovery. A multi-target
+reconciliation validates these rules for every unknown target it updates;
+targets with different anchors require per-target evidence.
 
 ### Commit evidence
 
@@ -206,6 +224,15 @@ The intent state is derived from its target states, in this precedence:
     `PARTIAL_TARGET_OUTCOME`
 
 A mixed terminal outcome never silently resolves to success. It escalates.
+Requesting human resolution moves every unresolved target into
+`NEEDS_HUMAN_RESOLUTION`.
+
+A recorded operator resolution with reason `HUMAN_RESOLVED` is the sole exception
+to aggregate equality. It can close the overall intent while preserving
+already-proven target outcomes, including a mixed committed/absent result. This
+administrative override never rewrites target evidence and never changes
+collision rules: committed targets remain committed, and aborted or unresolved
+targets still require explicit retry authorization.
 
 ## Crash, cancellation, and dispatch failure
 
@@ -236,14 +263,16 @@ the mutation may already have landed upstream.
 | `RECONCILED_ABSENT`      | `E_RETRY_NOT_AUTHORIZED`      | authorized superseding intent |
 | `ABORTED`                | `E_RETRY_NOT_AUTHORIZED`      | abandon                       |
 
-`evaluateIntentCollision` compares candidate natural keys with an existing
-record:
+`evaluateIntentCollision` compares candidate natural keys with each existing
+**target**, not just the aggregate intent state. This prevents an operator's
+aggregate override from hiding a committed target. Without a valid
+`RetryAuthorization`, the per-target results are:
 
-| Existing state           | Result                                    |
+| Existing target state    | Result                                    |
 | :----------------------- | :---------------------------------------- |
 | `FAILED_SAFE`            | no collision, the mutation never happened |
-| `RECONCILED_ABSENT`      | no collision, absence was proven          |
-| `ABORTED`                | no collision, the operator ended it       |
+| `RECONCILED_ABSENT`      | `E_RETRY_NOT_AUTHORIZED`                  |
+| `ABORTED`                | `E_RETRY_NOT_AUTHORIZED`                  |
 | `COMMITTED`              | `E_ALREADY_COMMITTED`                     |
 | `RECONCILED_COMMIT`      | `E_ALREADY_COMMITTED`                     |
 | `INTENT_PREPARED`        | `E_INTENT_COLLISION_UNKNOWN_OUTCOME`      |
@@ -251,28 +280,40 @@ record:
 | `UNKNOWN_OUTCOME`        | `E_INTENT_COLLISION_UNKNOWN_OUTCOME`      |
 | `NEEDS_HUMAN_RESOLUTION` | `E_INTENT_COLLISION_UNKNOWN_OUTCOME`      |
 
+A valid authorization can cover unknown, human-resolution, reconciled-absent,
+and aborted targets in a new superseding intent. It never bypasses a committed,
+prepared, or in-flight target. `ABORTED` alone is not evidence of absence. A
+retry after proven absence also remains an explicit operator decision rather
+than an automatic retry.
+
 ## Human retry authorization
 
 A retry needs an explicit `RetryAuthorization` carrying an authorization
 identifier, the original intent identifier, the original target natural keys,
 the operator identity, the authorization timestamp, a bounded optional
-justification, and an optional superseding intent identifier.
+justification, and a nullable superseding intent identifier.
 
-Validation checks that the authorization names the original intent, that it
-does not supersede its own original, that it does not name itself as the
-original, and that every authorized key is a real target of that intent.
+Validation checks that the authorization names the original intent, does not
+supersede its own original, does not predate the original's latest state, and
+names only real target keys of that original. `buildSupersedingIntent` requires
+the superseding intent identifier to name exactly the new intent being built;
+an unbound authorization is not sufficient.
 
 An authorization:
 
 - never marks the original as absent
-- never reopens the original
-- never re-dispatches the original
-- licenses exactly one new, linked intent in `INTENT_PREPARED`
+- never reopens or re-dispatches the original
+- never overrides a committed, prepared, or in-flight target
+- is bound to exactly one new, linked intent identifier in `INTENT_PREPARED`
 
 `buildSupersedingIntent` creates that new intent and leaves the original record
 byte-identical. A superseding intent must not predate its authorization or its
 original, must be authorized for every target it carries, and must start every
-target in `INTENT_PREPARED`.
+target in `INTENT_PREPARED`. It may retry an authorized subset of the original
+targets; authorized keys are checked against the original, not mistaken for a
+requirement that the new intent carry every original target. The durable ledger
+must atomically enforce identifier uniqueness and one-time authorization
+consumption so two persisted intents cannot consume the same grant.
 
 ## Errors
 

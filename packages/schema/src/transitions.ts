@@ -22,7 +22,14 @@ import {
   INTENT_STATES,
 } from './constants.js';
 import type { SchemaErrorCode } from './errors.js';
-import { type DomainResult, createSchemaError, failure, ok, okVoid } from './errors.js';
+import {
+  type DomainResult,
+  createSchemaError,
+  createValidationError,
+  failure,
+  ok,
+  okVoid,
+} from './errors.js';
 import {
   type Identifier,
   isTimestampNotBefore,
@@ -36,6 +43,7 @@ import {
   type IntentRecord,
   type ReconciliationEvidence,
   type ResolutionRecord,
+  RetryAuthorizationSchema,
   type RetryAuthorization,
   type StateReason,
   type Target,
@@ -53,7 +61,7 @@ import {
 type Timestamp = UtcTimestamp;
 
 /** Changes applied to a record alongside a state change. */
-export interface IntentRecordChanges {
+interface IntentRecordChanges {
   readonly targets?: readonly Target[] | undefined;
   readonly evidence?: readonly ReconciliationEvidence[] | undefined;
   readonly resolution?: readonly ResolutionRecord[] | undefined;
@@ -63,7 +71,7 @@ export interface IntentRecordChanges {
 }
 
 /** A single state-machine transition request. */
-export interface TransitionRequest {
+interface TransitionRequest {
   readonly intent: IntentRecord;
   readonly nextState: IntentState;
   readonly occurredAt: Timestamp;
@@ -175,7 +183,7 @@ function composeRecord(request: TransitionRequest): IntentRecord {
  * the only authority on legality; timestamp monotonicity and the resulting
  * record's own validity are enforced by {@link applyUpdate}.
  */
-export function applyTransition(request: TransitionRequest): DomainResult<IntentRecord> {
+function applyTransition(request: TransitionRequest): DomainResult<IntentRecord> {
   if (!isTransitionLegal(request.intent.state, request.nextState)) {
     return failure(
       createSchemaError({
@@ -213,9 +221,9 @@ export const COLLISION_BLOCKERS: Readonly<Record<IntentState, SchemaErrorCode | 
   COMMITTED: 'E_ALREADY_COMMITTED',
   UNKNOWN_OUTCOME: 'E_INTENT_COLLISION_UNKNOWN_OUTCOME',
   RECONCILED_COMMIT: 'E_ALREADY_COMMITTED',
-  RECONCILED_ABSENT: null,
+  RECONCILED_ABSENT: 'E_RETRY_NOT_AUTHORIZED',
   NEEDS_HUMAN_RESOLUTION: 'E_INTENT_COLLISION_UNKNOWN_OUTCOME',
-  ABORTED: null,
+  ABORTED: 'E_RETRY_NOT_AUTHORIZED',
 };
 
 /**
@@ -224,7 +232,12 @@ export const COLLISION_BLOCKERS: Readonly<Record<IntentState, SchemaErrorCode | 
  * new authorized intent.
  */
 export function evaluateDispatchEligibility(intent: IntentRecord): DomainResult<void> {
-  const blocker = DISPATCH_BLOCKERS[intent.state];
+  const validated = parseIntentRecord(intent);
+  if (!validated.ok) {
+    return validated;
+  }
+  const current = validated.value;
+  const blocker = DISPATCH_BLOCKERS[current.state];
   if (blocker === null) {
     return okVoid();
   }
@@ -232,38 +245,85 @@ export function evaluateDispatchEligibility(intent: IntentRecord): DomainResult<
     createSchemaError({
       code: blocker,
       message: 'intent is not eligible for a new mutating dispatch',
-      details: { state: intent.state },
-      agentActions: recommendedAgentActions(intent.state),
+      details: { state: current.state },
+      agentActions: recommendedAgentActions(current.state),
+    }),
+  );
+}
+
+function collisionFailure(target: Target, blocker: SchemaErrorCode): DomainResult<never> {
+  return failure(
+    createSchemaError({
+      code: blocker,
+      message: 'candidate intent collides with an existing target outcome',
+      details: { state: target.targetState, naturalKey: target.naturalKey },
+      agentActions:
+        blocker === 'E_RETRY_NOT_AUTHORIZED'
+          ? ['request-retry-authorization', 'create-superseding-intent']
+          : recommendedAgentActions(target.targetState),
     }),
   );
 }
 
 /**
- * Decides whether a candidate intent may share natural keys with an existing
- * record. Only intents whose mutation provably did not land may be retried.
+ * Decides whether candidate natural keys collide with existing target outcomes.
+ * Committed targets always block. Other unresolved or administratively ended
+ * targets require a valid operator authorization before a superseding intent
+ * may proceed; abortion alone never proves absence.
  */
 export function evaluateIntentCollision(
   existing: IntentRecord,
   candidateNaturalKeys: readonly NaturalKey[],
+  authorization?: RetryAuthorization,
 ): DomainResult<void> {
-  const overlapping = candidateNaturalKeys.filter((key) =>
-    targetNaturalKeys(existing).some((existingKey) => existingKey === key),
+  const validated = parseIntentRecord(existing);
+  if (!validated.ok) {
+    return validated;
+  }
+  const current = validated.value;
+  const overlapping = current.targets.filter((target) =>
+    candidateNaturalKeys.some((key) => key === target.naturalKey),
   );
   if (overlapping.length === 0) {
     return okVoid();
   }
-  const blocker = COLLISION_BLOCKERS[existing.state];
-  if (blocker === null) {
+
+  const committed = overlapping.find((target) => isCommittedState(target.targetState));
+  if (committed !== undefined) {
+    return collisionFailure(committed, 'E_ALREADY_COMMITTED');
+  }
+  const notRetryable = overlapping.find(
+    (target) => target.targetState === 'INTENT_PREPARED' || target.targetState === 'DISPATCHED',
+  );
+  if (notRetryable !== undefined) {
+    return collisionFailure(notRetryable, 'E_INTENT_COLLISION_UNKNOWN_OUTCOME');
+  }
+
+  const blocked = overlapping.filter((target) => COLLISION_BLOCKERS[target.targetState] !== null);
+  if (blocked.length === 0) {
     return okVoid();
   }
-  return failure(
-    createSchemaError({
-      code: blocker,
-      message: 'candidate intent collides with an existing intent outcome',
-      details: { state: existing.state },
-      agentActions: recommendedAgentActions(existing.state),
-    }),
-  );
+
+  if (authorization !== undefined) {
+    const grant = validateRetryAuthorization({ authorization, originalIntent: current });
+    if (!grant.ok) {
+      return grant;
+    }
+    for (const target of blocked) {
+      if (!grant.value.authorizedTargetNaturalKeys.includes(target.naturalKey)) {
+        return collisionFailure(target, 'E_RETRY_NOT_AUTHORIZED');
+      }
+    }
+    return okVoid();
+  }
+
+  for (const target of blocked) {
+    const blocker = COLLISION_BLOCKERS[target.targetState];
+    if (blocker !== null) {
+      return collisionFailure(target, blocker);
+    }
+  }
+  return okVoid();
 }
 
 /** Evidence appended by a transition, bounded and never silently truncated. */
@@ -337,7 +397,7 @@ function appendTargetEvidenceRef(
   return ok([...target.evidenceRefs, evidenceId]);
 }
 
-function validateAdapterAndAnchor(
+function validateEvidenceAdapter(
   intent: IntentRecord,
   evidence: ReconciliationEvidence,
 ): DomainResult<void> {
@@ -351,11 +411,22 @@ function validateAdapterAndAnchor(
       }),
     );
   }
-  if (evidence.kind !== 'inconclusive' && evidence.anchorRef === null) {
+  return okVoid();
+}
+
+function validateTargetAnchor(
+  target: Target,
+  evidence: ReconciliationEvidence,
+): DomainResult<void> {
+  if (evidence.kind === 'inconclusive' && evidence.anchorRef === null) {
+    return okVoid();
+  }
+  if (target.anchorRef === null || evidence.anchorRef !== target.anchorRef) {
     return failure(
       createSchemaError({
         code: 'E_SCHEMA_VALIDATION',
-        message: 'reconciliation evidence must carry an anchor reference',
+        message: 'reconciliation evidence anchor does not match the target anchor',
+        details: { targetId: target.targetId },
         agentActions: ['amend-intent'],
       }),
     );
@@ -382,6 +453,16 @@ function validateEvidenceOrder(
       createSchemaError({
         code: 'E_SCHEMA_VALIDATION',
         message: 'evidence must not predate intent creation',
+        agentActions: ['amend-intent'],
+      }),
+    );
+  }
+  const observationBaseline = intent.dispatch?.dispatchedAt ?? intent.updatedAt;
+  if (!isTimestampNotBefore(evidenceTimestamp(evidence), observationBaseline)) {
+    return failure(
+      createSchemaError({
+        code: 'E_SCHEMA_VALIDATION',
+        message: 'evidence must not predate dispatch or unknown-outcome recovery',
         agentActions: ['amend-intent'],
       }),
     );
@@ -579,11 +660,17 @@ export function requestHumanResolution(
   intent: IntentRecord,
   request: DetailRequest,
 ): DomainResult<IntentRecord> {
+  const targets = intent.targets.map((target) =>
+    target.targetState === 'UNKNOWN_OUTCOME'
+      ? { ...target, targetState: 'NEEDS_HUMAN_RESOLUTION' as const }
+      : target,
+  );
   return applyTransition({
     intent,
     nextState: 'NEEDS_HUMAN_RESOLUTION',
     occurredAt: request.occurredAt,
     stateReason: { code: 'HUMAN_RESOLUTION_REQUIRED', detail: request.detail ?? null },
+    changes: { targets },
   });
 }
 
@@ -650,13 +737,16 @@ export interface HumanResolutionRequest {
 }
 
 /**
- * Composes and validates a record update without consulting the matrix. This
- * exists only for evidence appends that deliberately leave the intent in the
- * state it is already in; every real state change goes through
- * {@link applyTransition}, which rejects illegal pairs.
+ * Composes and validates an update produced by a semantic operation. Both the
+ * current and resulting records must satisfy every record invariant; matrix
+ * legality alone is never sufficient evidence for an outcome change.
  */
 function applyUpdate(request: TransitionRequest): DomainResult<IntentRecord> {
-  if (!isTimestampNotBefore(request.occurredAt, request.intent.updatedAt)) {
+  const current = parseIntentRecord(request.intent);
+  if (!current.ok) {
+    return current;
+  }
+  if (!isTimestampNotBefore(request.occurredAt, current.value.updatedAt)) {
     return failure(
       createSchemaError({
         code: 'E_SCHEMA_VALIDATION',
@@ -665,7 +755,7 @@ function applyUpdate(request: TransitionRequest): DomainResult<IntentRecord> {
       }),
     );
   }
-  const validated = parseIntentRecord(composeRecord(request));
+  const validated = parseIntentRecord(composeRecord({ ...request, intent: current.value }));
   if (!validated.ok) {
     return failure(validated.error);
   }
@@ -693,7 +783,7 @@ function applyReconciliation(
       }),
     );
   }
-  const adapterCheck = validateAdapterAndAnchor(intent, request.evidence);
+  const adapterCheck = validateEvidenceAdapter(intent, request.evidence);
   if (!adapterCheck.ok) {
     return adapterCheck;
   }
@@ -709,6 +799,10 @@ function applyReconciliation(
   for (const target of intent.targets) {
     if (target.targetState !== 'UNKNOWN_OUTCOME') {
       continue;
+    }
+    const anchorCheck = validateTargetAnchor(target, request.evidence);
+    if (!anchorCheck.ok) {
+      return anchorCheck;
     }
     if (target.evidenceRefs.includes(request.evidence.evidenceId)) {
       return failure(
@@ -799,9 +893,13 @@ export function applyTargetEvidence(
       }),
     );
   }
-  const adapterCheck = validateAdapterAndAnchor(intent, request.evidence);
+  const adapterCheck = validateEvidenceAdapter(intent, request.evidence);
   if (!adapterCheck.ok) {
     return adapterCheck;
+  }
+  const anchorCheck = validateTargetAnchor(target, request.evidence);
+  if (!anchorCheck.ok) {
+    return anchorCheck;
   }
   const orderCheck = validateEvidenceOrder(intent, request.evidence, request.occurredAt);
   if (!orderCheck.ok) {
@@ -882,6 +980,15 @@ export function resolveHuman(
       }),
     );
   }
+  if (!isTimestampNotBefore(request.resolution.resolvedAt, intent.createdAt)) {
+    return failure(
+      createSchemaError({
+        code: 'E_SCHEMA_VALIDATION',
+        message: 'resolution must not predate intent creation',
+        agentActions: ['await-human-resolution'],
+      }),
+    );
+  }
   const resolutionResult = appendResolution(intent.resolution, request.resolution);
   if (!resolutionResult.ok) {
     return resolutionResult;
@@ -955,7 +1062,16 @@ export interface RetryAuthorizationRequest {
 export function validateRetryAuthorization(
   request: RetryAuthorizationRequest,
 ): DomainResult<RetryGrant> {
-  const { authorization, originalIntent } = request;
+  const parsedAuthorization = RetryAuthorizationSchema.safeParse(request.authorization);
+  if (!parsedAuthorization.success) {
+    return failure(createValidationError(parsedAuthorization.error));
+  }
+  const parsedOriginal = parseIntentRecord(request.originalIntent);
+  if (!parsedOriginal.ok) {
+    return parsedOriginal;
+  }
+  const authorization = parsedAuthorization.data;
+  const originalIntent = parsedOriginal.value;
   if (authorization.originalIntentId !== originalIntent.intentId) {
     return failure(
       createSchemaError({
@@ -971,6 +1087,15 @@ export function validateRetryAuthorization(
       createSchemaError({
         code: 'E_RETRY_NOT_AUTHORIZED',
         message: 'a retry authorization cannot supersede its own original',
+        agentActions: ['request-retry-authorization'],
+      }),
+    );
+  }
+  if (!isTimestampNotBefore(authorization.authorizedAt, originalIntent.updatedAt)) {
+    return failure(
+      createSchemaError({
+        code: 'E_RETRY_NOT_AUTHORIZED',
+        message: 'retry authorization must not predate the latest original intent state',
         agentActions: ['request-retry-authorization'],
       }),
     );
@@ -1036,15 +1161,12 @@ export function buildSupersedingIntent(spec: SupersedingIntentSpec): DomainResul
   if (!grantResult.ok) {
     return grantResult;
   }
-  if (
-    spec.authorization.supersedingIntentId !== null &&
-    spec.authorization.supersedingIntentId !== spec.intentId
-  ) {
+  if (spec.authorization.supersedingIntentId !== spec.intentId) {
     return failure(
       createSchemaError({
         code: 'E_RETRY_NOT_AUTHORIZED',
-        message: 'authorization supersedes a different intent',
-        details: { supersedingIntentId: spec.authorization.supersedingIntentId },
+        message: 'authorization must name exactly one superseding intent',
+        details: { supersedingIntentId: spec.authorization.supersedingIntentId ?? 'null' },
         agentActions: ['request-retry-authorization'],
       }),
     );
@@ -1071,6 +1193,14 @@ export function buildSupersedingIntent(spec: SupersedingIntentSpec): DomainResul
         }),
       );
     }
+  }
+  const collision = evaluateIntentCollision(
+    spec.originalIntent,
+    spec.targets.map((target) => target.naturalKey),
+    spec.authorization,
+  );
+  if (!collision.ok) {
+    return collision;
   }
   if (!isTimestampNotBefore(spec.createdAt, spec.authorization.authorizedAt)) {
     return failure(

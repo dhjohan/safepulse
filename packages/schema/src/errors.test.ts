@@ -24,7 +24,7 @@ import {
   SchemaErrorSchema,
   serializeSchemaError,
 } from './errors.js';
-import { applyTransition } from './transitions.js';
+import { markDispatched } from './transitions.js';
 
 const NO_STACK_NO_PAYLOAD = /at\s|\bError\b|\btoken\b|\bsha256\b/i;
 
@@ -165,11 +165,8 @@ describe('serialization', () => {
 describe('real transition failures', () => {
   test('an illegal transition reports the from and to states only', () => {
     const error = expectFailure(
-      applyTransition({
-        intent: unknownSingleTargetIntent(),
-        nextState: 'COMMITTED',
-        occurredAt: FIXTURE_INSTANTS.aborted,
-        stateReason: { code: 'DISPATCH_SUCCEEDED', detail: null },
+      markDispatched(unknownSingleTargetIntent(), {
+        dispatchedAt: FIXTURE_INSTANTS.aborted,
       }),
     );
     const serialized = serializeSchemaError(error);
