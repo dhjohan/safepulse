@@ -1,0 +1,288 @@
+# SafePulse Ledger Contract — Version 1
+
+The ledger is the durable memory that makes an ambiguous external mutation recoverable. It stores intents, natural-key claims, evidence, and retry authorizations, and it preserves the write-ahead ordering that lets a crash be interpreted conservatively.
+
+Version 1 of this contract is **interface and invariant only**. It defines the storage boundary, the durability protocol, the concurrency rules, and the failure behaviour. The SQLite engine arrives in a later change behind `@safepulse/ledger/node`; nothing in this contract opens a database, and no store implementation is exported.
+
+## What the ledger is not
+
+| Question                                                      | Answer                                                                               |
+| :------------------------------------------------------------ | :----------------------------------------------------------------------------------- |
+| Does the ledger decide policy?                                | No. It stores outcomes that `@safepulse/schema` already validated.                   |
+| Is the ledger a daemon?                                       | No. Version 1 is a library contract. IPC and authentication come later.              |
+| Is the ledger an interception surface?                        | No. No CLI, MCP, or HTTP path touches it yet.                                        |
+| Does it retry mutations?                                      | Never, on any code path.                                                             |
+| Does it authorize dispatch?                                   | It records that dispatch started. Policy eligibility stays with the intent contract. |
+| Is it a backup or durability guarantee against hardware loss? | No. See the durability limits below.                                                 |
+
+## Package boundary
+
+`@safepulse/ledger` publishes two entrypoints.
+
+| Entrypoint               | Boundary                                                                                                                                                   |
+| :----------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@safepulse/ledger`      | Pure contract: ports, types, errors, claims, dispatch protocol. No Node built-ins, filesystem, process, clock, randomness, network, or environment access. |
+| `@safepulse/ledger/node` | The only permitted home for SQLite, filesystem paths, directory creation, durability pragmas, and crash-test fixtures.                                     |
+
+Version 1 ships the root only. The `/node` entrypoint is introduced together with the storage core, because an export with no implementation behind it would be a boundary that cannot be reviewed or tested.
+
+Dependency direction is one-way:
+
+```text
+ledger -> schema
+ledger -X-> fingerprint
+schema -X-> ledger
+```
+
+The ledger never imports the fingerprint package. A payload digest arrives as an opaque field inside an already-validated intent record.
+
+## Dispatch durability protocol
+
+The ordering is the safety property.
+
+```text
+1. prepareIntent(candidate)
+     -> atomic natural-key collision check
+     -> durable INTENT_PREPARED commit
+     -> caller receives the committed record and its recordVersion
+
+2. recordDispatchStart(intentId, expectedRecordVersion, dispatchedAt)
+     -> durable DISPATCHED commit
+     -> caller receives the committed record
+
+3. only now may the caller invoke the external mutation
+
+4. definite success  -> durable COMMITTED transition
+   timeout, reset, cancellation, crash, or ambiguous failure
+                     -> durable UNKNOWN_OUTCOME transition
+```
+
+Consequences that the implementation must preserve:
+
+- A `DISPATCHED` row means dispatch was **authorized and started**, not that bytes definitely reached the upstream service.
+- A crash after step 1 or step 2 is never a rollback. The intent exists durably, so the only conservative answer is that the mutation may have landed.
+- `recordDispatchStart` must never be retried automatically. A retry that fails ambiguously produces two possible dispatches of one intent.
+- No code path may move an unfinished intent to `FAILED_SAFE`, `ABORTED`, or any settled state. Recovery promotes to `UNKNOWN_OUTCOME` only.
+
+`DISPATCH_PROTOCOL_STEPS` and `requiresRecovery` encode this as data so that a test can assert it rather than a reviewer having to re-read prose.
+
+## Agent and operator boundaries
+
+Two ports, deliberately separate.
+
+### `AgentLedgerPort`
+
+| Operation                 | Purpose                                                  |
+| :------------------------ | :------------------------------------------------------- |
+| `prepareIntent`           | Durably create an intent, or write nothing.              |
+| `getIntent`               | Read one intent.                                         |
+| `recordDispatchStart`     | Commit the dispatch marker before invoking the mutation. |
+| `commitDispatchedIntent`  | Record a definite success.                               |
+| `markUnknownOutcome`      | Promote an ambiguous outcome to unknown.                 |
+| `recordInconclusiveProbe` | Append inconclusive evidence without settling.           |
+| `reconcileCommit`         | Record commit evidence from a read-only probe.           |
+| `reconcileAbsent`         | Record absence evidence from a read-only probe.          |
+| `applyTargetEvidence`     | Settle one target of a multi-target intent.              |
+| `evaluateIntentCollision` | Ask whether candidate keys are blocked.                  |
+| `listClaims`              | Read the claims held for one intent.                     |
+
+### `OperatorLedgerPort`
+
+| Operation                    | Purpose                                               |
+| :--------------------------- | :---------------------------------------------------- |
+| `requestHumanResolution`     | Escalate an unknown intent.                           |
+| `resolveHuman`               | Record an operator decision.                          |
+| `registerRetryAuthorization` | Persist a grant without consuming it.                 |
+| `createSupersedingIntent`    | Consume a grant and create the new intent atomically. |
+| `runRecovery`                | Promote every unfinished intent to unknown.           |
+| `runRetention`               | Compact only records that were never dispatched.      |
+| `inspectIntegrity`           | Verify projections without mutating anything.         |
+
+The operation lists in `AGENT_LEDGER_OPERATIONS` and `OPERATOR_LEDGER_OPERATIONS` are compile-time checked against the port interfaces, so a declared operation that is not a real method breaks the build, and the two sets are asserted disjoint.
+
+This separation is type-level enforcement only. Until an authenticated daemon exists, nothing prevents a process from constructing both ports. The contract exists so that the daemon boundary has a definition to enforce instead of a convention to rediscover.
+
+## Concurrency and idempotency
+
+Every intent carries a storage `recordVersion`, monotonic per intent. This is not the intent contract version.
+
+Rules:
+
+1. Every mutating call supplies `expectedRecordVersion`.
+2. A mismatch returns `E_LEDGER_CONFLICT` and writes nothing. A stale writer never overwrites a newer decision.
+3. Re-preparing the same `intentId` with a byte-identical record is an idempotent no-op that returns the stored record.
+4. Re-preparing the same `intentId` with different content fails; identity is not reusable.
+5. A transition that the intent contract rejects returns the contract's own error, not a storage error.
+6. A SQLite busy or timeout condition returns `E_LEDGER_BUSY`. It must not be translated into an application-level retry of a mutating operation.
+
+## Natural-key claims
+
+A claim is the database's second line of defense against a race that the collision check would otherwise decide. It is not a replacement for `evaluateIntentCollision`; both run, and the unique claim is what makes the check atomic across processes.
+
+| Target outcome                                        | Claim action                        |
+| :---------------------------------------------------- | :---------------------------------- |
+| prepared, dispatched, unknown, needs-human-resolution | retain as `UNRESOLVED`              |
+| committed, reconciled-commit                          | retain permanently as `COMMITTED`   |
+| reconciled-absent                                     | retain as `REQUIRES_AUTHORIZATION`  |
+| aborted                                               | retain as `REQUIRES_AUTHORIZATION`  |
+| failed-safe                                           | remove; nothing was ever dispatched |
+
+A `REQUIRES_AUTHORIZATION` claim is the encoded form of an important rule: **abortion and proven absence both still require an explicit operator grant before a new intent may touch that natural key.** Deleting the full record must never silently convert an aborted or absent key into an unguarded retry.
+
+Collision decisions are per target, not per intent. An operator's aggregate override on a mixed outcome must not hide a committed target.
+
+## Retry authorization
+
+### Registration
+
+`registerRetryAuthorization` is operator-only and must:
+
+- validate the original intent and that every authorized key is a real target of it;
+- reject an authorization timestamp that predates the original's latest state;
+- bind the grant to exactly one superseding intent identifier;
+- reject a bound identifier equal to the original intent;
+- persist the grant with `consumedByIntentId` unset.
+
+### Consumption
+
+`createSupersedingIntent` performs all of the following in one transaction:
+
+1. Load the grant and require it to be unconsumed.
+2. Load and validate the original intent.
+3. Validate candidate targets against the authorized subset.
+4. Reject any attempt to override a committed, prepared, or in-flight target.
+5. Build the candidate through the intent contract's superseding-intent function.
+6. Mark the grant consumed.
+7. Insert the new intent and move only the authorized claims.
+8. Append the audit entry and commit.
+
+Two concurrent callers presenting the same grant must produce **exactly one** prepared intent. The loser receives `E_RETRY_AUTHORIZATION_CONSUMED` or the appropriate collision error. It must never receive a second intent.
+
+Registration and consumption are separate operations on purpose: an operator may authorize a retry that is never used, and an unused grant must be visible as unused rather than silently exhausted.
+
+## Recovery
+
+`runRecovery(recoveredAt)` runs before the store accepts new mutations.
+
+For every `INTENT_PREPARED` or `DISPATCHED` record, in a transaction:
+
+1. Apply the intent contract's crash recovery operation.
+2. Promote to `UNKNOWN_OUTCOME` with `CRASH_INTERRUPTED`.
+3. Preserve evidence, anchors, targets, and dispatch metadata.
+4. Update projections and claims.
+5. Append the recovery audit entry.
+
+Recovery must be idempotent. A second sweep changes nothing. `UNKNOWN_OUTCOME`, `NEEDS_HUMAN_RESOLUTION`, and every terminal state are left alone. Recovery never dispatches and never authorizes a retry.
+
+If recovery cannot complete, the store must not open for new mutations. A damaged record is not skipped.
+
+## Retention
+
+Retention is operator-only and deliberately narrow.
+
+| State                           | Retention rule                                              |
+| :------------------------------ | :---------------------------------------------------------- |
+| prepared, dispatched            | never eligible; recover first                               |
+| unknown, needs-human-resolution | never eligible                                              |
+| committed, reconciled-commit    | retain collision history permanently                        |
+| reconciled-absent, aborted      | retain proof or tombstone that still requires authorization |
+| failed-safe                     | eligible, because nothing was dispatched                    |
+
+A tombstone retains the natural key, the terminal disposition, the intent identifier, the evidence or resolution digest, the final update timestamp, and whether authorization is still required.
+
+Maintenance must not run automatically during startup recovery, must not dispatch, must not authorize, and must fail closed on an integrity problem.
+
+## Storage failures
+
+Storage errors are added to the intent contract's envelope rather than replacing it.
+
+```text
+E_LEDGER_CONFLICT
+E_LEDGER_BUSY
+E_LEDGER_IO
+E_LEDGER_CORRUPT
+E_LEDGER_UNSUPPORTED_SCHEMA
+E_LEDGER_NOT_FOUND
+E_RETRY_AUTHORIZATION_CONSUMED
+```
+
+An envelope may carry:
+
+- a bounded, printable message of at most 200 characters;
+- at most 8 detail entries, each bounded in key and value length.
+
+An envelope may never carry:
+
+- SQL with substituted values;
+- raw SQLite exception text;
+- a filesystem path from the environment;
+- a connection string;
+- a raw payload or credential;
+- a stack trace.
+
+Every storage adapter converts a thrown engine error into a bounded envelope. A thrown exception escaping the adapter is a defect.
+
+## Durability and engine rules
+
+The implementation must, on open:
+
+```sql
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
+PRAGMA trusted_schema = OFF;
+PRAGMA busy_timeout = <small bounded value>;
+```
+
+and must:
+
+- use `BEGIN IMMEDIATE` for every safety-critical write transaction;
+- parameterise every statement, with no string interpolation of values;
+- keep the database outside the repository working tree;
+- use a local filesystem only, never a network share;
+- create the database directory with owner-only permissions where the platform supports it, and document the Windows ACL inheritance model rather than pretending it does not exist.
+
+`prepareIntent` and `recordDispatchStart` return only after commit. A failed commit is never reported as durable success.
+
+### Honest durability limits
+
+- Durability is the engine's local-filesystem, WAL, and `synchronous=FULL` guarantee. It has not been validated against physical power loss, and the contract does not claim it.
+- WAL mode is not supported on network filesystems. Placing the database on one voids the guarantee.
+- The ledger does not encrypt at rest. Filesystem access control is the current control, and encryption is a separate, later decision.
+- Nothing here protects against a privileged local attacker who can write the database directly.
+
+## Versioning
+
+`LEDGER_SCHEMA_VERSION` and `DISPATCH_PROTOCOL_VERSION` are both `1`.
+
+- A change to the dispatch ordering, the claim lifecycle, or the retention eligibility rules requires a new dispatch protocol version.
+- A change to the stored schema requires a forward-only, transactional migration and a new schema version.
+- No destructive migration ships without its own reviewed plan.
+
+An engine that opens a database with an unknown or newer schema version must fail with `E_LEDGER_UNSUPPORTED_SCHEMA` and must not attempt a repair.
+
+## Required test coverage
+
+This contract is only meaningful if the dangerous paths are exercised. The implementation must cover:
+
+1. **Crash windows** — before prepare commit, between prepare and dispatch, after dispatch commit and before invocation, during invocation, after upstream success and before the commit transition, and after a settle.
+2. **Multi-process races** — many processes preparing the same natural key, transitioning one intent version, and consuming one retry authorization.
+3. **Abrupt termination** — committed data survives, uncommitted data does not, and recovery applies only to unfinished records.
+4. **Corruption and I/O failure** — read-only database, corrupted database, unavailable directory, injected commit failure, and stale schema version all fail closed.
+5. **Recovery idempotency** — a second sweep changes nothing, and no sweep dispatches.
+6. **Retention safety** — unresolved and committed records cannot be purged, and a tombstone still requires authorization.
+
+A simulated adapter must record whether the mutation actually landed, so the tests prove recovery never fabricates either a commit or an absence.
+
+## Explicit exclusions
+
+Ledger version 1 does not:
+
+- authenticate callers or enforce operator identity;
+- expose a daemon, socket, or IPC surface;
+- intercept CLI, MCP, or HTTP traffic;
+- perform dispatch on a caller's behalf;
+- retry, replay, or reconcile anything automatically;
+- call reconcilers, follow redirects, or inspect response bodies;
+- encrypt at rest;
+- provide backup, replication, or restore workflow.
