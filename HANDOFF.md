@@ -1,23 +1,26 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-11
-**Main:** `cd8cfb789ccd5c31aaaf43122efed1fd8bb5d313`
-**Active branch:** `docs/handoff`
+**Last updated:** 2026-12-12
+**Main:** `bc42265fe377bac05ec57d18c75e29da50c192e1`
+**Active branch:** none (`docs/refresh-project-status` refreshes this document)
 
 ## Status snapshot
 
-| Area                                       | State                    |
-| :----------------------------------------- | :----------------------- |
-| Repository hardening                       | Done and merged          |
-| Public governance                          | Done and merged          |
-| Node/TypeScript vertical slice             | Done and merged          |
-| Intent schema and state machine            | Done and merged          |
-| Deterministic fingerprinting and redaction | Done and merged in PR #7 |
-| Mutation classification corpus             | Not started              |
-| Ledger daemon / SQLite                     | Not started              |
-| CLI/MCP/HTTP interceptors                  | Not started              |
-| Reconcilers                                | Not started              |
-| Sandbox anti-bypass profiles               | Not started              |
+| Area                                                   | State                    |
+| :----------------------------------------------------- | :----------------------- |
+| Repository hardening                                   | Done and merged          |
+| Public governance                                      | Done and merged          |
+| Node/TypeScript vertical slice                         | Done and merged          |
+| Intent schema and state machine                        | Done and merged in PR #6 |
+| Deterministic fingerprinting and redaction             | Done and merged in PR #7 |
+| Project status documentation                           | Done and merged in PR #8 |
+| Intent collision and reconciliation safety remediation | Done and merged in PR #9 |
+| Fingerprint redaction and normalization hardening      | Not started              |
+| Mutation classification corpus                         | Not started              |
+| Ledger daemon / SQLite                                 | Not started              |
+| CLI/MCP/HTTP interceptors                              | Not started              |
+| Reconcilers                                            | Not started              |
+| Sandbox anti-bypass profiles                           | Not started              |
 
 ## What is done
 
@@ -78,16 +81,16 @@
 ```text
 pnpm test
 => 13 test files passed
-=> 150 tests passed
+=> 159 tests passed
 
 pnpm run test:integration
 => 3 integration test files passed
-=> 8 integration tests passed
+=> 9 integration tests passed
 ```
 
 ### Current CI state
 
-Latest merged work passed:
+Latest merged work (PR #9) passed:
 
 ```text
 Quality (ubuntu-latest)         pass
@@ -180,6 +183,26 @@ The intent state machine intentionally prevents:
 
 Why: SafePulse must never assume an ambiguous external mutation did not happen.
 
+### 6a. Matrix legality is necessary but never sufficient (PR #9)
+
+The generic outcome-setting transition API was removed after review found
+that a legal matrix pair could be applied without the evidence, dispatch
+metadata, or operator resolution its semantics require.
+
+SafePulse semantics now live in named operations only, and both the current and
+resulting records are revalidated:
+
+- Collision is per target. A committed target always blocks; aborted and
+  reconciled-absent targets require a valid retry authorization because
+  abortion never proves absence.
+- Conclusive evidence must match the target anchor exactly and must not predate
+  dispatch or unknown-outcome recovery.
+- `HUMAN_RESOLVED` is the sole aggregate override and cannot hide committed
+  targets.
+
+Why: a caller should never be able to settle an external mutation's outcome
+with nothing but a state pair.
+
 ### 7. Classification deferred until after fingerprinting
 
 Fingerprint v1 intentionally does not classify operations.
@@ -218,6 +241,26 @@ export PATH="$COREPACK_HOME/v1/pnpm/12.29.0:$PATH"
 Why: this environment’s installed Corepack cannot directly launch the newer pnpm `.mjs` package path. The existing workaround keeps live pnpm binaries under `.tools/`.
 
 ## Known issues
+
+### Outstanding fingerprint defects found in architecture review
+
+Architecture review of PR #7 produced findings that are not yet fixed. They
+are security-relevant and block mutation classification, which depends on
+trustworthy normalization and redaction:
+
+1. **Common credential field names are not redacted.** `token`, `refreshToken`,
+   `secretAccessKey`, and similar names are absent from the sensitive-key table,
+   so those values reach canonical processing without salted equality.
+2. **URL sanitization is incomplete.** Only the userinfo password is redacted, so
+   credentials embedded in the query string survive in the sanitized URL.
+   Username-only userinfo is also incorrectly treated as a password.
+3. **HMAC provider output is not validated.** A provider returning a non-digest
+   string is accepted even though payload digests are validated.
+4. **CLI normalization can collide and can throw.** Unknown short flags are
+   lowercased so `-A` and `-a` normalize identically, and `--constructor=value`
+   raises a `TypeError` instead of a structured failure.
+5. **Minor:** `docs/contracts/fingerprint-v1.md` and source comments cite RFC
+   8789 where RFC 8785 is meant.
 
 ### Open Dependabot PRs require manual review
 
@@ -265,6 +308,20 @@ There is currently no:
 ## Next steps
 
 ### Immediate next step
+
+Fix the outstanding fingerprint defects listed above first, then start Step 3B.
+
+Recommended branch:
+
+```text
+fix/fingerprint-redaction-hardening
+```
+
+Rationale: mutation classification will consume the same normalization and
+redaction pipeline, so redaction gaps would become classification bugs. This
+ordering was agreed in the architecture review.
+
+### After fingerprint hardening
 
 Start **Step 3B: mutation classification and agent request corpus** only after explicit approval.
 
@@ -346,6 +403,6 @@ Do not weaken checks to make CI green.
 
 ## Stop gate
 
-The repository is in a clean stopping state after PR #7.
+The repository is in a clean stopping state after PR #9.
 
-Do not begin Step 3B or any later implementation step without explicit user approval.
+Do not begin fingerprint hardening, Step 3B, or any later implementation step without explicit user approval.

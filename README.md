@@ -2,7 +2,7 @@
 
 A local side-effect intent ledger and unknown-outcome reconciliation proxy for autonomous coding and operations agents.
 
-> **Status: pre-alpha.** SafePulse is not yet installable or released. This repository currently contains the project's design and repository-hardening work. The planned implementation is Node.js + TypeScript, Windows-first with portable Unix/macOS abstractions.
+> **Status: pre-alpha.** SafePulse is not yet installable or released. This repository currently contains the determinism foundations of the implementation: a pure intent contract and state machine (`@safepulse/schema`) and deterministic payload fingerprinting and redaction (`@safepulse/fingerprint`). The daemon, interception surfaces, and reconcilers are not implemented yet. The implementation is Node.js + TypeScript, Windows-first with portable Unix/macOS abstractions.
 
 ## Why SafePulse
 
@@ -66,6 +66,12 @@ The `ledgerd` daemon owns the durable SQLite WAL ledger, natural-key locking acr
 
 SafePulse is in early development. There is no published package or supported installation yet.
 
+Completed milestones:
+
+1. Repository hardening and contributor guardrails.
+2. Intent contract and state machine (records, transitions, evidence, errors).
+3. Deterministic payload fingerprinting and secret redaction.
+
 Directional milestones:
 
 1. Repository hardening and contributor guardrails.
@@ -78,7 +84,7 @@ This roadmap is directional and is not a release commitment.
 
 ## Development
 
-SafePulse uses a strict pnpm workspace with Node.js and TypeScript. The toolchain is established; no release or install is published yet.
+SafePulse uses a strict pnpm workspace with Node.js and TypeScript. The toolchain and the pure contract packages are established; no release or install is published yet.
 
 ```sh
 git clone https://github.com/dhjohan/safepulse.git
