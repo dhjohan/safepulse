@@ -208,19 +208,59 @@ responsibility (see D-7 in `docs/deferred-findings.md`).
 
 ## Retention
 
-Retention is operator-only and deliberately narrow.
+Retention is operator-only and deliberately narrow. Storage schema version 2
+narrows it in one direction and widens it in another, and the reason is the same:
+authorization rows are immutable history (see
+[`docs/adr/0003-retention-and-immutable-history.md`](../adr/0003-retention-and-immutable-history.md)).
 
-| State                           | Retention rule                                              |
-| :------------------------------ | :---------------------------------------------------------- |
-| prepared, dispatched            | never eligible; recover first                               |
-| unknown, needs-human-resolution | never eligible                                              |
-| committed, reconciled-commit    | retain collision history permanently                        |
-| reconciled-absent, aborted      | retain proof or tombstone that still requires authorization |
-| failed-safe                     | eligible, because nothing was dispatched                    |
+| State                           | Retention rule                                          |
+| :------------------------------ | :------------------------------------------------------ |
+| prepared, dispatched            | never eligible; recover first                           |
+| unknown, needs-human-resolution | never eligible                                          |
+| committed, reconciled-commit    | retain collision history permanently                    |
+| reconciled-absent, aborted      | retain; the proof still constrains the key (next phase) |
+| failed-safe                     | eligible, unless an exclusion below applies             |
 
-A tombstone retains the natural key, the terminal disposition, the intent identifier, the evidence or resolution digest, the final update timestamp, and whether authorization is still required.
+A `FAILED_SAFE` record is eligible only when all of these hold:
 
-Maintenance must not run automatically during startup recovery, must not dispatch, must not authorize, and must fail closed on an integrity problem.
+1. its age exceeds the policy cutoff;
+2. it is not the original of an **unconsumed** retry authorization — deleting it
+   would leave an operator holding a grant that can never be used;
+3. it has no direct successor in `INTENT_PREPARED`, `DISPATCHED`,
+   `UNKNOWN_OUTCOME`, or `NEEDS_HUMAN_RESOLUTION` — a `FAILED_SAFE` successor
+   returns its borrowed claim to the original, and that read must not fail.
+
+A **consumed** grant no longer blocks compaction. Version 1 had to choose between
+clearing the consumption marker (`SET NULL`, which made a spent grant reusable) and
+failing the sweep (`RESTRICT`, which wedged retention permanently). Version 2 stores
+the marker as history rather than as a foreign key, so the row may be deleted and
+the grant still records that it was issued and spent.
+
+### Authorization immutability
+
+`retry_authorizations` rows cannot be deleted, and the only permitted update is
+`consumed_by_intent_id` from `NULL` to an identifier. Both rules are enforced by
+engine triggers, not by convention, because clearing a consumption marker is
+precisely how a one-time grant became reusable in a release that passed its tests.
+
+### Failed-safe tombstones
+
+Compaction inserts a tombstone and deletes the record in one transaction. The
+tombstone carries the intent identifier, the terminal state, the final update
+timestamp, the compaction timestamp, the record version, and a SHA-256 digest of the
+exact stored record bytes.
+
+A compacted identifier is **spent**: `prepareIntent` refuses to reuse it with
+`E_LEDGER_CONFLICT` and `reason: COMPACTED_IDENTITY`. A tombstone is an identity and
+audit record; it is not retryable and it does not participate in collision
+decisions.
+
+Integrity verifies that a tombstone never coexists with a live record of the same
+identity (`RESURRECTED_INTENT`), and reports `tombstoneCount` so compaction is
+auditable without reading the audit log.
+
+Maintenance must not run automatically during startup recovery, must not dispatch,
+must not authorize, and must fail closed on an integrity problem.
 
 ## Storage failures
 
@@ -290,7 +330,12 @@ and must:
 
 ## Versioning
 
-`LEDGER_SCHEMA_VERSION` and `DISPATCH_PROTOCOL_VERSION` are both `1`.
+`LEDGER_SCHEMA_VERSION` is `2`; `DISPATCH_PROTOCOL_VERSION` remains `1`.
+
+Version 2 rebuilds `retry_authorizations` without foreign keys to `intents`, adds
+immutability triggers, and adds `failed_safe_tombstones`. It is forward-only and
+preserves every existing row and consumption marker exactly; it was tested by
+upgrading a database built with migration version 1 alone.
 
 - A change to the dispatch ordering, the claim lifecycle, or the retention eligibility rules requires a new dispatch protocol version.
 - A change to the stored schema requires a forward-only, transactional migration and a new schema version.

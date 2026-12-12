@@ -756,10 +756,9 @@ describe('retention after a consumed authorization', () => {
     const before = unwrap(await store.inspectIntegrity());
     expect(before.problems, 'a legitimate retry must not look like a defect').toEqual([]);
 
-    // The successor is referenced by a consumed authorization, so it is the only
-    // durable record that the grant was spent. Compacting it would turn a one-time
-    // grant back into an unspent one, so retention must leave it alone and must
-    // still succeed rather than wedging.
+    // Since migration version 2 the consumption marker is history, not a foreign
+    // key, so the successor may be compacted. What must not happen is the grant
+    // becoming reusable.
     const report = unwrap(
       await store.runRetention({
         retainedAt: recoveredAt,
@@ -767,13 +766,14 @@ describe('retention after a consumed authorization', () => {
         batchSize: 10,
       }),
     );
-    expect(report.compactedIntentIds).toEqual([]);
+    expect(report.compactedIntentIds).toEqual(['intent-ledger-retry-0120']);
     expect(report.remainingEligibleCount).toBe(0);
 
     const after = unwrap(await store.inspectIntegrity());
     expect(after.problems).toEqual([]);
-    // The original absence proof and the retained successor both survive.
-    expect(after.intentCount).toBe(2);
+    // The original absence proof survives; the compacted successor left a tombstone.
+    expect(after.intentCount).toBe(1);
+    expect(after.tombstoneCount).toBe(1);
   });
 
   test('retention reports the true remaining eligible count, not the window', async () => {

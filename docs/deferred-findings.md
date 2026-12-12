@@ -185,26 +185,26 @@ _contract_ package.
 `optionalDependencies` and document the fallback). Then the contract package has no
 native dependency at all.
 
-### D-4 — Retention has no tombstone, and `ledger_events` grows without bound
+### D-4 — `ledger_events` grows without bound, and absent/aborted records have no tombstone
 
-|          |                                                               |
-| :------- | :------------------------------------------------------------ |
-| Where    | `runRetention`, `ledger_events`                               |
-| Contract | `docs/contracts/ledger-v1.md` §Retention describes tombstones |
+|       |                                        |
+| :---- | :------------------------------------- |
+| Where | `ledger_events`, retention eligibility |
 
-`runRetention` deletes the intent row and appends a `COMPACTED` event carrying only
-`{state}`. The documented tombstone (natural key, terminal disposition, evidence or
-resolution digest, final update timestamp, authorization-required flag) is not
-written. `ledger_events` has no foreign key to `intents` and is never trimmed, so
-audit rows outlive the records they describe and accumulate forever.
+`FAILED_SAFE` records now leave a digest-bearing tombstone (storage schema version
+2), and authorization history is immutable, so the "compaction silently resets
+history" half of this finding is closed.
 
-**Why deferred:** today retention only deletes `FAILED_SAFE`, which never requires
-authorization, so no key loses its constraint. The tombstone only becomes load-bearing
-when absent/aborted records are compactable — which is the retention phase (PR D).
+Two parts remain:
 
-**To close:** in the retention phase, write a real `tombstones` table, add
-`ledger_events.intent_id` as a foreign key or an explicit retention policy, and
-cover both with a test that a tombstone still blocks a candidate key.
+- `ledger_events` has no foreign key to `intents` and no retention policy of its
+  own, so audit rows outlive the records they describe and accumulate forever.
+- absent and aborted records still have no tombstone, because retaining them
+  requires retained-key constraints and rehydration to keep the key blocked. That
+  is the next phase, not an oversight.
+
+**To close:** define an event retention window (or partition by age) with an
+operator-visible policy, and ship retained-key tombstones with atomic rehydration.
 
 ### D-6 — `@safepulse/core` is vestigial
 
@@ -300,3 +300,6 @@ loop device, plus fault injection below the SQLite driver.
 | Integrity accepted a chain without validating intermediate dispositions (C-8) | Per-link `REQUIRES_AUTHORIZATION` requirement; negative matrix covers committed intermediates                                             |
 | An "unrelated owner" test asserted nothing (C-8)                              | Replaced with tamper-based fixtures requiring specific problem codes                                                                      |
 | Open-time `close()` could replace the primary failure                         | `closeQuietly`; pragma verification moved inside the guarded region                                                                       |
+| Retention could not compact a grant-referenced record (D-4, partial)          | Migration v2: authorization identifiers are history, not foreign keys; immutability enforced by triggers                                  |
+| `FAILED_SAFE` compaction left no audit trace (D-4, partial)                   | `failed_safe_tombstones` with SHA-256 of the stored record; `RESURRECTED_INTENT` integrity problem                                        |
+| A compacted identifier could be reused                                        | `prepareIntent` refuses with `reason: COMPACTED_IDENTITY`                                                                                 |

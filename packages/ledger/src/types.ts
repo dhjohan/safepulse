@@ -184,6 +184,8 @@ export interface IntegrityReport {
   readonly ok: boolean;
   readonly intentCount: number;
   readonly claimCount: number;
+  /** Compacted `FAILED_SAFE` identities retained as audit tombstones. */
+  readonly tombstoneCount: number;
   readonly problems: readonly IntegrityProblem[];
 }
 
