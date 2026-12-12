@@ -72,6 +72,36 @@ ran. The multi-process contention suite found it immediately.
 Fixed by parsing every row in one pass and verifying in a second. An integrity
 check that depends on iteration order is not an integrity check.
 
+### C-5 — "Crash windows C1/C3/C7 test an unacknowledged crash"
+
+**Wrong.** The worker announced `READY` and the parent killed it _after_ reading
+that line, so the acknowledgement had already happened. C1 and C2 executed the same
+worker branch, as did C3 and C4, and C9 did not exist.
+
+The matrix therefore proved acknowledged crashes only. Three genuinely silent
+checkpoints now kill the process after the durable write without emitting a byte,
+and each test asserts that no announcement was observed **before** asserting the row
+survived, so it cannot pass on a window it never created.
+
+### C-6 — "Retention may compact a superseded failed-safe intent"
+
+**Wrong and unsafe.** Compaction cleared the grant's consumption marker, turning a
+spent one-time authorization back into an unspent one; replaying it then succeeded.
+Retention also wedged on a grant-referenced original because of a restrictive
+foreign key.
+
+Two rules replaced the old behaviour: grant-referenced records are never
+compactable, and `consumed_by_intent_id` is `ON DELETE RESTRICT` so consumption
+cannot be cleared implicitly even if the predicate is bypassed.
+
+### C-7 — "Integrity accepts a claim owned by the direct superseding intent"
+
+**Incomplete, and it caused an outage.** Only one hop was accepted, so a legal
+`A -> B -> C` chain was reported `CLAIM_OWNERSHIP_MISMATCH`. Because recovery and
+retention refuse to proceed on an integrity problem, that ledger could not be
+reopened and could not be compacted. Integrity now walks the whole chain, bounded
+and cycle-checked.
+
 ---
 
 ## Open deferrals
@@ -192,7 +222,7 @@ storage adapter.
 **To close:** acquire an exclusive ownership lease at open, refuse recovery from a
 non-owner, and add a two-process test where the non-owner is rejected.
 
-### D-8 — Disk-capacity exhaustion and power loss are not covered
+### D-8 — Disk-capacity exhaustion, power loss and real commit faults are not covered
 
 |          |                                                          |
 | :------- | :------------------------------------------------------- |
@@ -208,9 +238,15 @@ Power loss is likewise unproven. Killing a process proves crash consistency acro
 process death; it does not prove behaviour across a power cut or a filesystem that
 reorders writes.
 
-**To close:** either state the limit explicitly (current state, done in the
+A real engine failure inside `COMMIT` is likewise not injected: the commit boundary
+is tested with a substituted executor, which proves the adapter never reports
+success after a failed commit, but a trigger or a fake executor is not a real
+engine fault. Read-only refusals are now covered, with the POSIX-only assertion
+recorded in the contract.
+
+**To close:** either state the limits explicitly (current state, done in the
 contract) or test against a bounded filesystem in CI, which needs a container or a
-loop device.
+loop device, plus fault injection below the SQLite driver.
 
 ---
 
@@ -232,3 +268,11 @@ loop device.
 | Integrity resolved claim owners in one order-dependent pass (C-4)             | Two-pass sweep, found by the contention suite                                                                                             |
 | Integrity problems were ignored by recovery and retention                     | Both verify integrity inside their transaction and refuse with `E_LEDGER_CORRUPT`                                                         |
 | The commit boundary was untestable                                            | `packages/ledger/src/node/transaction.ts` and `transaction.test.ts`, including a failing `COMMIT`                                         |
+| Retention reset a consumed grant and allowed replay (C-6)                     | Grant-referenced records are never compactable; `consumed_by_intent_id` is `ON DELETE RESTRICT`                                           |
+| Retention wedged on a grant-referenced original (C-6)                         | Same predicate; unrelated work still compacts                                                                                             |
+| Integrity accepted only one supersession hop (C-7)                            | Ancestry walk over the whole chain, bounded and cycle-checked                                                                             |
+| "Unacknowledged" crash windows were acknowledged (C-5)                        | Three silent checkpoints asserted with `runToAbruptExit`                                                                                  |
+| Same-grant multi-process consumption was untested                             | R3a presents one grant from six processes                                                                                                 |
+| Read-only database failure was untested                                       | `read-only storage` case, POSIX-enforced assertion                                                                                        |
+| Race harness killed workers on success and ignored fixture failure            | Children exit naturally; abort tears down; only aborts kill                                                                               |
+| Journal read errors were treated as "no invocation"                           | Only `ENOENT` is empty; other errors fail the test                                                                                        |

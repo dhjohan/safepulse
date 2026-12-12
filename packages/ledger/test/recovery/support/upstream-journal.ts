@@ -33,8 +33,14 @@ export function readJournal(journalPath: string): readonly JournalEntry[] {
   let text: string;
   try {
     text = readFileSync(journalPath, 'utf8');
-  } catch {
-    return [];
+  } catch (error) {
+    // Only a missing file means "no invocation was recorded". Any other read
+    // failure must fail the test: silently reporting an empty journal would make a
+    // crash scenario pass by accident.
+    if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'ENOENT') {
+      return [];
+    }
+    throw error instanceof Error ? error : new Error('the upstream journal could not be read');
   }
   const entries: JournalEntry[] = [];
   for (const line of text.split('\n')) {

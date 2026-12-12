@@ -672,7 +672,7 @@ describe('retention', () => {
  * reintroduce the behaviour without failing a named property.
  */
 describe('retention after a consumed authorization', () => {
-  test('a superseded failed-safe intent is compactable and integrity stays clean', async () => {
+  test('a superseded failed-safe intent is retained as authorization history', async () => {
     const store = await openStore();
     const oldCreated = '2020-01-01T00:00:00Z';
     const oldDispatched = '2020-01-01T00:00:05Z';
@@ -756,6 +756,10 @@ describe('retention after a consumed authorization', () => {
     const before = unwrap(await store.inspectIntegrity());
     expect(before.problems, 'a legitimate retry must not look like a defect').toEqual([]);
 
+    // The successor is referenced by a consumed authorization, so it is the only
+    // durable record that the grant was spent. Compacting it would turn a one-time
+    // grant back into an unspent one, so retention must leave it alone and must
+    // still succeed rather than wedging.
     const report = unwrap(
       await store.runRetention({
         retainedAt: recoveredAt,
@@ -763,12 +767,13 @@ describe('retention after a consumed authorization', () => {
         batchSize: 10,
       }),
     );
-    expect(report.compactedIntentIds).toEqual(['intent-ledger-retry-0120']);
+    expect(report.compactedIntentIds).toEqual([]);
     expect(report.remainingEligibleCount).toBe(0);
 
     const after = unwrap(await store.inspectIntegrity());
     expect(after.problems).toEqual([]);
-    expect(after.intentCount).toBe(1);
+    // The original absence proof and the retained successor both survive.
+    expect(after.intentCount).toBe(2);
   });
 
   test('retention reports the true remaining eligible count, not the window', async () => {

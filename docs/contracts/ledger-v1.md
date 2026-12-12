@@ -385,31 +385,63 @@ fault. Deferred work and the reasoning behind it live in
 ### What the crash suite proves
 
 `pnpm run test:recovery` runs real child processes against real database files, on
-Ubuntu and Windows. Measured coverage:
+Ubuntu and Windows. It is a separate suite from the built-artifact integration
+tests because spawning and killing processes is expensive.
 
-| Area             | Proven                                                                                                                                                                                                                                                                                                                                     |
-| :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Crash windows    | Nine checkpoints from before prepare to after settle, including a killed process mid-invocation and after the mutation landed upstream. Every unfinished case recovers to `UNKNOWN_OUTCOME` with `CRASH_INTERRUPTED`, exactly one record-version increment, a preserved claim, a clean integrity sweep, and an unchanged upstream journal. |
-| Non-fabrication  | After a crash where the simulated upstream recorded `MUTATION_LANDED`, the ledger still reports unknown. Only a separate explicit probe with matching evidence moves it to `RECONCILED_COMMIT`.                                                                                                                                            |
-| Contention       | Eight processes preparing one natural key produce one intent and one claim. Six processes transitioning one record version produce one winner and exactly one upstream invocation. Five distinct grants contending for one key produce one superseding intent. A control case proves independent keys are not serialised into failure.     |
-| Storage failures | Non-database files, newer schema versions, unusable parent paths, pre-commit statement failures (trigger), and corrupt records during recovery all fail closed with bounded envelopes and no partial rows.                                                                                                                                 |
-| Idempotency      | A second recovery sweep changes nothing in every scenario.                                                                                                                                                                                                                                                                                 |
+| Area                             | Proven                                                                                                                                                                                                                                                                                                                                 |
+| :------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Acknowledged crash windows       | Six distinct checkpoints: before prepare, after prepare, after the dispatch commit, before invocation, during invocation, and after the mutation landed upstream. Each is killed after the worker announced its state, so the announcement is part of the setup.                                                                       |
+| Unacknowledged crash windows     | Three checkpoints where the worker kills itself after the durable write and emits **nothing**: after the prepare commit, after the dispatch commit, and after the settle commit. The test asserts that no announcement was observed _before_ asserting the row survived, so it cannot pass on a window it never created.               |
+| Non-fabrication                  | After a crash where the simulated upstream recorded `MUTATION_LANDED`, the ledger still reports unknown. Only a separate explicit probe with matching evidence moves it to `RECONCILED_COMMIT`.                                                                                                                                        |
+| Grant consumption across a crash | A crash after the authorization was consumed and before the successor was dispatched leaves the successor recoverable as `UNKNOWN_OUTCOME` and the grant still spent.                                                                                                                                                                  |
+| Natural-key contention           | Eight processes preparing one natural key produce one intent and one claim. Six processes transitioning one record version produce one winner and exactly one upstream invocation. Five distinct grants contending for one key produce one superseding intent. A control case proves independent keys are not serialised into failure. |
+| Grant contention                 | Six processes presenting the **same** grant and the same bound superseding intent produce one intent; losers receive `E_RETRY_AUTHORIZATION_CONSUMED`, and a later replay is still refused.                                                                                                                                            |
+| Storage failures                 | Non-database files, newer schema versions, unusable parent paths, a pre-commit statement failure, corrupt records during recovery, retention refusing on broken projections, a stale recovery timestamp, and a write-protected database all produce bounded envelopes with no partial rows.                                            |
+| Idempotency                      | A second recovery sweep changes nothing in every scenario.                                                                                                                                                                                                                                                                             |
+
+Each unfinished scenario additionally asserts: exactly one record-version
+increment, `CRASH_INTERRUPTED`, a preserved `UNRESOLVED` claim, a blocked
+re-attempt, a clean integrity sweep, and an unchanged upstream journal.
 
 ### Honest limits of the current implementation
 
-- `:memory:` is rejected. An in-memory database cannot hold a WAL journal, so it
-  cannot satisfy this contract; the store returns `UNSUPPORTED_IN_MEMORY`.
-- `intents.superseded_by_intent_id` is reserved and always `null`: a superseding
-  intent must leave the original record byte-identical, so the forward edge is
-  derived from `intents_supersedes_idx` instead. Tracked as D-2.
-- Physical power loss is **not** validated. The suite kills processes, which proves
-  crash consistency and WAL durability across process death; it does not prove
-  behaviour across a power cut or a filesystem that reorders writes.
-- Disk-capacity exhaustion is **not** covered. SQLite's page limit is per
+These are not covered, and the suite does not imply otherwise:
+
+- **A real SQLite `COMMIT` failure is not injected.** The commit boundary is
+  tested with a substituted executor (`packages/ledger/src/transaction.test.ts`),
+  which proves the adapter never reports success after a failed commit, and a
+  trigger proves statement-failure rollback. Neither is the same as a real engine
+  failing inside `COMMIT`; that would need fault injection below the driver.
+- **Disk-capacity exhaustion is not covered.** SQLite's page limit is per
   connection, so it cannot be injected through the public API without adding a
-  production test hook, and adding one was rejected. Tracked as D-8.
-- Recovery is assumed to be run by the sole owner of the database (D-7).
+  production test hook, and adding one was rejected (D-8).
+- **Power loss is not validated.** Killing a process proves crash consistency
+  across process death, not across a power cut or a filesystem that reorders
+  writes.
+- **Read-only coverage is platform-split.** The bounded-outcome requirement holds
+  everywhere, but only POSIX enforces the permission so the "must refuse" assertion
+  is POSIX-only; Windows relies on the read-only attribute, which the owner can
+  still bypass.
+- **Recovery assumes a single owner.** A second process recovering during live
+  dispatch converts that work to unknown (D-7).
+- `:memory:` is rejected (`UNSUPPORTED_IN_MEMORY`), and
+  `intents.superseded_by_intent_id` is reserved and always `null` (D-2).
 - No real upstream adapter is exercised: the "upstream" is a local fsynced journal.
+
+### Claim and authorization history rules
+
+Two rules follow from the crash and retention work and are worth stating directly:
+
+- A record referenced by a `retry_authorizations` row is **never compactable**,
+  whether it is the original or the consumed successor. The authorization table is
+  the only durable proof that a grant was issued and spent. `consumed_by_intent_id`
+  is `ON DELETE RESTRICT`, so losing that history requires a deliberate schema
+  migration rather than an ordinary retention sweep.
+- Integrity validates the **whole supersession chain**, not one hop. A claim owned
+  by a descendant is legitimate however many generations away it is; a cycle, a
+  dangling link, or an unrelated owner is reported. Without this, a legal
+  `A -> B -> C` retry chain was reported corrupt, and because recovery refuses on
+  integrity problems, that ledger could not be reopened at all.
 
 ## Explicit exclusions
 

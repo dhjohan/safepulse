@@ -170,6 +170,52 @@ export function runUntilCheckpointThenKill(
   });
 }
 
+/** Result of a worker that terminates itself without acknowledging anything. */
+export interface AbruptExitOutcome {
+  /** True when the child emitted any announcement at all. */
+  readonly sawAnnouncement: boolean;
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly stderr: string;
+}
+
+/**
+ * Runs a worker that kills itself, and waits for it to be gone.
+ *
+ * The distinction that matters: this function never kills the child, and the child
+ * never announces. A checkpoint asserted with `runUntilCheckpointThenKill` proves
+ * only that the parent saw an announcement before the kill, which is *not* the same
+ * as "the caller died without learning the outcome".
+ */
+export function runToAbruptExit(
+  scriptName: string,
+  config: Record<string, unknown>,
+): Promise<AbruptExitOutcome> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [workerPath(scriptName), JSON.stringify(config)], {
+      shell: false,
+      timeout: CHILD_TIMEOUT_MS,
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('exit', (exitCode, signal) => {
+      const sawAnnouncement = stdout
+        .split('\n')
+        .some((line) => line.trim() !== '' && parseEvent(line) !== null);
+      resolve({ sawAnnouncement, exitCode, signal, stderr });
+    });
+  });
+}
+
 /** Runs a worker to normal completion and returns its parsed announcements. */
 export function runToCompletion(
   scriptName: string,
@@ -258,13 +304,25 @@ export function raceWorkers(
       }
     };
 
+    /**
+     * Resolves only once every worker has produced a result *and* exited.
+     *
+     * Nothing is killed here on purpose. The workers announce `RESULT` before they
+     * finish closing SQLite, so killing on success would turn a clean race into a
+     * crash test and could hide a close-time defect.
+     */
     const finish = (): void => {
       if (settled) {
         return;
       }
       settled = true;
-      teardown();
       resolve({ results, ready: ready.size, stderrByWorker });
+    };
+
+    const maybeFinish = (): void => {
+      if (results.length === children.length && exited.size === children.length) {
+        finish();
+      }
     };
 
     /**
@@ -288,7 +346,16 @@ export function raceWorkers(
     };
 
     const release = async (): Promise<void> => {
-      await options?.beforeRelease?.();
+      try {
+        await options?.beforeRelease?.();
+      } catch (error) {
+        // A fixture that cannot be built invalidates the race, and the parked
+        // children would otherwise wait until the guard fires.
+        abort(
+          `fixture creation failed before release: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return;
+      }
       // Release everything in the same turn so contention is real.
       for (const target of children) {
         target.stdin?.write('go\n');
@@ -312,7 +379,7 @@ export function raceWorkers(
             ready.add(index);
             if (ready.size === children.length && !released) {
               released = true;
-              void release().catch(reject);
+              void release();
             }
             continue;
           }
@@ -331,8 +398,11 @@ export function raceWorkers(
       });
       child.on('exit', () => {
         exited.add(index);
+        if (settled) {
+          return;
+        }
         if (results.length === children.length) {
-          finish();
+          maybeFinish();
           return;
         }
         // Every child is gone and the results do not add up: the barrier never
