@@ -18,7 +18,7 @@ export default defineConfig({
     reporters: 'default',
     // A real crash test must not be silently retried into a pass.
     retry: 0,
-    testTimeout: 60_000,
-    hookTimeout: 60_000,
+    testTimeout: 180_000,
+    hookTimeout: 180_000,
   },
 });

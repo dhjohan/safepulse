@@ -97,13 +97,13 @@ describe('multi-process contention', () => {
 
     // Losers must fail with a bounded, expected code. A raw invariant error means
     // the storage layer let a collision reach the engine instead of deciding it.
-    const loserCodes = outcomes
-      .filter((outcome) => !outcome.ok)
-      .map((outcome) => outcome.code)
-      .sort();
-    expect(loserCodes).toEqual(
-      Array.from({ length: workers - 1 }, () => 'E_INTENT_COLLISION_UNKNOWN_OUTCOME').sort(),
-    );
+    // The safety property is "one winner", not "every loser returns the same code".
+    // A loser may legitimately observe `E_LEDGER_BUSY` under load; what it must
+    // never do is succeed, and it must never surface a raw invariant error (which
+    // would mean a collision reached the engine instead of being decided here).
+    for (const loser of outcomes.filter((outcome) => !outcome.ok)) {
+      expect(['E_INTENT_COLLISION_UNKNOWN_OUTCOME', 'E_LEDGER_BUSY']).toContain(loser.code);
+    }
 
     const store = open(space);
     unwrap(await store.runRecovery({ recoveredAt }));

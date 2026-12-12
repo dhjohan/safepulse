@@ -22,7 +22,14 @@ import { fileURLToPath } from 'node:url';
 
 const workerDirectory = fileURLToPath(new URL('./../workers/', import.meta.url));
 
-const CHILD_TIMEOUT_MS = 30_000;
+/**
+ * Budget for a child process.
+ *
+ * Generous on purpose: a Windows CI runner starts eight Node processes that each
+ * load a native module and open the same database, and a tight budget turns load
+ * into a spurious contention result.
+ */
+const CHILD_TIMEOUT_MS = 120_000;
 
 /** Absolute path to a worker script. */
 export function workerPath(name: string): string {
@@ -241,18 +248,43 @@ export function raceWorkers(
     const results: WorkerEvent[] = [];
     const stderrByWorker: string[] = [];
     const buffers: string[] = configs.map(() => '');
+    const exited = new Set<number>();
     let released = false;
     let settled = false;
+
+    const teardown = (): void => {
+      for (const child of children) {
+        child.kill('SIGKILL');
+      }
+    };
 
     const finish = (): void => {
       if (settled) {
         return;
       }
       settled = true;
-      for (const child of children) {
-        child.kill('SIGKILL');
-      }
+      teardown();
       resolve({ results, ready: ready.size, stderrByWorker });
+    };
+
+    /**
+     * Fails the whole race instead of returning partial data.
+     *
+     * A worker that dies before the barrier means the measurement never happened.
+     * Returning whatever arrived would let the caller assert on an accident, and a
+     * timeout would look like contention when it was really a startup failure.
+     */
+    const abort = (reason: string): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      teardown();
+      reject(
+        new Error(
+          `${reason} (ready ${String(ready.size)}/${String(children.length)}; stderr: ${stderrByWorker.map((entry, index) => `[${String(index)}] ${entry.slice(0, 400)}`).join(' | ')})`,
+        ),
+      );
     };
 
     const release = async (): Promise<void> => {
@@ -284,22 +316,36 @@ export function raceWorkers(
             }
             continue;
           }
-          if (event.event === 'RESULT' || event.event === 'ERROR') {
+          if (event.event === 'ERROR') {
+            // A worker that cannot even open the database invalidates the race.
+            abort(`worker ${String(index)} failed before the race: ${JSON.stringify(event)}`);
+            return;
+          }
+          if (event.event === 'RESULT') {
             results.push(event);
           }
         }
       });
-      child.on('error', reject);
+      child.on('error', (error) => {
+        abort(`worker ${String(index)} could not start: ${error.message}`);
+      });
       child.on('exit', () => {
+        exited.add(index);
         if (results.length === children.length) {
           finish();
+          return;
+        }
+        // Every child is gone and the results do not add up: the barrier never
+        // released, so there is nothing to assert about.
+        if (exited.size === children.length) {
+          abort('every worker exited without producing a result');
         }
       });
     });
 
     // A hung worker is a failure, never a passed timeout case.
     const guard = setTimeout(() => {
-      finish();
+      abort('the worker barrier timed out');
     }, CHILD_TIMEOUT_MS);
     guard.unref();
   });
