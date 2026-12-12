@@ -48,6 +48,22 @@ export {
   type McpPayloadInput,
 } from './surface.js';
 export {
+  classifyMutation,
+  classifyMutationRequest,
+  FALLTHROUGH_RULE_ID,
+  isClassificationReasonCode,
+  isMutationClass,
+  CLASSIFICATION_REASON_CODES,
+  CLASSIFICATION_VERSION,
+  MUTATION_CLASSES,
+  type ClassificationRequest,
+  type ClassificationReasonCode,
+  type McpClassificationManifest,
+  type McpToolClassification,
+  type MutationClass,
+  type MutationClassification,
+} from './classification.js';
+export {
   redactPayload,
   secretKeyCategory,
   stringSecretCategory,
