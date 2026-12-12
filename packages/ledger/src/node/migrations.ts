@@ -85,6 +85,76 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
       `CREATE INDEX ledger_events_intent_idx ON ledger_events (intent_id, event_id)`,
     ],
   },
+  {
+    version: 2,
+    statements: [
+      // Authorization history must outlive the intents it refers to.
+      //
+      // Version 1 tied both references to `intents` with foreign keys, so retention
+      // could not delete a grant-referenced record without either cascading the
+      // consumption marker away (`SET NULL`, which turned a spent grant back into an
+      // unspent one) or failing the sweep outright (`RESTRICT`). The identifiers are
+      // now historical facts: retention may delete the intent, and the grant keeps
+      // recording that it existed and that it was spent.
+      `CREATE TABLE retry_authorizations_v2 (
+         authorization_id TEXT PRIMARY KEY,
+         original_intent_id TEXT NOT NULL,
+         superseding_intent_id TEXT,
+         authorization_json TEXT NOT NULL,
+         authorized_at TEXT NOT NULL,
+         consumed_by_intent_id TEXT
+       )`,
+      `INSERT INTO retry_authorizations_v2 (
+         authorization_id, original_intent_id, superseding_intent_id,
+         authorization_json, authorized_at, consumed_by_intent_id
+       )
+       SELECT authorization_id, original_intent_id, superseding_intent_id,
+              authorization_json, authorized_at, consumed_by_intent_id
+       FROM retry_authorizations`,
+      `DROP TABLE retry_authorizations`,
+      `ALTER TABLE retry_authorizations_v2 RENAME TO retry_authorizations`,
+      `CREATE UNIQUE INDEX retry_authorizations_superseding_idx
+         ON retry_authorizations (superseding_intent_id)
+         WHERE superseding_intent_id IS NOT NULL`,
+      `CREATE INDEX retry_authorizations_original_idx
+         ON retry_authorizations (original_intent_id)`,
+      // Consumption is a one-way transition. These guards live in the engine so a
+      // future code path cannot rewrite history by accident, which is exactly how
+      // the reset defect reached a green test suite.
+      `CREATE TRIGGER retry_authorizations_no_delete
+         BEFORE DELETE ON retry_authorizations
+       BEGIN
+         SELECT RAISE(ABORT, 'retry authorizations are immutable history');
+       END`,
+      `CREATE TRIGGER retry_authorizations_immutable_update
+         BEFORE UPDATE ON retry_authorizations
+         WHEN OLD.authorization_id IS NOT NEW.authorization_id
+           OR OLD.original_intent_id IS NOT NEW.original_intent_id
+           OR OLD.superseding_intent_id IS NOT NEW.superseding_intent_id
+           OR OLD.authorization_json IS NOT NEW.authorization_json
+           OR OLD.authorized_at IS NOT NEW.authorized_at
+           OR (
+             OLD.consumed_by_intent_id IS NOT NULL
+             AND (NEW.consumed_by_intent_id IS NULL
+                  OR NEW.consumed_by_intent_id IS NOT OLD.consumed_by_intent_id)
+           )
+       BEGIN
+         SELECT RAISE(ABORT, 'retry authorization history is immutable');
+       END`,
+      // A compacted `FAILED_SAFE` intent leaves a tombstone: enough to prove the
+      // identity existed and to detect a resurrected identifier, without keeping a
+      // record that no longer participates in collision decisions.
+      `CREATE TABLE failed_safe_tombstones (
+         intent_id TEXT PRIMARY KEY,
+         terminal_state TEXT NOT NULL CHECK (terminal_state = 'FAILED_SAFE'),
+         final_updated_at TEXT NOT NULL,
+         compacted_at TEXT NOT NULL,
+         record_version INTEGER NOT NULL CHECK (record_version >= 1),
+         record_digest TEXT NOT NULL
+           CHECK (length(record_digest) = 64)
+       )`,
+    ],
+  },
 ];
 
 /** Highest migration version this build understands. */

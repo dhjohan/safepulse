@@ -16,6 +16,7 @@
  *   error never escapes the adapter.
  */
 
+import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -107,20 +108,38 @@ interface IntentRow {
 }
 
 /**
- * True for a row that a retry authorization still references.
+ * Rows that retention may compact.
  *
- * Deleting such a row is not a storage detail. The authorization table holds the
- * only durable record that a grant was issued and whether it was consumed, so a
- * cascade or a `SET NULL` would silently turn a spent grant back into an unspent
- * one, and retention would become a way to launder a one-time authorization into
- * an unlimited one. Grant-referenced records are therefore never compactable, and
- * the foreign key refuses the delete as a second line of defence.
+ * `FAILED_SAFE` only: nothing was ever dispatched, so no collision history is lost.
+ * Two further conditions keep the sweep from destroying something it cannot
+ * recreate:
+ *
+ * - it must not be the original of an **unconsumed** grant, because deleting it
+ *   would leave an operator holding an authorization that can never be used;
+ * - it must not have a direct successor that is still unresolved, because a
+ *   `FAILED_SAFE` successor returns its borrowed claim to the original, and that
+ *   read would fail once the original is gone.
+ *
+ * A consumed grant does **not** block compaction: migration version 2 stores the
+ * consumption marker as history rather than as a foreign key, so deleting the
+ * intent cannot resurrect the grant.
  */
-const GRANT_REFERENCED_PREDICATE = `EXISTS (
+const RETENTION_ELIGIBLE_PREDICATE = `intents.state = 'FAILED_SAFE'
+         AND NOT EXISTS (
            SELECT 1 FROM retry_authorizations r
            WHERE r.original_intent_id = intents.intent_id
-              OR r.consumed_by_intent_id = intents.intent_id
+             AND r.consumed_by_intent_id IS NULL
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM intents s
+           WHERE s.supersedes_intent_id = intents.intent_id
+             AND s.state IN ('INTENT_PREPARED', 'DISPATCHED', 'UNKNOWN_OUTCOME', 'NEEDS_HUMAN_RESOLUTION')
          )`;
+
+/** Digests one stored record exactly as persisted, for tombstone verification. */
+function digestOfRecordJson(recordJson: string): string {
+  return createHash('sha256').update(recordJson, 'utf8').digest('hex');
+}
 
 /**
  * Columns read for every intent row.
@@ -725,6 +744,22 @@ class SqliteLedgerCore {
         );
       }
 
+      // A compacted identifier is spent. Reusing it would make the tombstone a lie
+      // and would let a new intent inherit another record's audit trail.
+      const tombstone = this.db
+        .prepare('SELECT intent_id FROM failed_safe_tombstones WHERE intent_id = ?')
+        .get(record.intentId) as { intent_id: string } | undefined;
+      if (tombstone !== undefined) {
+        return failure(
+          createLedgerError({
+            code: 'E_LEDGER_CONFLICT',
+            message: 'the intent identifier belonged to a compacted record and cannot be reused',
+            details: { intentId: record.intentId, reason: 'COMPACTED_IDENTITY' },
+            agentActions: ['amend-intent'],
+          }),
+        );
+      }
+
       const existing = this.findIntentRow(record.intentId);
       if (existing !== null) {
         if (existing.record_json === JSON.stringify(record)) {
@@ -1290,8 +1325,7 @@ class SqliteLedgerCore {
         .prepare(
           `SELECT ${INTENT_ROW_COLUMNS}
            FROM intents
-           WHERE state = 'FAILED_SAFE'
-             AND NOT ${GRANT_REFERENCED_PREDICATE}
+           WHERE ${RETENTION_ELIGIBLE_PREDICATE}
            ORDER BY updated_at LIMIT ?`,
         )
         .all(policy.batchSize * 4) as IntentRow[];
@@ -1306,8 +1340,23 @@ class SqliteLedgerCore {
         if (compactedIntentIds.length >= policy.batchSize) {
           break;
         }
+        const digest = digestOfRecordJson(row.record_json);
+        // Tombstone first, delete second, one transaction: a failure leaves either
+        // the untouched original or the complete compacted state, never a digest
+        // describing a record that is still present.
+        this.db
+          .prepare(
+            `INSERT INTO failed_safe_tombstones (
+               intent_id, terminal_state, final_updated_at, compacted_at,
+               record_version, record_digest
+             ) VALUES (?, 'FAILED_SAFE', ?, ?, ?, ?)`,
+          )
+          .run(row.intent_id, row.updated_at, policy.retainedAt, row.record_version, digest);
         this.db.prepare('DELETE FROM intents WHERE intent_id = ?').run(row.intent_id);
-        this.appendEvent(row.intent_id, 'COMPACTED', policy.retainedAt, { state: row.state });
+        this.appendEvent(row.intent_id, 'COMPACTED', policy.retainedAt, {
+          state: row.state,
+          recordDigest: digest,
+        });
         compactedIntentIds.push(row.intent_id);
       }
 
@@ -1322,10 +1371,7 @@ class SqliteLedgerCore {
 
   private countEligibleFailedSafeBefore(cutoff: bigint): number {
     const rows = this.db
-      .prepare(
-        `SELECT updated_at FROM intents
-         WHERE state = 'FAILED_SAFE' AND NOT ${GRANT_REFERENCED_PREDICATE}`,
-      )
+      .prepare(`SELECT updated_at FROM intents WHERE ${RETENTION_ELIGIBLE_PREDICATE}`)
       .all() as { updated_at: string }[];
     let count = 0;
     for (const row of rows) {
@@ -1562,15 +1608,27 @@ class SqliteLedgerCore {
       problems.push({ intentId: orphan.intent_id, problem: 'ORPHAN_CLAIM' });
     }
 
+    // A tombstone must never coexist with a live record of the same identity.
+    const resurrected = this.db
+      .prepare(
+        `SELECT t.intent_id AS intent_id FROM failed_safe_tombstones t
+         JOIN intents i ON i.intent_id = t.intent_id`,
+      )
+      .all() as { intent_id: string }[];
+    for (const row of resurrected) {
+      problems.push({ intentId: row.intent_id, problem: 'RESURRECTED_INTENT' });
+    }
+
     return ok({
       ok: problems.length === 0,
       intentCount: rows.length,
       claimCount: this.count('natural_key_claims'),
+      tombstoneCount: this.count('failed_safe_tombstones'),
       problems: problems.slice(0, MAX_INTEGRITY_PROBLEMS),
     });
   }
 
-  private count(table: 'intents' | 'natural_key_claims'): number {
+  private count(table: 'intents' | 'natural_key_claims' | 'failed_safe_tombstones'): number {
     const row = this.db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get() as
       { total: number } | undefined;
     return row?.total ?? 0;
