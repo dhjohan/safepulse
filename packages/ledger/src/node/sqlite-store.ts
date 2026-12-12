@@ -39,10 +39,10 @@ import {
   type DomainResult as SchemaResult,
   type Identifier,
   type IntentRecord,
-  type IntentState,
   type NaturalKey,
 } from '@safepulse/schema';
 
+import { claimDispositionFor } from '../claims.js';
 import {
   DISPATCH_PROTOCOL_VERSION,
   LEDGER_SCHEMA_VERSION,
@@ -57,6 +57,7 @@ import {
   type LedgerResult,
 } from '../errors.js';
 import type { AgentLedgerPort, LedgerStore, OperatorLedgerPort } from '../ports.js';
+import { isRecordVersion } from '../types.js';
 import type {
   CollisionBlocker,
   CollisionDecision,
@@ -93,8 +94,27 @@ interface IntentRow {
   readonly record_json: string;
   readonly record_version: number;
   readonly state: string;
+  readonly operation: string;
+  readonly adapter: string;
+  readonly surface: string;
+  readonly payload_storage: string;
+  readonly payload_sha256: string;
+  readonly supersedes_intent_id: string | null;
+  readonly superseded_by_intent_id: string | null;
+  readonly created_at: string;
   readonly updated_at: string;
 }
+
+/**
+ * Columns read for every intent row.
+ *
+ * The record is parsed and compared in TypeScript rather than through
+ * `json_extract`, because a malformed record must be *reported* as corrupt, not
+ * turned into a failing query that hides which row is damaged.
+ */
+const INTENT_ROW_COLUMNS = `intent_id, record_json, record_version, state, operation, adapter,
+  surface, payload_storage, payload_sha256, supersedes_intent_id, superseded_by_intent_id,
+  created_at, updated_at`;
 
 interface ClaimRow {
   readonly natural_key: string;
@@ -112,30 +132,18 @@ interface AuthorizationRow {
 
 /** Options for opening a ledger database. */
 export interface OpenLedgerStoreOptions {
-  /** Absolute path, or `:memory:` for tests. Never inside the repository tree. */
+  /**
+   * Filesystem path to the database file. Never inside the repository tree.
+   *
+   * `:memory:` is rejected. An in-memory database cannot hold a WAL journal, and
+   * a ledger that silently dropped its own durability guarantee for a special
+   * path would be worse than one that refuses. Tests use a temporary directory.
+   */
   readonly databasePath: string;
 }
 
 function toLedger<T>(result: SchemaResult<T>): LedgerResult<T> {
   return result.ok ? ok(result.value) : failure(fromSchemaError(result.error));
-}
-
-function claimDispositionFor(state: IntentState): NaturalKeyClaimDisposition | null {
-  switch (state) {
-    case 'INTENT_PREPARED':
-    case 'DISPATCHED':
-    case 'UNKNOWN_OUTCOME':
-    case 'NEEDS_HUMAN_RESOLUTION':
-      return 'UNRESOLVED';
-    case 'COMMITTED':
-    case 'RECONCILED_COMMIT':
-      return 'COMMITTED';
-    case 'RECONCILED_ABSENT':
-    case 'ABORTED':
-      return 'REQUIRES_AUTHORIZATION';
-    case 'FAILED_SAFE':
-      return null;
-  }
 }
 
 /** Maps an engine exception to a bounded envelope without copying its text. */
@@ -155,6 +163,17 @@ function mapEngineError(error: unknown): LedgerError {
       code: 'E_LEDGER_CORRUPT',
       message: 'the ledger database is damaged and will not be repaired automatically',
       details: { reason: 'INTEGRITY' },
+      agentActions: ['await-human-resolution'],
+    });
+  }
+  // A constraint violation is never an I/O problem. Reaching one means this
+  // adapter asked the engine to store something its own schema forbids, so it is
+  // reported as an invariant violation rather than a transient storage fault.
+  if (typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT')) {
+    return createLedgerError({
+      code: 'E_LEDGER_INVARIANT',
+      message: 'the ledger refused an operation that would violate a storage invariant',
+      details: { reason: 'CONSTRAINT' },
       agentActions: ['await-human-resolution'],
     });
   }
@@ -259,10 +278,7 @@ class SqliteLedgerCore {
 
   private findIntentRow(intentId: string): IntentRow | null {
     const row = this.db
-      .prepare(
-        `SELECT intent_id, record_json, record_version, state, updated_at
-         FROM intents WHERE intent_id = ?`,
-      )
+      .prepare(`SELECT ${INTENT_ROW_COLUMNS} FROM intents WHERE intent_id = ?`)
       .get(intentId) as IntentRow | undefined;
     return row ?? null;
   }
@@ -282,6 +298,15 @@ class SqliteLedgerCore {
   }
 
   private parseRow(row: IntentRow): LedgerResult<LedgerIntent> {
+    if (!isRecordVersion(row.record_version)) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_CORRUPT',
+          message: 'a stored record version is not a usable optimistic-concurrency token',
+          details: { intentId: row.intent_id },
+        }),
+      );
+    }
     let decoded: unknown;
     try {
       decoded = JSON.parse(row.record_json);
@@ -301,6 +326,18 @@ class SqliteLedgerCore {
           code: 'E_LEDGER_CORRUPT',
           message: 'a stored intent record no longer satisfies the intent contract',
           details: { intentId: row.intent_id, code: parsed.error.code },
+        }),
+      );
+    }
+    // Identity is checked here rather than only by the integrity sweep: a row
+    // whose record names a different intent would otherwise be handed to a
+    // caller that asked for the row key, and written back under the wrong id.
+    if (parsed.value.intentId !== row.intent_id) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_CORRUPT',
+          message: 'a stored record does not match the intent identifier of its row',
+          details: { intentId: row.intent_id, reason: 'IDENTITY_MISMATCH' },
         }),
       );
     }
@@ -342,6 +379,73 @@ class SqliteLedgerCore {
       );
   }
 
+  /**
+   * Returns a borrowed natural-key claim to the intent it was borrowed from.
+   *
+   * Called when a superseding intent ends without dispatching. The key must go
+   * back to the original's disposition rather than disappearing, because the
+   * original's absence or abortion is what made the key sensitive in the first
+   * place.
+   */
+  private restoreSupersededClaim(
+    record: IntentRecord,
+    naturalKey: NaturalKey,
+    updatedAt: string,
+  ): LedgerResult<void> {
+    const originalIntentId = record.supersedesIntentId;
+    if (originalIntentId === null) {
+      // A plain failed-safe intent simply releases its own key.
+      this.db.prepare('DELETE FROM natural_key_claims WHERE natural_key = ?').run(naturalKey);
+      return ok(undefined);
+    }
+    const originalRow = this.findIntentRow(originalIntentId);
+    if (originalRow === null) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_INVARIANT',
+          message: 'a superseding intent refers to an original intent that is not stored',
+          details: { intentId: record.intentId, originalIntentId },
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
+    const original = this.parseRow(originalRow);
+    if (!original.ok) {
+      return original;
+    }
+    const originalTarget = original.value.record.targets.find(
+      (candidate) => candidate.naturalKey === naturalKey,
+    );
+    if (originalTarget === undefined) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_INVARIANT',
+          message: 'a superseding intent holds a key that the original intent does not',
+          details: { intentId: record.intentId, originalIntentId },
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
+    const disposition = claimDispositionFor(originalTarget.targetState);
+    if (disposition === null) {
+      this.db.prepare('DELETE FROM natural_key_claims WHERE natural_key = ?').run(naturalKey);
+      return ok(undefined);
+    }
+    this.db
+      .prepare(
+        `INSERT INTO natural_key_claims
+           (natural_key, intent_id, target_id, disposition, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (natural_key) DO UPDATE SET
+           intent_id = excluded.intent_id,
+           target_id = excluded.target_id,
+           disposition = excluded.disposition,
+           updated_at = excluded.updated_at`,
+      )
+      .run(naturalKey, originalIntentId, originalTarget.targetId, disposition, updatedAt);
+    return ok(undefined);
+  }
+
   private claimRow(naturalKey: string): ClaimRow | null {
     const row = this.db
       .prepare(
@@ -364,6 +468,16 @@ class SqliteLedgerCore {
     updatedAt: string,
     allowTakeover: boolean,
   ): LedgerResult<void> {
+    // Claims are deleted by the targets cascade, so ownership has to be recorded
+    // before the delete if it is needed afterwards.
+    const ownedBefore = new Set<string>();
+    for (const target of record.targets) {
+      const existing = this.claimRow(target.naturalKey);
+      if (existing !== null && existing.intent_id === record.intentId) {
+        ownedBefore.add(target.naturalKey);
+      }
+    }
+
     this.db.prepare('DELETE FROM targets WHERE intent_id = ?').run(record.intentId);
     const insertTarget = this.db.prepare(
       `INSERT INTO targets (intent_id, target_id, natural_key, target_state, anchor_ref)
@@ -382,6 +496,18 @@ class SqliteLedgerCore {
     for (const target of record.targets) {
       const disposition = claimDispositionFor(target.targetState);
       if (disposition === null) {
+        // Nothing was dispatched, so this intent holds no claim of its own. If it
+        // superseded another intent, however, the key it borrowed still carries
+        // the original's collision history: an absent or aborted key must keep
+        // requiring authorization. Releasing it here would turn a denied retry
+        // into an unguarded one.
+        if (!ownedBefore.has(target.naturalKey)) {
+          continue;
+        }
+        const restored = this.restoreSupersededClaim(record, target.naturalKey, updatedAt);
+        if (!restored.ok) {
+          return restored;
+        }
         continue;
       }
       const existing = this.claimRow(target.naturalKey);
@@ -599,13 +725,29 @@ class SqliteLedgerCore {
     });
   }
 
-  getIntent(request: GetIntentRequest): LedgerResult<LedgerIntent> {
+  /**
+   * Runs a read-only operation so that an engine exception becomes a bounded
+   * envelope.
+   *
+   * The contract states that a thrown exception escaping the adapter is a defect.
+   * Read paths are easy to forget because they look safe, so they all go through
+   * here rather than each trusting its own `prepare().get()`.
+   */
+  private guard<T>(work: () => LedgerResult<T>): LedgerResult<T> {
     if (this.closed) {
       return failure(
         createLedgerError({ code: 'E_LEDGER_IO', message: 'the ledger store is closed' }),
       );
     }
-    return this.readIntent(request.intentId);
+    try {
+      return work();
+    } catch (error) {
+      return failure(mapEngineError(error));
+    }
+  }
+
+  getIntent(request: GetIntentRequest): LedgerResult<LedgerIntent> {
+    return this.guard(() => this.readIntent(request.intentId));
   }
 
   recordDispatchStart(
@@ -724,35 +866,29 @@ class SqliteLedgerCore {
   }
 
   evaluateIntentCollision(request: CollisionQueryRequest): LedgerResult<CollisionDecision> {
-    if (this.closed) {
-      return failure(
-        createLedgerError({ code: 'E_LEDGER_IO', message: 'the ledger store is closed' }),
-      );
-    }
-    return this.evaluateClaims(request.candidateNaturalKeys, null, request.authorization);
+    return this.guard(() =>
+      this.evaluateClaims(request.candidateNaturalKeys, null, request.authorization),
+    );
   }
 
   listClaims(intentId: Identifier): LedgerResult<readonly LedgerClaim[]> {
-    if (this.closed) {
-      return failure(
-        createLedgerError({ code: 'E_LEDGER_IO', message: 'the ledger store is closed' }),
+    return this.guard(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT natural_key, intent_id, target_id, disposition, updated_at
+           FROM natural_key_claims WHERE intent_id = ? ORDER BY natural_key`,
+        )
+        .all(intentId) as ClaimRow[];
+      return ok(
+        rows.map((row) => ({
+          naturalKey: row.natural_key,
+          intentId: row.intent_id,
+          targetId: row.target_id,
+          disposition: row.disposition as NaturalKeyClaimDisposition,
+          updatedAt: row.updated_at,
+        })),
       );
-    }
-    const rows = this.db
-      .prepare(
-        `SELECT natural_key, intent_id, target_id, disposition, updated_at
-         FROM natural_key_claims WHERE intent_id = ? ORDER BY natural_key`,
-      )
-      .all(intentId) as ClaimRow[];
-    return ok(
-      rows.map((row) => ({
-        naturalKey: row.natural_key,
-        intentId: row.intent_id,
-        targetId: row.target_id,
-        disposition: row.disposition as NaturalKeyClaimDisposition,
-        updatedAt: row.updated_at,
-      })),
-    );
+    });
   }
 
   /* ---------------------------------------------------------------- *
@@ -976,7 +1112,7 @@ class SqliteLedgerCore {
     return this.inTransaction(() => {
       const rows = this.db
         .prepare(
-          `SELECT intent_id, record_json, record_version, state, updated_at
+          `SELECT ${INTENT_ROW_COLUMNS}
            FROM intents WHERE state IN ('INTENT_PREPARED', 'DISPATCHED')
            ORDER BY intent_id`,
         )
@@ -1051,16 +1187,17 @@ class SqliteLedgerCore {
       const cutoff = retainedKey - BigInt(policy.maxFailedSafeAgeDays) * NANOS_PER_DAY;
 
       // Only records that were never dispatched are eligible. Everything else
-      // carries collision or evidence history that must survive.
+      // carries collision or evidence history that must survive. Ordering is
+      // oldest-first, so an eligibility window is not arbitrary: the oldest rows
+      // are considered before the newest ones.
       const rows = this.db
         .prepare(
-          `SELECT intent_id, record_json, record_version, state, updated_at
+          `SELECT ${INTENT_ROW_COLUMNS}
            FROM intents WHERE state = 'FAILED_SAFE' ORDER BY updated_at LIMIT ?`,
         )
         .all(policy.batchSize * 4) as IntentRow[];
 
       const compactedIntentIds: Identifier[] = [];
-      let remainingEligibleCount = 0;
       for (const row of rows) {
         const updatedKey = parseTimestampOrderingKey(row.updated_at);
         const eligible = updatedKey !== null && updatedKey <= cutoff;
@@ -1068,32 +1205,77 @@ class SqliteLedgerCore {
           continue;
         }
         if (compactedIntentIds.length >= policy.batchSize) {
-          remainingEligibleCount += 1;
-          continue;
+          break;
         }
         this.db.prepare('DELETE FROM intents WHERE intent_id = ?').run(row.intent_id);
         this.appendEvent(row.intent_id, 'COMPACTED', policy.retainedAt, { state: row.state });
         compactedIntentIds.push(row.intent_id);
       }
 
+      // The remaining count is a query, not a count of what happened to fit in
+      // the fetch window. Reporting a lower bound as a total would make an
+      // operator believe retention had almost finished when it had not.
+      const remainingEligibleCount = this.countEligibleFailedSafeBefore(cutoff);
+
       return ok({ compactedIntentIds, remainingEligibleCount });
     });
   }
 
+  private countEligibleFailedSafeBefore(cutoff: bigint): number {
+    const rows = this.db
+      .prepare(`SELECT updated_at FROM intents WHERE state = 'FAILED_SAFE'`)
+      .all() as { updated_at: string }[];
+    let count = 0;
+    for (const row of rows) {
+      const updatedKey = parseTimestampOrderingKey(row.updated_at);
+      if (updatedKey !== null && updatedKey <= cutoff) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Verifies the stored projections and claims against the authoritative records.
+   *
+   * A claim is *moved*, not copied, when an operator authorizes a retry: the
+   * superseding intent becomes the owner of the natural key. Integrity therefore
+   * checks "exactly one live owner per natural key", rather than requiring every
+   * record to still own its own targets' claims. Without that distinction the
+   * sweep reports a problem on every legitimate retry, which would make it
+   * useless as a startup gate.
+   */
   inspectIntegrity(): LedgerResult<IntegrityReport> {
     if (this.closed) {
       return failure(
         createLedgerError({ code: 'E_LEDGER_IO', message: 'the ledger store is closed' }),
       );
     }
+    // One read transaction gives the sweep a consistent snapshot. Without it a
+    // concurrent commit between the intents read and a per-intent targets read
+    // can produce a mismatch that never existed.
+    try {
+      this.db.exec('BEGIN DEFERRED');
+    } catch (error) {
+      return failure(mapEngineError(error));
+    }
+    let snapshot: LedgerResult<IntegrityReport>;
+    try {
+      snapshot = this.inspectIntegritySnapshot();
+    } catch (error) {
+      snapshot = failure(mapEngineError(error));
+    }
+    this.rollbackAfterFailure();
+    return snapshot;
+  }
+
+  private inspectIntegritySnapshot(): LedgerResult<IntegrityReport> {
     const rows = this.db
-      .prepare(
-        `SELECT intent_id, record_json, record_version, state, updated_at FROM intents
-         ORDER BY intent_id`,
-      )
+      .prepare(`SELECT ${INTENT_ROW_COLUMNS} FROM intents ORDER BY intent_id`)
       .all() as IntentRow[];
     const problems: IntegrityProblem[] = [];
 
+    const records = new Map<string, IntentRecord>();
     for (const row of rows) {
       const current = this.parseRow(row);
       if (!current.ok) {
@@ -1101,8 +1283,21 @@ class SqliteLedgerCore {
         continue;
       }
       const record = current.value.record;
+      records.set(record.intentId, record);
       if (row.state !== record.state) {
         problems.push({ intentId: row.intent_id, problem: 'STATE_PROJECTION_MISMATCH' });
+      }
+      if (
+        row.operation !== record.operation ||
+        row.adapter !== record.adapter ||
+        row.surface !== record.surface ||
+        row.payload_storage !== record.payload.storage ||
+        row.payload_sha256 !== record.payload.sha256 ||
+        row.created_at !== record.createdAt ||
+        row.supersedes_intent_id !== record.supersedesIntentId ||
+        row.superseded_by_intent_id !== record.supersededByIntentId
+      ) {
+        problems.push({ intentId: row.intent_id, problem: 'RECORD_PROJECTION_MISMATCH' });
       }
       const targetRows = this.db
         .prepare(
@@ -1136,8 +1331,30 @@ class SqliteLedgerCore {
           }
           continue;
         }
-        if (claim?.intent_id !== row.intent_id) {
+        if (claim === null) {
           problems.push({ intentId: row.intent_id, problem: 'MISSING_CLAIM' });
+          continue;
+        }
+        if (claim.intent_id !== row.intent_id) {
+          // A claim owned by another intent is legitimate only when that intent
+          // superseded this one for the same key. Anything else is lost
+          // ownership, which would silently free a key that must stay blocked.
+          const owner = records.get(claim.intent_id);
+          const ownerTarget = owner?.targets.find(
+            (candidate) => candidate.naturalKey === target.naturalKey,
+          );
+          if (owner === undefined || ownerTarget === undefined) {
+            problems.push({ intentId: row.intent_id, problem: 'CLAIM_OWNER_MISSING' });
+            continue;
+          }
+          if (owner.supersedesIntentId !== row.intent_id) {
+            problems.push({ intentId: row.intent_id, problem: 'CLAIM_OWNERSHIP_MISMATCH' });
+            continue;
+          }
+          const ownerDisposition = claimDispositionFor(ownerTarget.targetState);
+          if (ownerDisposition === null || claim.disposition !== ownerDisposition) {
+            problems.push({ intentId: row.intent_id, problem: 'CLAIM_DISPOSITION_MISMATCH' });
+          }
           continue;
         }
         if (claim.disposition !== disposition) {
@@ -1147,6 +1364,21 @@ class SqliteLedgerCore {
       if (problems.length >= MAX_INTEGRITY_PROBLEMS) {
         break;
       }
+    }
+
+    // Every claim must resolve to a real target of the intent that owns it.
+    const orphanClaims = this.db
+      .prepare(
+        `SELECT c.natural_key AS natural_key, c.intent_id AS intent_id
+         FROM natural_key_claims c
+         LEFT JOIN targets t
+           ON t.intent_id = c.intent_id AND t.target_id = c.target_id
+           AND t.natural_key = c.natural_key
+         WHERE t.target_id IS NULL`,
+      )
+      .all() as { natural_key: string; intent_id: string }[];
+    for (const orphan of orphanClaims) {
+      problems.push({ intentId: orphan.intent_id, problem: 'ORPHAN_CLAIM' });
     }
 
     return ok({
@@ -1164,18 +1396,15 @@ class SqliteLedgerCore {
   }
 
   describe(): LedgerResult<LedgerEngineInfo> {
-    if (this.closed) {
-      return failure(
-        createLedgerError({ code: 'E_LEDGER_IO', message: 'the ledger store is closed' }),
-      );
-    }
-    const row = this.db.prepare('SELECT sqlite_version() AS version').get() as
-      { version: string } | undefined;
-    return ok({
-      engine: 'better-sqlite3',
-      engineVersion: row?.version ?? 'unknown',
-      schemaVersion: LEDGER_SCHEMA_VERSION,
-      dispatchProtocolVersion: DISPATCH_PROTOCOL_VERSION,
+    return this.guard(() => {
+      const row = this.db.prepare('SELECT sqlite_version() AS version').get() as
+        { version: string } | undefined;
+      return ok({
+        engine: 'better-sqlite3',
+        engineVersion: row?.version ?? 'unknown',
+        schemaVersion: LEDGER_SCHEMA_VERSION,
+        dispatchProtocolVersion: DISPATCH_PROTOCOL_VERSION,
+      });
     });
   }
 
@@ -1195,17 +1424,23 @@ class SqliteLedgerCore {
 
 /** Applies pending migrations and refuses an unknown newer schema. */
 function migrate(db: Database.Database, appliedAt: string): LedgerResult<void> {
-  db.exec(
-    `CREATE TABLE IF NOT EXISTS schema_migrations (
-       version INTEGER PRIMARY KEY,
-       applied_at TEXT NOT NULL
-     )`,
-  );
-  const rows = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as {
-    version: number;
-  }[];
-  const applied = new Set(rows.map((row) => row.version));
-  const highest = rows.reduce((max, row) => Math.max(max, row.version), 0);
+  let highest: number;
+  let applied: Set<number>;
+  try {
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS schema_migrations (
+         version INTEGER PRIMARY KEY,
+         applied_at TEXT NOT NULL
+       )`,
+    );
+    const rows = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as {
+      version: number;
+    }[];
+    applied = new Set(rows.map((row) => row.version));
+    highest = rows.reduce((max, row) => Math.max(max, row.version), 0);
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
 
   if (highest > SUPPORTED_SCHEMA_VERSION) {
     return failure(
@@ -1222,7 +1457,11 @@ function migrate(db: Database.Database, appliedAt: string): LedgerResult<void> {
     if (applied.has(migration.version)) {
       continue;
     }
-    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec('BEGIN IMMEDIATE');
+    } catch (error) {
+      return failure(mapEngineError(error));
+    }
     try {
       for (const statement of migration.statements) {
         db.exec(statement);
@@ -1246,11 +1485,15 @@ function migrate(db: Database.Database, appliedAt: string): LedgerResult<void> {
 
 function applyDurabilityPragmas(db: Database.Database): LedgerResult<void> {
   try {
+    // `busy_timeout` is set first, not last. Acquiring the WAL journal needs a
+    // lock like any other write, so without a wait budget two processes opening
+    // a fresh database at the same instant can fail spuriously. The other
+    // pragmas are then already protected by that budget.
+    db.pragma(`busy_timeout = ${String(DEFAULT_BUSY_TIMEOUT_MS)}`);
     db.pragma('foreign_keys = ON');
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = FULL');
     db.pragma('trusted_schema = OFF');
-    db.pragma(`busy_timeout = ${String(DEFAULT_BUSY_TIMEOUT_MS)}`);
   } catch (error) {
     return failure(mapEngineError(error));
   }
@@ -1325,13 +1568,21 @@ export function openLedgerStore(
   options: OpenLedgerStoreOptions,
   appliedAt: string,
 ): LedgerResult<LedgerStore> {
-  const isMemory = options.databasePath === MEMORY_PATH;
-  if (!isMemory) {
-    try {
-      mkdirSync(dirname(options.databasePath), { recursive: true, mode: 0o700 });
-    } catch (error) {
-      return failure(mapEngineError(error));
-    }
+  if (options.databasePath === MEMORY_PATH) {
+    return failure(
+      createLedgerError({
+        code: 'E_LEDGER_IO',
+        message: 'an in-memory database cannot satisfy the ledger durability contract',
+        details: { reason: 'UNSUPPORTED_IN_MEMORY' },
+        agentActions: ['await-human-resolution'],
+      }),
+    );
+  }
+
+  try {
+    mkdirSync(dirname(options.databasePath), { recursive: true, mode: 0o700 });
+  } catch (error) {
+    return failure(mapEngineError(error));
   }
 
   let db: Database.Database;

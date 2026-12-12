@@ -53,6 +53,8 @@ export {
   type UnfinishedDispatchState,
 } from './dispatch-protocol.js';
 
+export { claimDispositionFor } from './claims.js';
+
 export {
   isRecordVersion,
   type CollisionBlocker,
