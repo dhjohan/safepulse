@@ -218,6 +218,12 @@ importers:
         specifier: workspace:*
         version: link:../schema
 
+  packages/ledger:
+    dependencies:
+      '@safepulse/schema':
+        specifier: workspace:*
+        version: link:../schema
+
   packages/schema:
     dependencies:
       zod:
