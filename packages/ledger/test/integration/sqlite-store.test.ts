@@ -1,0 +1,633 @@
+/**
+ * Built-package integration tests for the SQLite ledger core.
+ *
+ * These run against `@safepulse/ledger/node` resolved from `dist`, so they prove
+ * the published adapter, not just the sources. Every test uses a temporary
+ * directory outside the repository.
+ *
+ * The safety properties asserted here are the ones the contract promises:
+ * atomic preparation with claim enforcement, optimistic concurrency, one-time
+ * retry-grant consumption, and recovery that promotes unfinished work to
+ * `UNKNOWN_OUTCOME` rather than to an unsent state.
+ */
+
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, test } from 'vitest';
+
+import { openLedgerStore } from '@safepulse/ledger/node';
+import type { LedgerResult, LedgerStore } from '@safepulse/ledger';
+import type { IntentRecord, ReconciliationEvidence, RetryAuthorization } from '@safepulse/schema';
+
+const created = '2026-02-01T10:00:00Z';
+const dispatchedAt = '2026-02-01T10:00:05Z';
+const probedAt = '2026-02-01T10:00:10Z';
+const unknownAt = '2026-02-01T10:00:20Z';
+const reconciledAt = '2026-02-01T10:01:00Z';
+const authorizedAt = '2026-02-01T10:02:00Z';
+const retryCreatedAt = '2026-02-01T10:03:00Z';
+const recoveredAt = '2026-02-01T10:04:00Z';
+
+const DIGEST = 'a'.repeat(64);
+const EVIDENCE_DIGEST = 'b'.repeat(64);
+const ANCHOR = 'anchor-preflight-0001';
+
+const directories: string[] = [];
+const stores: LedgerStore[] = [];
+
+afterEach(async () => {
+  for (const store of stores.splice(0)) {
+    await store.close();
+  }
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function unwrap<T>(result: LedgerResult<T>): T {
+  if (!result.ok) {
+    throw new Error(`expected a ledger value, received ${result.error.code}`);
+  }
+  return result.value;
+}
+
+function unwrapCode<T>(result: LedgerResult<T>): string {
+  if (result.ok) {
+    throw new Error('expected a ledger failure, received a successful result');
+  }
+  return result.error.code;
+}
+
+function openStore(databasePath?: string): LedgerStore {
+  const directory =
+    databasePath === undefined ? mkdtempSync(join(tmpdir(), 'safepulse-ledger-')) : null;
+  if (directory !== null) {
+    directories.push(directory);
+  }
+  const store = unwrap(
+    openLedgerStore({ databasePath: databasePath ?? join(directory ?? '', 'ledger.db') }, created),
+  );
+  stores.push(store);
+  return store;
+}
+
+interface IntentOptions {
+  readonly intentId: string;
+  readonly naturalKey: string;
+  readonly targetId?: string;
+  readonly createdAt?: string;
+}
+
+function buildIntent(options: IntentOptions): IntentRecord {
+  return {
+    version: 1,
+    intentId: options.intentId,
+    operation: 'create-pull-request',
+    surface: 'cli',
+    adapter: 'github',
+    agent: { identityId: 'agent-ledger-01', identityKind: 'agent', displayName: null },
+    payload: { storage: 'none', sha256: DIGEST },
+    targets: [
+      {
+        targetId: options.targetId ?? 'target-pr-0001',
+        naturalKey: options.naturalKey,
+        targetState: 'INTENT_PREPARED',
+        payloadSha256: null,
+        anchorRef: ANCHOR,
+        evidenceRefs: [],
+      },
+    ],
+    state: 'INTENT_PREPARED',
+    stateReason: { code: 'DISPATCH_REQUESTED', detail: null },
+    createdAt: options.createdAt ?? created,
+    updatedAt: options.createdAt ?? created,
+    dispatch: null,
+    supersedesIntentId: null,
+    supersededByIntentId: null,
+    retryAuthorization: null,
+    evidence: [],
+    resolution: [],
+  };
+}
+
+const KEY = 'github:acme/widgets:pull-request';
+
+function absenceEvidence(
+  overrides: Readonly<Record<string, unknown>> = {},
+): ReconciliationEvidence {
+  return {
+    evidenceId: 'evidence-absence-0001',
+    kind: 'absence',
+    adapter: 'github',
+    probedAt,
+    absenceClassification: 'NOT_FOUND',
+    evidenceDigest: EVIDENCE_DIGEST,
+    anchorRef: ANCHOR,
+    ...overrides,
+  };
+}
+
+function retryGrant(intentId: string, naturalKeys: readonly string[]): RetryAuthorization {
+  return {
+    authorizationId: 'retry-auth-0001',
+    originalIntentId: intentId,
+    originalTargetNaturalKeys: [...naturalKeys],
+    operatorId: 'operator-oncall-1',
+    authorizedAt,
+    justification: 'proven absent by an operator',
+    supersedingIntentId: 'intent-ledger-retry-0001',
+  };
+}
+
+/** Drives one intent from prepared to a reconciled absence. */
+async function toReconciledAbsent(store: LedgerStore, intentId: string): Promise<void> {
+  const prepared = unwrap(await store.getIntent({ intentId }));
+  const dispatched = unwrap(
+    await store.recordDispatchStart({
+      intentId,
+      expectedRecordVersion: prepared.recordVersion,
+      dispatchedAt,
+    }),
+  );
+  const unknown = unwrap(
+    await store.markUnknownOutcome({
+      intentId,
+      expectedRecordVersion: dispatched.recordVersion,
+      occurredAt: unknownAt,
+      cause: 'COMMAND_FAILED_NONZERO',
+    }),
+  );
+  unwrap(
+    await store.reconcileAbsent({
+      intentId,
+      expectedRecordVersion: unknown.recordVersion,
+      evidence: absenceEvidence(),
+      occurredAt: reconciledAt,
+    }),
+  );
+}
+
+describe('opening and preparing', () => {
+  test('a prepared intent round-trips with record version 1', async () => {
+    const store = openStore();
+    const candidate = buildIntent({ intentId: 'intent-ledger-0001', naturalKey: KEY });
+
+    const prepared = unwrap(await store.prepareIntent({ candidate }));
+    expect(prepared.recordVersion).toBe(1);
+    expect(prepared.record.state).toBe('INTENT_PREPARED');
+
+    const read = unwrap(await store.getIntent({ intentId: 'intent-ledger-0001' }));
+    expect(read.record.targets[0]?.naturalKey).toBe(KEY);
+  });
+
+  test('a candidate that is not fully prepared is rejected', async () => {
+    const store = openStore();
+    const candidate: IntentRecord = {
+      ...buildIntent({ intentId: 'intent-ledger-0002', naturalKey: KEY }),
+      state: 'DISPATCHED',
+    };
+    expect(unwrapCode(await store.prepareIntent({ candidate }))).toBe('E_SCHEMA_VALIDATION');
+    expect(unwrapCode(await store.getIntent({ intentId: 'intent-ledger-0002' }))).toBe(
+      'E_LEDGER_NOT_FOUND',
+    );
+  });
+
+  test('re-preparing the identical record is an idempotent no-op', async () => {
+    const store = openStore();
+    const candidate = buildIntent({ intentId: 'intent-ledger-0003', naturalKey: KEY });
+    const first = unwrap(await store.prepareIntent({ candidate }));
+    const second = unwrap(await store.prepareIntent({ candidate }));
+    expect(second.recordVersion).toBe(first.recordVersion);
+    expect(unwrap(await store.inspectIntegrity()).intentCount).toBe(1);
+  });
+
+  test('re-using an intent identifier for different content is rejected', async () => {
+    const store = openStore();
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0004', naturalKey: KEY }),
+      }),
+    );
+    const conflicting = buildIntent({
+      intentId: 'intent-ledger-0004',
+      naturalKey: 'github:acme/widgets:pull-request-2',
+    });
+    expect(unwrapCode(await store.prepareIntent({ candidate: conflicting }))).toBe(
+      'E_LEDGER_CONFLICT',
+    );
+  });
+});
+
+describe('collision and claim enforcement', () => {
+  test('a second prepared intent for the same natural key is blocked', async () => {
+    const store = openStore();
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0010', naturalKey: KEY }),
+      }),
+    );
+
+    const second = buildIntent({
+      intentId: 'intent-ledger-0011',
+      naturalKey: KEY,
+      targetId: 'target-pr-0002',
+    });
+    expect(unwrapCode(await store.prepareIntent({ candidate: second }))).toBe(
+      'E_INTENT_COLLISION_UNKNOWN_OUTCOME',
+    );
+    expect(unwrap(await store.inspectIntegrity()).intentCount).toBe(1);
+  });
+
+  test('a second connection cannot prepare the same key behind an open first connection', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-'));
+    directories.push(directory);
+    const databasePath = join(directory, 'ledger.db');
+
+    const first = openStore(databasePath);
+    const second = openStore(databasePath);
+
+    unwrap(
+      await first.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0012', naturalKey: KEY }),
+      }),
+    );
+    const blocked = unwrapCode(
+      await second.prepareIntent({
+        candidate: buildIntent({
+          intentId: 'intent-ledger-0013',
+          naturalKey: KEY,
+          targetId: 'target-pr-0009',
+        }),
+      }),
+    );
+    expect(blocked).toBe('E_INTENT_COLLISION_UNKNOWN_OUTCOME');
+  });
+
+  test('a stale record version is refused instead of overwriting', async () => {
+    const store = openStore();
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0020', naturalKey: KEY }),
+      }),
+    );
+    unwrap(
+      await store.recordDispatchStart({
+        intentId: 'intent-ledger-0020',
+        expectedRecordVersion: 1,
+        dispatchedAt,
+      }),
+    );
+    expect(
+      unwrapCode(
+        await store.recordDispatchStart({
+          intentId: 'intent-ledger-0020',
+          expectedRecordVersion: 1,
+          dispatchedAt,
+        }),
+      ),
+    ).toBe('E_LEDGER_CONFLICT');
+  });
+
+  test('a committed key blocks every later intent', async () => {
+    const store = openStore();
+    const prepared = unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0030', naturalKey: KEY }),
+      }),
+    );
+    const dispatched = unwrap(
+      await store.recordDispatchStart({
+        intentId: 'intent-ledger-0030',
+        expectedRecordVersion: prepared.recordVersion,
+        dispatchedAt,
+      }),
+    );
+    unwrap(
+      await store.commitDispatchedIntent({
+        intentId: 'intent-ledger-0030',
+        expectedRecordVersion: dispatched.recordVersion,
+        occurredAt: probedAt,
+      }),
+    );
+
+    const claims = unwrap(await store.listClaims('intent-ledger-0030'));
+    expect(claims).toHaveLength(1);
+    expect(claims[0]?.disposition).toBe('COMMITTED');
+
+    expect(
+      unwrapCode(
+        await store.prepareIntent({
+          candidate: buildIntent({
+            intentId: 'intent-ledger-0031',
+            naturalKey: KEY,
+            targetId: 'target-pr-0031',
+          }),
+        }),
+      ),
+    ).toBe('E_ALREADY_COMMITTED');
+  });
+
+  test('reconciliation evidence must match the target anchor through the ledger', async () => {
+    const store = openStore();
+    const prepared = unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0040', naturalKey: KEY }),
+      }),
+    );
+    const dispatched = unwrap(
+      await store.recordDispatchStart({
+        intentId: 'intent-ledger-0040',
+        expectedRecordVersion: prepared.recordVersion,
+        dispatchedAt,
+      }),
+    );
+    const unknown = unwrap(
+      await store.markUnknownOutcome({
+        intentId: 'intent-ledger-0040',
+        expectedRecordVersion: dispatched.recordVersion,
+        occurredAt: unknownAt,
+        cause: 'CRASH_INTERRUPTED',
+      }),
+    );
+    expect(
+      unwrapCode(
+        await store.reconcileAbsent({
+          intentId: 'intent-ledger-0040',
+          expectedRecordVersion: unknown.recordVersion,
+          evidence: absenceEvidence({ anchorRef: 'anchor-unrelated-0001' }),
+          occurredAt: reconciledAt,
+        }),
+      ),
+    ).toBe('E_SCHEMA_VALIDATION');
+  });
+});
+
+describe('retry authorization', () => {
+  test('an absence requires a grant, and a grant licenses exactly one intent', async () => {
+    const store = openStore();
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0050', naturalKey: KEY }),
+      }),
+    );
+    await toReconciledAbsent(store, 'intent-ledger-0050');
+
+    const claims = unwrap(await store.listClaims('intent-ledger-0050'));
+    expect(claims[0]?.disposition).toBe('REQUIRES_AUTHORIZATION');
+
+    const denial = unwrapCode(
+      await store.prepareIntent({
+        candidate: buildIntent({
+          intentId: 'intent-ledger-0051',
+          naturalKey: KEY,
+          targetId: 'target-pr-0051',
+        }),
+      }),
+    );
+    expect(denial).toBe('E_RETRY_NOT_AUTHORIZED');
+
+    const grant = retryGrant('intent-ledger-0050', [KEY]);
+    const registered = unwrap(await store.registerRetryAuthorization({ authorization: grant }));
+    expect(registered.consumedByIntentId).toBeNull();
+
+    const superseding = unwrap(
+      await store.createSupersedingIntent({
+        authorization: grant,
+        originalIntentId: 'intent-ledger-0050',
+        intentId: 'intent-ledger-retry-0001',
+        operation: 'create-pull-request',
+        surface: 'cli',
+        agent: { identityId: 'agent-ledger-01', identityKind: 'agent', displayName: null },
+        payload: { storage: 'none', sha256: DIGEST },
+        targets: [
+          {
+            targetId: 'target-retry-0001',
+            naturalKey: KEY,
+            targetState: 'INTENT_PREPARED',
+            payloadSha256: null,
+            anchorRef: 'anchor-preflight-0002',
+            evidenceRefs: [],
+          },
+        ],
+        createdAt: retryCreatedAt,
+      }),
+    );
+    expect(superseding.record.state).toBe('INTENT_PREPARED');
+    expect(superseding.record.supersedesIntentId).toBe('intent-ledger-0050');
+
+    const movedClaims = unwrap(await store.listClaims('intent-ledger-retry-0001'));
+    expect(movedClaims[0]?.naturalKey).toBe(KEY);
+
+    expect(
+      unwrapCode(
+        await store.createSupersedingIntent({
+          authorization: grant,
+          originalIntentId: 'intent-ledger-0050',
+          intentId: 'intent-ledger-retry-0002',
+          operation: 'create-pull-request',
+          surface: 'cli',
+          agent: { identityId: 'agent-ledger-01', identityKind: 'agent', displayName: null },
+          payload: { storage: 'none', sha256: DIGEST },
+          targets: [
+            {
+              targetId: 'target-retry-0002',
+              naturalKey: KEY,
+              targetState: 'INTENT_PREPARED',
+              payloadSha256: null,
+              anchorRef: 'anchor-preflight-0003',
+              evidenceRefs: [],
+            },
+          ],
+          createdAt: retryCreatedAt,
+        }),
+      ),
+    ).toBe('E_RETRY_AUTHORIZATION_CONSUMED');
+  });
+
+  test('a grant cannot be registered without a bound superseding intent', async () => {
+    const store = openStore();
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0060', naturalKey: KEY }),
+      }),
+    );
+    await toReconciledAbsent(store, 'intent-ledger-0060');
+
+    const unbound: RetryAuthorization = {
+      ...retryGrant('intent-ledger-0060', [KEY]),
+      supersedingIntentId: null,
+    };
+    expect(unwrapCode(await store.registerRetryAuthorization({ authorization: unbound }))).toBe(
+      'E_RETRY_NOT_AUTHORIZED',
+    );
+  });
+
+  test('an unregistered grant cannot create a superseding intent', async () => {
+    const store = openStore();
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0070', naturalKey: KEY }),
+      }),
+    );
+    await toReconciledAbsent(store, 'intent-ledger-0070');
+
+    expect(
+      unwrapCode(
+        await store.createSupersedingIntent({
+          authorization: retryGrant('intent-ledger-0070', [KEY]),
+          originalIntentId: 'intent-ledger-0070',
+          intentId: 'intent-ledger-retry-0001',
+          operation: 'create-pull-request',
+          surface: 'cli',
+          agent: { identityId: 'agent-ledger-01', identityKind: 'agent', displayName: null },
+          payload: { storage: 'none', sha256: DIGEST },
+          targets: [
+            {
+              targetId: 'target-retry-0070',
+              naturalKey: KEY,
+              targetState: 'INTENT_PREPARED',
+              payloadSha256: null,
+              anchorRef: ANCHOR,
+              evidenceRefs: [],
+            },
+          ],
+          createdAt: retryCreatedAt,
+        }),
+      ),
+    ).toBe('E_LEDGER_NOT_FOUND');
+  });
+});
+
+describe('recovery', () => {
+  test('prepared and dispatched records recover to unknown, and recovery is idempotent', async () => {
+    const store = openStore();
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0080', naturalKey: KEY }),
+      }),
+    );
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({
+          intentId: 'intent-ledger-0081',
+          naturalKey: 'github:acme/widgets:pull-request-81',
+          targetId: 'target-pr-0081',
+        }),
+      }),
+    );
+    const second = unwrap(await store.getIntent({ intentId: 'intent-ledger-0081' }));
+    unwrap(
+      await store.recordDispatchStart({
+        intentId: 'intent-ledger-0081',
+        expectedRecordVersion: second.recordVersion,
+        dispatchedAt,
+      }),
+    );
+
+    const first = unwrap(await store.runRecovery({ recoveredAt }));
+    expect(new Set(first.recoveredIntentIds)).toEqual(
+      new Set(['intent-ledger-0080', 'intent-ledger-0081']),
+    );
+
+    for (const intentId of ['intent-ledger-0080', 'intent-ledger-0081']) {
+      const recovered = unwrap(await store.getIntent({ intentId }));
+      expect(recovered.record.state).toBe('UNKNOWN_OUTCOME');
+      expect(recovered.record.stateReason.code).toBe('CRASH_INTERRUPTED');
+    }
+
+    const secondSweep = unwrap(await store.runRecovery({ recoveredAt }));
+    expect(secondSweep.recoveredIntentIds).toEqual([]);
+
+    const integrity = unwrap(await store.inspectIntegrity());
+    expect(integrity.ok).toBe(true);
+    expect(integrity.problems).toEqual([]);
+  });
+
+  test('recovery never changes a settled record', async () => {
+    const store = openStore();
+    const prepared = unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0090', naturalKey: KEY }),
+      }),
+    );
+    const dispatched = unwrap(
+      await store.recordDispatchStart({
+        intentId: 'intent-ledger-0090',
+        expectedRecordVersion: prepared.recordVersion,
+        dispatchedAt,
+      }),
+    );
+    unwrap(
+      await store.commitDispatchedIntent({
+        intentId: 'intent-ledger-0090',
+        expectedRecordVersion: dispatched.recordVersion,
+        occurredAt: probedAt,
+      }),
+    );
+
+    const report = unwrap(await store.runRecovery({ recoveredAt }));
+    expect(report.recoveredIntentIds).toEqual([]);
+    const after = unwrap(await store.getIntent({ intentId: 'intent-ledger-0090' }));
+    expect(after.record.state).toBe('COMMITTED');
+  });
+});
+
+describe('retention', () => {
+  test('only failed-safe records are eligible for compaction', async () => {
+    const store = openStore();
+    const oldCreated = '2020-01-01T00:00:00Z';
+    const prepared = unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({
+          intentId: 'intent-ledger-0100',
+          naturalKey: KEY,
+          createdAt: oldCreated,
+        }),
+      }),
+    );
+    unwrap(
+      await store.markFailedSafe({
+        intentId: 'intent-ledger-0100',
+        expectedRecordVersion: prepared.recordVersion,
+        occurredAt: '2020-01-01T00:00:05Z',
+      }),
+    );
+
+    const report = unwrap(
+      await store.runRetention({
+        retainedAt: recoveredAt,
+        maxFailedSafeAgeDays: 30,
+        batchSize: 10,
+      }),
+    );
+    expect(report.compactedIntentIds).toEqual(['intent-ledger-0100']);
+    expect(unwrap(await store.inspectIntegrity()).intentCount).toBe(0);
+  });
+
+  test('a recent failed-safe record is not compacted', async () => {
+    const store = openStore();
+    const prepared = unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0110', naturalKey: KEY }),
+      }),
+    );
+    unwrap(
+      await store.markFailedSafe({
+        intentId: 'intent-ledger-0110',
+        expectedRecordVersion: prepared.recordVersion,
+        occurredAt: probedAt,
+      }),
+    );
+    const report = unwrap(
+      await store.runRetention({
+        retainedAt: recoveredAt,
+        maxFailedSafeAgeDays: 30,
+        batchSize: 10,
+      }),
+    );
+    expect(report.compactedIntentIds).toEqual([]);
+    expect(unwrap(await store.inspectIntegrity()).intentCount).toBe(1);
+  });
+});

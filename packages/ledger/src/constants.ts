@@ -27,6 +27,7 @@ export const AGENT_LEDGER_OPERATIONS = [
   'getIntent',
   'recordDispatchStart',
   'commitDispatchedIntent',
+  'markFailedSafe',
   'markUnknownOutcome',
   'recordInconclusiveProbe',
   'reconcileCommit',
