@@ -53,6 +53,24 @@ function workspace(): ReturnType<typeof createWorkspace> {
   return space;
 }
 
+/**
+ * Creates the database before any worker is spawned.
+ *
+ * SQLite converts a fresh file to WAL under an exclusive lock. Six processes doing
+ * that at the same instant is a *startup* race, and on Windows it can legitimately
+ * fail with a bounded error. These tests measure mutation contention, so the file
+ * and its journal are created first and the measurement starts from a database that
+ * already exists.
+ *
+ * Retrying an open would be defensible here — no mutation has begun. Retrying a
+ * mutating call would not be, and is never done.
+ */
+async function initialize(space: ReturnType<typeof createWorkspace>): Promise<void> {
+  const store = open(space);
+  unwrap(await store.runRecovery({ recoveredAt }));
+  unwrap(await store.close());
+}
+
 function open(space: ReturnType<typeof createWorkspace>): LedgerStore {
   const opened = openLedgerStore({ databasePath: space.dbPath }, created);
   if (!opened.ok) {
@@ -74,6 +92,7 @@ function outcomeOf(event: Record<string, unknown>): RaceOutcome {
 describe('multi-process contention', () => {
   test('R1 — many processes preparing one natural key produce exactly one intent', async () => {
     const space = workspace();
+    await initialize(space);
     const workers = 8;
     const configs = Array.from({ length: workers }, (_, index) => ({
       dbPath: space.dbPath,
@@ -115,6 +134,7 @@ describe('multi-process contention', () => {
 
   test('R2 — many processes transitioning one record version settle it once', async () => {
     const space = workspace();
+    await initialize(space);
 
     const workers = 6;
     const configs = Array.from({ length: workers }, (_, index) => ({
@@ -476,6 +496,7 @@ describe('multi-process contention', () => {
 
   test('R4 — independent keys are not serialised into failure', async () => {
     const space = workspace();
+    await initialize(space);
     const workers = 6;
     const configs = Array.from({ length: workers }, (_, index) => ({
       dbPath: space.dbPath,

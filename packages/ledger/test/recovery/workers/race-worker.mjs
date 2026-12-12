@@ -59,14 +59,26 @@ function intentRecord(intentId, naturalKey, targetId) {
 
 const opened = openLedgerStore({ databasePath: config.dbPath }, config.createdAt);
 if (!opened.ok) {
-  announce('ERROR', { code: opened.error.code });
+  // Include the bounded message and details: a bare code made a Windows startup
+  // failure impossible to diagnose from CI output.
+  announce('ERROR', {
+    phase: 'open',
+    code: opened.error.code,
+    message: opened.error.message,
+    details: opened.error.details,
+  });
   process.exit(3);
 }
 const store = opened.value;
 
 const recovery = await store.runRecovery({ recoveredAt: config.recoveredAt });
 if (!recovery.ok) {
-  announce('ERROR', { code: recovery.error.code, phase: 'recovery' });
+  announce('ERROR', {
+    phase: 'recovery',
+    code: recovery.error.code,
+    message: recovery.error.message,
+    details: recovery.error.details,
+  });
   process.exit(4);
 }
 
