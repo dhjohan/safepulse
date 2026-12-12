@@ -67,6 +67,38 @@ maintainers   joshuawise
 - **Native module.** It needs a prebuilt binary or a local toolchain. Prebuilt coverage for Linux x64 and Windows x64 must be confirmed on both CI operating systems before merging.
 - **Single active maintainer.** This is a supply-chain concentration risk. Mitigations: the exact version is pinned, the store pins the lockfile, `minimumReleaseAgeStrict` and `verifyStoreIntegrity` already apply, and adoption is reversible because all SQL lives in one adapter module behind a port.
 
+## Verification evidence (recorded at adoption)
+
+The dependency was added only after this evidence was collected.
+
+| Check                       | Result                                                                                              |
+| :-------------------------- | :-------------------------------------------------------------------------------------------------- |
+| Resolved exact version      | `better-sqlite3@13.2.0`                                                                             |
+| Licence                     | MIT, present on the workflow allowlist                                                              |
+| Registry entry              | `https://registry.npmjs.org/better-sqlite3/-/better-sqlite3-13.2.0.tgz`                             |
+| `engines`                   | `node >=22`, compatible with the pinned `>=22.13.0 <23` range                                       |
+| Release age                 | First published 2016; current release older than the enforced 7-day minimum                         |
+| Maintainer                  | `joshuawise` — single active maintainer, recorded as a concentration risk                           |
+| Types                       | `@types/better-sqlite3@9.6.0`, MIT                                                                  |
+| Prebuilt binaries           | Ships `prebuilds/` for `linux-x64`, `linuxmusl-x64`, `win32-x64`, plus arm64 and macOS              |
+| Install script              | **None.** No `install` or `postinstall`, so no build-script allowlist entry is required             |
+| Loads on the pinned runtime | Yes — `select sqlite_version()` returned `3.54.1`                                                   |
+| Lockfile                    | Generated only by pnpm; adds one runtime dependency, one dev dependency, and one workspace importer |
+
+Two findings changed the risk picture in the dependency's favour:
+
+1. Version 13 has **no install script at all** and resolves a shipped prebuilt
+   binary through `node-gyp-build`. The main CI risk recorded above — needing to
+   allow a native build step — does not apply, and `onlyBuiltDependencies` was
+   deliberately left untouched.
+2. Prebuilds cover both CI platforms directly (`linux-x64`, `win32-x64`), so no
+   local toolchain is required on either runner.
+
+The types package trails the runtime major (`9.6.0` versus `13.2.0`). That is
+acceptable only because the surface used is intentionally narrow: `pragma`,
+`prepare`, `run`, `get`, `all`, `exec`, and `close`. If the implementation needs
+a v13-only API, the types must be revisited rather than cast around.
+
 ## Decision
 
 Use `better-sqlite3` for `@safepulse/ledger/node`, at an exact pinned version.

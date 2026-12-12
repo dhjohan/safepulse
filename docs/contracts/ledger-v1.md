@@ -2,7 +2,7 @@
 
 The ledger is the durable memory that makes an ambiguous external mutation recoverable. It stores intents, natural-key claims, evidence, and retry authorizations, and it preserves the write-ahead ordering that lets a crash be interpreted conservatively.
 
-Version 1 of this contract is **interface and invariant only**. It defines the storage boundary, the durability protocol, the concurrency rules, and the failure behaviour. The SQLite engine arrives in a later change behind `@safepulse/ledger/node`; nothing in this contract opens a database, and no store implementation is exported.
+Version 1 defines the storage boundary, the durability protocol, the concurrency rules, and the failure behaviour, and it ships a SQLite implementation behind `@safepulse/ledger/node`. The root export remains a pure contract.
 
 ## What the ledger is not
 
@@ -273,6 +273,53 @@ This contract is only meaningful if the dangerous paths are exercised. The imple
 6. **Retention safety** — unresolved and committed records cannot be purged, and a tombstone still requires authorization.
 
 A simulated adapter must record whether the mutation actually landed, so the tests prove recovery never fabricates either a commit or an absence.
+
+## Implementation notes
+
+The storage core is `better-sqlite3` at an exact pinned version. The engine
+choice, its risks, and the verification evidence are recorded in
+`docs/adr/0001-sqlite-engine-selection.md`.
+
+- **Authoritative record.** `intents.record_json` holds the record exactly as
+  validated by `@safepulse/schema`. The projection columns, targets table, and
+  claim table exist for querying and referential integrity only; they are never a
+  second source of truth. `inspectIntegrity` compares them against the record.
+- **Synchronous engine, explicit async boundary.** The core is synchronous
+  because the engine is. A thin adapter wraps each port method in
+  `Promise.resolve`, so the async surface the ports declare exists in exactly one
+  readable place instead of being implied by `async` keywords with nothing to
+  await behind them.
+- **`BEGIN IMMEDIATE` everywhere it matters.** Preparation, every transition,
+  recovery, retention, and grant consumption each run in one immediate
+  transaction, so a collision check and the write it protects cannot interleave
+  with another connection.
+- **Unique claim index as the second line of defense.** `natural_key_claims`
+  keys on the natural key itself. The collision check decides policy; the unique
+  row is what makes the decision atomic across connections.
+- **Only dispatched-free records are compactable.** Retention selects
+  `FAILED_SAFE` rows exclusively, and computes the cutoff with the intent
+  contract's pure timestamp ordering key, so no clock or calendar arithmetic is
+  invented here.
+- **Engine errors are mapped, not copied.** `SQLITE_BUSY`/`SQLITE_LOCKED` become
+  `E_LEDGER_BUSY`, corruption becomes `E_LEDGER_CORRUPT`, everything else becomes
+  `E_LEDGER_IO`. The engine's own message is never propagated.
+
+### What version 1 does not yet prove
+
+The crash-window matrix and multi-process race suite are the next change. What
+version 1 asserts today:
+
+- two connections cannot both prepare the same natural key;
+- an authorization cannot be consumed twice;
+- recovery promotes every unfinished record to `UNKNOWN_OUTCOME` and is
+  idempotent;
+- retention never touches a record that was not `FAILED_SAFE`;
+- integrity projections agree with the authoritative records.
+
+It does **not** yet assert abrupt-termination durability, injected commit
+failures, corruption recovery refusals, or true process-level races. Those are
+required before the phase's definition of done is met, and they are deliberately
+not claimed here.
 
 ## Explicit exclusions
 
