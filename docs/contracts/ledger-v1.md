@@ -314,12 +314,40 @@ version 1 asserts today:
 - recovery promotes every unfinished record to `UNKNOWN_OUTCOME` and is
   idempotent;
 - retention never touches a record that was not `FAILED_SAFE`;
-- integrity projections agree with the authoritative records.
+- integrity projections agree with the authoritative records of a record that has
+  not been superseded.
 
 It does **not** yet assert abrupt-termination durability, injected commit
 failures, corruption recovery refusals, or true process-level races. Those are
 required before the phase's definition of done is met, and they are deliberately
 not claimed here.
+
+### Known defects in this version
+
+Three defects are known and scheduled. They are recorded here because this
+document describes the intended contract, and silence would make it a false
+claim.
+
+1. **`inspectIntegrity` reports a false problem after a legitimate retry.** A
+   retry authorization moves a natural-key claim from the original intent to the
+   superseding intent. Integrity still requires every record to own the claims of
+   its own targets, so the original intent is reported as `MISSING_CLAIM`.
+   Integrity must model "exactly one live owner per natural key" instead. Until it
+   does, do not use the report as a fail-closed gate.
+2. **`runRetention` cannot compact a superseded `FAILED_SAFE` intent.**
+   `retry_authorizations.consumed_by_intent_id` references the intent with no
+   delete action, so deleting the row violates the constraint. The failure is
+   reported as `E_LEDGER_IO`, which does not name the cause, and retention is
+   blocked for the affected batch on every attempt.
+3. **Integrity does not cross-check identity or storage version.** A stored
+   record whose `intentId` disagrees with its row key, or whose `record_version`
+   was altered directly in the database, is reported as healthy. Only the
+   projection columns and claim tables are verified today.
+
+None of these is reachable without a caller, because no daemon, CLI, MCP, or HTTP
+surface consumes the ledger in version 1. Each needs its own focused tests before
+it is fixed, and defect 1 must be fixed before anything gates startup on an
+integrity report.
 
 ## Explicit exclusions
 
