@@ -101,9 +101,14 @@ export async function fingerprintRequest(
     });
   }
 
-  const payloadSha256 = await dependencies.digestProvider.sha256(
-    new TextEncoder().encode(canonical.value),
-  );
+  let payloadSha256: string;
+  try {
+    payloadSha256 = await dependencies.digestProvider.sha256(
+      new TextEncoder().encode(canonical.value),
+    );
+  } catch {
+    return failure('E_SCHEMA_CONSTRAINT', 'digest provider failed while hashing the payload');
+  }
   if (!isSha256Digest(payloadSha256)) {
     return failure('E_SCHEMA_CONSTRAINT', 'digest provider returned an invalid SHA-256 digest');
   }
