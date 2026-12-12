@@ -7,7 +7,7 @@ import { describe, expect, test } from 'vitest';
 import { MAX_CANONICAL_BYTES } from './constants.js';
 import { createNodeDigestProvider } from './node-digest.js';
 import { fingerprintRequest } from './payload.js';
-import { expectFailureCode, expectSuccess } from '../test/results.js';
+import { expectFailure, expectFailureCode, expectSuccess } from '../test/results.js';
 
 const digestProvider = createNodeDigestProvider();
 const machineSalt = new TextEncoder().encode('unit-test-machine-salt-not-used-in-production');
@@ -233,6 +233,42 @@ describe('failure-closed fingerprints', () => {
         {
           digestProvider,
           secretEqualityPolicy: 'unsafe' as unknown as 'hmac',
+        },
+      ),
+      'E_SCHEMA_CONSTRAINT',
+    );
+  });
+});
+
+describe('digest provider failures', () => {
+  test('converts a throwing digest provider into a bounded error', async () => {
+    const result = await fingerprintRequest(
+      {
+        surface: 'mcp',
+        payload: { server: 'github', toolName: 'tool', params: { owner: 'acme' } },
+      },
+      {
+        digestProvider: {
+          ...digestProvider,
+          sha256: () => Promise.reject(new Error('digest provider exploded')),
+        },
+      },
+    );
+
+    const error = expectFailure(result);
+    expect(error.code).toBe('E_SCHEMA_CONSTRAINT');
+    expect(error.message).not.toContain('digest provider exploded');
+  });
+
+  test('rejects a provider that returns a non-digest payload hash', async () => {
+    expectFailureCode(
+      await fingerprintRequest(
+        {
+          surface: 'mcp',
+          payload: { server: 'github', toolName: 'tool', params: { owner: 'acme' } },
+        },
+        {
+          digestProvider: { ...digestProvider, sha256: () => Promise.resolve('not-a-digest') },
         },
       ),
       'E_SCHEMA_CONSTRAINT',

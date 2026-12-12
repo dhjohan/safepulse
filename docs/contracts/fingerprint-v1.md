@@ -139,6 +139,14 @@ Sensitive keys are normalized to case-insensitive alphanumeric tokens. Redacted 
 - Connection strings
 - Credentials and private keys
 - Bearer tokens
+- Generic token fields such as `token`, `refreshToken`, and `idToken`
+- Credential and session fields from major providers, including `secretAccessKey`,
+  `awsSecretAccessKey`, `awsSessionToken`, and `x-amz-security-token`
+- Signing parameters such as `signature`, `x-amz-signature`, and `x-goog-signature`
+
+Matching is exact after normalization. Near misses such as `tokenCount`,
+`tokenizer`, `secretary`, and `keyId` are deliberately not redacted, because
+over-redacting destroys safe metadata without protecting a secret.
 
 ### Value-based redaction
 
@@ -148,9 +156,21 @@ Token-shaped strings are redacted without storing the value:
 - Stripe-like `sk_live_`, `sk_test_`, `rk_live_`, and `whsec_` forms
 - AWS access-key IDs beginning with `AKIA`
 - Structured JWT-shaped tokens
-- URLs with userinfo passwords
+- URLs carrying credential or signing material
 
-A detected URL password is represented as a redaction marker plus a sanitized URL. For example, a userinfo password is represented as `[REDACTED]`.
+URL handling is structured, not heuristic:
+
+- A username with no password is not a password and is not redacted as one.
+- A userinfo password is replaced with the marker `[REDACTED]`.
+- Query parameters whose name carries credentials or whose value is token-shaped
+  are replaced with the marker.
+- The sanitized result is verified before it is returned: the original password
+  is checked in raw and percent-encoded form, the result is re-parsed, and the
+  whole string is scanned for token shapes.
+
+When no secret-free representation can be proven, the readable URL is dropped
+entirely and only the redaction marker survives. A partially sanitized URL is
+never returned.
 
 ### Failure-closed behavior
 
@@ -162,6 +182,9 @@ The engine rejects rather than silently downgrades when:
 - The payload contains an unsafe object key.
 - The payload exceeds node, depth, byte, or redaction-record bounds.
 - A canonicalization or digest invariant fails.
+- An injected `DigestProvider` throws, or returns output that is not a lowercase
+  64-character hexadecimal digest. Provider exception text and returned values
+  are never copied into the error envelope.
 
 The policy value `omit` is explicit. It produces a redaction marker without HMAC equality and records `equality: false`. It is not an implicit fallback.
 

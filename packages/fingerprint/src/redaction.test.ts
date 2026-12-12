@@ -11,7 +11,7 @@ import { canonicalizeJson } from './canonical.js';
 import { MAX_REDACTION_RECORDS } from './constants.js';
 import { createNodeDigestProvider } from './node-digest.js';
 import { redactPayload } from './redaction.js';
-import { expectFailureCode, expectSuccess } from '../test/results.js';
+import { expectFailure, expectFailureCode, expectSuccess } from '../test/results.js';
 
 const canonicalText = (value: unknown): string => expectSuccess(canonicalizeJson(value));
 
@@ -211,5 +211,235 @@ describe('failure-closed redaction', () => {
       password: 'same-secret',
     }));
     expectFailureCode(await redactPayload(payload, options), 'E_UNSUPPORTED_PAYLOAD');
+  });
+});
+
+describe('credential field coverage', () => {
+  const credentialFields = [
+    'token',
+    'refreshToken',
+    'idToken',
+    'secretAccessKey',
+    'awsSecretAccessKey',
+    'awsSessionToken',
+    'x-amz-security-token',
+    'x-goog-api-key',
+    'signature',
+    'x-amz-signature',
+  ] as const;
+
+  const nearMissFields = ['tokenCount', 'tokenizer', 'secretary', 'keyId', 'author'] as const;
+
+  test.each(credentialFields)('redacts credential field %s before persistence', async (field) => {
+    const result = expectSuccess(await redactPayload({ [field]: 'opaque-review-value' }, options));
+
+    expect(result.redactions.length).toBe(1);
+    expect(result.redactions[0]?.equality).toBe(true);
+    expect(canonicalText(result.value)).toMatch(/"hmac":"[0-9a-f]{64}"/);
+    expect(canonicalText(result.value)).not.toContain('opaque-review-value');
+  });
+
+  test.each(credentialFields)('requires a salt for credential field %s', async (field) => {
+    expectFailureCode(
+      await redactPayload({ [field]: 'opaque-review-value' }, { digestProvider }),
+      'E_REDACTION_SALT_REQUIRED',
+    );
+  });
+
+  test.each(nearMissFields)('leaves ordinary field %s untouched', async (field) => {
+    const result = expectSuccess(await redactPayload({ [field]: 'opaque-review-value' }, options));
+
+    expect(result.redactions).toEqual([]);
+    expect(result.value).toEqual({ [field]: 'opaque-review-value' });
+  });
+
+  test('redacts a credential field nested in an array and keeps safe siblings', async () => {
+    const result = expectSuccess(
+      await redactPayload(
+        {
+          targets: [{ name: 'widget', awsSessionToken: 'opaque-review-value' }],
+          note: 'safe metadata',
+        },
+        options,
+      ),
+    );
+
+    expect(result.value).toMatchObject({
+      targets: [{ name: 'widget', awsSessionToken: { redacted: 'security-token' } }],
+      note: 'safe metadata',
+    });
+    expect(result.redactions).toEqual([
+      { path: ['targets', '0', 'awsSessionToken'], category: 'security-token', equality: true },
+    ]);
+  });
+});
+
+describe('url secret handling', () => {
+  test('username-only userinfo is not treated as a password', async () => {
+    const result = expectSuccess(
+      await redactPayload({ url: 'https://user@example.com/path' }, options),
+    );
+
+    expect(result.redactions).toEqual([]);
+    expect(result.value).toEqual({ url: 'https://user@example.com/path' });
+  });
+
+  test('redacts a userinfo password and keeps a provably secret-free URL', async () => {
+    const result = expectSuccess(
+      await redactPayload(
+        { url: 'https://user:url-secret-value@api.example.com/v1/refunds?charge=charge-1' },
+        options,
+      ),
+    );
+
+    expect(result.value).toMatchObject({
+      url: {
+        redacted: 'url-password',
+        value: 'https://user:[REDACTED]@api.example.com/v1/refunds?charge=charge-1',
+      },
+    });
+    expect(canonicalText(result.value)).not.toContain('url-secret-value');
+  });
+
+  test('redacts credential parameters in a query without userinfo', async () => {
+    const result = expectSuccess(
+      await redactPayload({ url: 'https://api.example.com/?api_key=dummy-key-value' }, options),
+    );
+
+    expect(result.value).toMatchObject({
+      url: {
+        redacted: 'detected-token',
+        value: 'https://api.example.com/?api_key=[REDACTED]',
+      },
+    });
+  });
+
+  test('redacts a token-shaped query value without userinfo', async () => {
+    const result = expectSuccess(
+      await redactPayload({ url: `https://api.example.com/?data=ghp_${'a'.repeat(36)}` }, options),
+    );
+
+    expect(result.value).toMatchObject({
+      url: { redacted: 'detected-token', value: 'https://api.example.com/?data=[REDACTED]' },
+    });
+  });
+
+  test('redacts both a userinfo password and a query credential', async () => {
+    const result = expectSuccess(
+      await redactPayload(
+        { url: 'https://user:url-secret-value@api.example.com/?token=embedded-opaque-secret' },
+        options,
+      ),
+    );
+
+    expect(result.value).toMatchObject({
+      url: {
+        redacted: 'url-password',
+        value: 'https://user:[REDACTED]@api.example.com/?token=[REDACTED]',
+      },
+    });
+    const canonical = canonicalText(result.value);
+    expect(canonical).not.toContain('url-secret-value');
+    expect(canonical).not.toContain('embedded-opaque-secret');
+  });
+
+  test('omits the readable URL when no secret-free representation exists', async () => {
+    const result = expectSuccess(
+      await redactPayload({ url: `https://api.example.com/path/ghp_${'b'.repeat(36)}` }, options),
+    );
+
+    expect(result.value).toMatchObject({ url: { redacted: 'detected-token' } });
+    expect(canonicalText(result.value)).not.toContain('ghp_');
+  });
+
+  test('leaves an ordinary URL untouched', async () => {
+    const result = expectSuccess(
+      await redactPayload({ url: 'https://api.example.com/path?charge=charge-1' }, options),
+    );
+
+    expect(result.redactions).toEqual([]);
+    expect(result.value).toEqual({ url: 'https://api.example.com/path?charge=charge-1' });
+  });
+
+  test('handles a percent-encoded userinfo password', async () => {
+    const result = expectSuccess(
+      await redactPayload({ url: 'https://user:p%40ss@example.com/x' }, options),
+    );
+
+    expect(result.value).toMatchObject({
+      url: { redacted: 'url-password', value: 'https://user:[REDACTED]@example.com/x' },
+    });
+    expect(canonicalText(result.value)).not.toContain('p%40ss');
+  });
+
+  test('leaves a non-URL string alone', async () => {
+    const result = expectSuccess(await redactPayload({ url: 'not a url at all' }, options));
+    expect(result.value).toEqual({ url: 'not a url at all' });
+  });
+});
+
+describe('residual secret scan', () => {
+  test('no canonical output retains a known secret in any surface', async () => {
+    const payloads: readonly unknown[] = [
+      { authorization: `Bearer ${githubTokenFixture()}` },
+      { token: 'opaque-review-value' },
+      { url: 'https://user:url-secret-value@api.example.com/?token=embedded-opaque-secret' },
+      { rows: [{ secretAccessKey: 'opaque-review-value' }, { safe: 'value' }] },
+    ];
+
+    for (const payload of payloads) {
+      const result = expectSuccess(await redactPayload(payload, options));
+      const canonical = canonicalText(result.value);
+      expect(canonical).not.toContain(githubTokenFixture());
+      expect(canonical).not.toContain('opaque-review-value');
+      expect(canonical).not.toContain('url-secret-value');
+      expect(canonical).not.toContain('embedded-opaque-secret');
+    }
+  });
+});
+
+describe('digest provider failures', () => {
+  test('rejects a provider that returns a non-digest HMAC', async () => {
+    expectFailureCode(
+      await redactPayload(
+        { password: 'dummy-secret' },
+        {
+          ...options,
+          digestProvider: { ...digestProvider, hmacSha256: () => Promise.resolve('raw-dummy') },
+        },
+      ),
+      'E_SCHEMA_CONSTRAINT',
+    );
+  });
+
+  test('rejects a provider that returns an uppercase digest', async () => {
+    expectFailureCode(
+      await redactPayload(
+        { password: 'dummy-secret' },
+        {
+          ...options,
+          digestProvider: { ...digestProvider, hmacSha256: () => Promise.resolve('E'.repeat(64)) },
+        },
+      ),
+      'E_SCHEMA_CONSTRAINT',
+    );
+  });
+
+  test('converts a throwing provider into a bounded error', async () => {
+    const result = await redactPayload(
+      { password: 'dummy-secret' },
+      {
+        ...options,
+        digestProvider: {
+          ...digestProvider,
+          hmacSha256: () => Promise.reject(new Error('provider exploded')),
+        },
+      },
+    );
+
+    const error = expectFailure(result);
+    expect(error.code).toBe('E_SCHEMA_CONSTRAINT');
+    expect(error.message).not.toContain('provider exploded');
+    expect(JSON.stringify(error.details)).not.toContain('dummy-secret');
   });
 });
