@@ -57,6 +57,21 @@ acquired before `busy_timeout` was set), and it has been fixed by setting
 `busy_timeout` first, but it was never observed. Do not describe it as a
 confirmed defect.
 
+### C-4 — "The integrity sweep model from PR #17 is correct"
+
+**Incomplete.** The sweep resolved claim ownership from a map it built
+incrementally while iterating rows ordered by `intent_id`. When a claim had moved
+to a _live_ superseding intent whose identifier sorted after the original, the
+owner was not yet in the map, so a healthy ledger was reported as
+`CLAIM_OWNER_MISSING`.
+
+PR #17's tests missed it because in those tests the superseding intent ended
+`FAILED_SAFE` and had already handed the claim back, so no cross-owner lookup ever
+ran. The multi-process contention suite found it immediately.
+
+Fixed by parsing every row in one pass and verifying in a second. An integrity
+check that depends on iteration order is not an integrity check.
+
 ---
 
 ## Open deferrals
@@ -140,24 +155,6 @@ when absent/aborted records are compactable — which is the retention phase (PR
 `ledger_events.intent_id` as a foreign key or an explicit retention policy, and
 cover both with a test that a tombstone still blocks a candidate key.
 
-### D-5 — Recovery is documented as a precondition but is not enforced
-
-|          |                                                                                        |
-| :------- | :------------------------------------------------------------------------------------- |
-| Where    | `openLedgerStore`                                                                      |
-| Contract | `docs/contracts/ledger-v1.md` §Recovery: "runs before the store accepts new mutations" |
-
-`openLedgerStore` applies pragmas and migrations and returns a usable store. It
-never runs recovery, and no mutation is gated on a completed sweep. A store opened
-over a crash-interrupted database accepts new mutations with unfinished rows
-present.
-
-**Why deferred:** the crash-window and multi-process harness is PR C, and recovery
-ordering should be enforced together with the tests that prove it.
-
-**To close:** require an explicit `runRecovery` sweep (token or flag) before
-mutating methods become usable, and assert it with a real subprocess crash test.
-
 ### D-6 — `@safepulse/core` is vestigial
 
 |       |                 |
@@ -169,6 +166,51 @@ vertical slice. It costs a workspace member, a build, and CI time.
 
 **To close:** delete it once nothing references it, or give it the shared
 error/result primitives that ledger and fingerprint currently duplicate.
+
+### D-7 — Recovery assumes a single owner, and nothing enforces it
+
+|       |                                       |
+| :---- | :------------------------------------ |
+| Where | `openLedgerStore`, `runRecovery`      |
+| ADR   | `docs/adr/0002-recovery-ownership.md` |
+
+The mutation gate is per store instance, so two processes can open the same
+database and each recover. Recovery promotes every `INTENT_PREPARED` and
+`DISPATCHED` record, which are also the states a **live** owner passes through
+while dispatching. A second process recovering while the first has in-flight work
+therefore converts that work to `UNKNOWN_OUTCOME`: conservative, but not what the
+owner intended, and it makes a healthy dispatch look like a crash.
+
+This was observed while building the crash suite, not theorised: a race fixture
+created before the workers recovered was promoted out from under them by their own
+sweeps. Automatic recovery on open was rejected for the same reason.
+
+**Why deferred:** the fix is ownership enforcement (a lease, a lock row, or a
+single-owner daemon check), which belongs with the daemon boundary rather than the
+storage adapter.
+
+**To close:** acquire an exclusive ownership lease at open, refuse recovery from a
+non-owner, and add a two-process test where the non-owner is rejected.
+
+### D-8 — Disk-capacity exhaustion and power loss are not covered
+
+|          |                                                          |
+| :------- | :------------------------------------------------------- |
+| Where    | `packages/ledger/test/recovery/storage-failures.test.ts` |
+| Contract | `docs/contracts/ledger-v1.md` §Required test coverage    |
+
+An earlier version of the suite tried to force capacity exhaustion with
+`PRAGMA max_page_count`. That pragma is **per connection**, so it cannot be injected
+through the public API: the test asserted a failure that never happened and would
+have passed for the wrong reason. It was removed rather than left as decoration.
+
+Power loss is likewise unproven. Killing a process proves crash consistency across
+process death; it does not prove behaviour across a power cut or a filesystem that
+reorders writes.
+
+**To close:** either state the limit explicitly (current state, done in the
+contract) or test against a bounded filesystem in CI, which needs a container or a
+loop device.
 
 ---
 
@@ -186,3 +228,7 @@ error/result primitives that ledger and fingerprint currently duplicate.
 | Open-time WAL acquisition had no retry budget                                 | `busy_timeout` is now set before `journal_mode`                                                                                           |
 | Integrity swept without a read transaction                                    | `BEGIN DEFERRED` snapshot                                                                                                                 |
 | `schema` and `fingerprint` had no purity guard                                | `packages/schema/src/purity.test.ts`, `packages/fingerprint/src/purity.test.ts`                                                           |
+| D-5 — recovery documented as a precondition but never enforced                | Mutation gate enforced in `inTransaction`; `E_LEDGER_RECOVERY_REQUIRED`; `docs/adr/0002-recovery-ownership.md`                            |
+| Integrity resolved claim owners in one order-dependent pass (C-4)             | Two-pass sweep, found by the contention suite                                                                                             |
+| Integrity problems were ignored by recovery and retention                     | Both verify integrity inside their transaction and refuse with `E_LEDGER_CORRUPT`                                                         |
+| The commit boundary was untestable                                            | `packages/ledger/src/node/transaction.ts` and `transaction.test.ts`, including a failing `COMMIT`                                         |

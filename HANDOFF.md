@@ -1,8 +1,8 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-12
-**Main:** `4b36d7bf2a1eedfc1279a9ebc0a56c34c1871993`
-**Active branch:** `docs/handoff-refresh-after-step-3b`
+**Last updated:** 2026-12-13
+**Main:** `6ef726e` (PR #17) plus this change
+**Active branch:** `feat/ledger-recovery-hardening`
 
 ## Status snapshot
 
@@ -18,7 +18,11 @@
 | Fingerprint redaction hardening                        | Done and merged in PR #11 |
 | Fingerprint normalization hardening                    | Done and merged in PR #12 |
 | Mutation classification and request corpus             | Done and merged in PR #13 |
-| Ledger daemon / SQLite                                 | Not started               |
+| Ledger storage contract                                | Done and merged in PR #15 |
+| Ledger SQLite storage core                             | Done and merged in PR #16 |
+| Ledger integrity and retention fixes                   | Done and merged in PR #17 |
+| Ledger crash-window and recovery hardening             | Done in PR #18            |
+| Ledger retention tombstones                            | Not started               |
 | CLI/MCP/HTTP interceptors                              | Not started               |
 | Reconcilers                                            | Not started               |
 | Sandbox anti-bypass profiles                           | Not started               |
