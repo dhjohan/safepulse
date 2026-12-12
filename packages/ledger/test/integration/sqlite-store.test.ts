@@ -62,7 +62,13 @@ function unwrapCode<T>(result: LedgerResult<T>): string {
   return result.error.code;
 }
 
-function openStore(databasePath?: string): LedgerStore {
+/**
+ * Opens a store without completing recovery.
+ *
+ * A freshly opened store refuses mutations until recovery commits. Tests about
+ * corruption or gating need the un-recovered state, so it stays reachable.
+ */
+function openStoreRaw(databasePath?: string): LedgerStore {
   const directory =
     databasePath === undefined ? mkdtempSync(join(tmpdir(), 'safepulse-ledger-')) : null;
   if (directory !== null) {
@@ -72,6 +78,13 @@ function openStore(databasePath?: string): LedgerStore {
     openLedgerStore({ databasePath: databasePath ?? join(directory ?? '', 'ledger.db') }, created),
   );
   stores.push(store);
+  return store;
+}
+
+/** Opens a store and completes the recovery sweep the gate requires. */
+async function openStore(databasePath?: string): Promise<LedgerStore> {
+  const store = openStoreRaw(databasePath);
+  unwrap(await store.runRecovery({ recoveredAt: created }));
   return store;
 }
 
@@ -173,7 +186,7 @@ async function toReconciledAbsent(store: LedgerStore, intentId: string): Promise
 
 describe('opening and preparing', () => {
   test('a prepared intent round-trips with record version 1', async () => {
-    const store = openStore();
+    const store = await openStore();
     const candidate = buildIntent({ intentId: 'intent-ledger-0001', naturalKey: KEY });
 
     const prepared = unwrap(await store.prepareIntent({ candidate }));
@@ -185,7 +198,7 @@ describe('opening and preparing', () => {
   });
 
   test('a candidate that is not fully prepared is rejected', async () => {
-    const store = openStore();
+    const store = await openStore();
     const candidate: IntentRecord = {
       ...buildIntent({ intentId: 'intent-ledger-0002', naturalKey: KEY }),
       state: 'DISPATCHED',
@@ -197,7 +210,7 @@ describe('opening and preparing', () => {
   });
 
   test('re-preparing the identical record is an idempotent no-op', async () => {
-    const store = openStore();
+    const store = await openStore();
     const candidate = buildIntent({ intentId: 'intent-ledger-0003', naturalKey: KEY });
     const first = unwrap(await store.prepareIntent({ candidate }));
     const second = unwrap(await store.prepareIntent({ candidate }));
@@ -206,7 +219,7 @@ describe('opening and preparing', () => {
   });
 
   test('re-using an intent identifier for different content is rejected', async () => {
-    const store = openStore();
+    const store = await openStore();
     unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0004', naturalKey: KEY }),
@@ -224,7 +237,7 @@ describe('opening and preparing', () => {
 
 describe('collision and claim enforcement', () => {
   test('a second prepared intent for the same natural key is blocked', async () => {
-    const store = openStore();
+    const store = await openStore();
     unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0010', naturalKey: KEY }),
@@ -242,19 +255,35 @@ describe('collision and claim enforcement', () => {
     expect(unwrap(await store.inspectIntegrity()).intentCount).toBe(1);
   });
 
-  test('a second connection cannot prepare the same key behind an open first connection', async () => {
+  test('a second connection is blocked by a claim committed through the first', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-'));
     directories.push(directory);
     const databasePath = join(directory, 'ledger.db');
 
-    const first = openStore(databasePath);
-    const second = openStore(databasePath);
-
-    unwrap(
+    const first = await openStore(databasePath);
+    const prepared = unwrap(
       await first.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0012', naturalKey: KEY }),
       }),
     );
+    const dispatched = unwrap(
+      await first.recordDispatchStart({
+        intentId: 'intent-ledger-0012',
+        expectedRecordVersion: prepared.recordVersion,
+        dispatchedAt,
+      }),
+    );
+    unwrap(
+      await first.commitDispatchedIntent({
+        intentId: 'intent-ledger-0012',
+        expectedRecordVersion: dispatched.recordVersion,
+        occurredAt: probedAt,
+      }),
+    );
+
+    // A second connection has its own recovery gate, and its sweep sees only
+    // terminal records here, so nothing is rewritten.
+    const second = await openStore(databasePath);
     const blocked = unwrapCode(
       await second.prepareIntent({
         candidate: buildIntent({
@@ -264,11 +293,11 @@ describe('collision and claim enforcement', () => {
         }),
       }),
     );
-    expect(blocked).toBe('E_INTENT_COLLISION_UNKNOWN_OUTCOME');
+    expect(blocked).toBe('E_ALREADY_COMMITTED');
   });
 
   test('a stale record version is refused instead of overwriting', async () => {
-    const store = openStore();
+    const store = await openStore();
     unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0020', naturalKey: KEY }),
@@ -293,7 +322,7 @@ describe('collision and claim enforcement', () => {
   });
 
   test('a committed key blocks every later intent', async () => {
-    const store = openStore();
+    const store = await openStore();
     const prepared = unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0030', naturalKey: KEY }),
@@ -332,7 +361,7 @@ describe('collision and claim enforcement', () => {
   });
 
   test('reconciliation evidence must match the target anchor through the ledger', async () => {
-    const store = openStore();
+    const store = await openStore();
     const prepared = unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0040', naturalKey: KEY }),
@@ -368,7 +397,7 @@ describe('collision and claim enforcement', () => {
 
 describe('retry authorization', () => {
   test('an absence requires a grant, and a grant licenses exactly one intent', async () => {
-    const store = openStore();
+    const store = await openStore();
     unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0050', naturalKey: KEY }),
@@ -449,7 +478,7 @@ describe('retry authorization', () => {
   });
 
   test('a grant cannot be registered without a bound superseding intent', async () => {
-    const store = openStore();
+    const store = await openStore();
     unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0060', naturalKey: KEY }),
@@ -467,7 +496,7 @@ describe('retry authorization', () => {
   });
 
   test('an unregistered grant cannot create a superseding intent', async () => {
-    const store = openStore();
+    const store = await openStore();
     unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0070', naturalKey: KEY }),
@@ -504,7 +533,7 @@ describe('retry authorization', () => {
 
 describe('recovery', () => {
   test('prepared and dispatched records recover to unknown, and recovery is idempotent', async () => {
-    const store = openStore();
+    const store = await openStore();
     unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0080', naturalKey: KEY }),
@@ -548,7 +577,7 @@ describe('recovery', () => {
   });
 
   test('recovery never changes a settled record', async () => {
-    const store = openStore();
+    const store = await openStore();
     const prepared = unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0090', naturalKey: KEY }),
@@ -578,7 +607,7 @@ describe('recovery', () => {
 
 describe('retention', () => {
   test('only failed-safe records are eligible for compaction', async () => {
-    const store = openStore();
+    const store = await openStore();
     const oldCreated = '2020-01-01T00:00:00Z';
     const prepared = unwrap(
       await store.prepareIntent({
@@ -609,7 +638,7 @@ describe('retention', () => {
   });
 
   test('a recent failed-safe record is not compacted', async () => {
-    const store = openStore();
+    const store = await openStore();
     const prepared = unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0110', naturalKey: KEY }),
@@ -644,7 +673,7 @@ describe('retention', () => {
  */
 describe('retention after a consumed authorization', () => {
   test('a superseded failed-safe intent is compactable and integrity stays clean', async () => {
-    const store = openStore();
+    const store = await openStore();
     const oldCreated = '2020-01-01T00:00:00Z';
     const oldDispatched = '2020-01-01T00:00:05Z';
     const oldProbed = '2020-01-01T00:00:10Z';
@@ -743,7 +772,7 @@ describe('retention after a consumed authorization', () => {
   });
 
   test('retention reports the true remaining eligible count, not the window', async () => {
-    const store = openStore();
+    const store = await openStore();
     const oldCreated = '2020-01-01T00:00:00Z';
     for (let index = 0; index < 6; index += 1) {
       const intentId = `intent-ledger-013${String(index)}`;
@@ -788,7 +817,7 @@ describe('retention after a consumed authorization', () => {
  */
 describe('bounded failures', () => {
   const closedStore = async (): Promise<LedgerStore> => {
-    const store = openStore();
+    const store = await openStore();
     unwrap(await store.close());
     return store;
   };
@@ -975,7 +1004,7 @@ describe('tamper detection', () => {
     const directory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-'));
     directories.push(directory);
     const databasePath = join(directory, 'ledger.db');
-    const store = openStore(databasePath);
+    const store = await openStore(databasePath);
     unwrap(
       await store.prepareIntent({
         candidate: buildIntent({ intentId: 'intent-ledger-0400', naturalKey: KEY }),
@@ -987,7 +1016,9 @@ describe('tamper detection', () => {
     mutate(raw);
     raw.close();
 
-    const reopened = openStore(databasePath);
+    // Opened un-recovered on purpose: recovery must refuse a damaged ledger, and
+    // these assertions are about the read and integrity surface.
+    const reopened = openStoreRaw(databasePath);
     const read = await reopened.getIntent({ intentId: 'intent-ledger-0400' });
     const getCode = read.ok ? 'OK' : read.error.code;
     const report = unwrap(await reopened.inspectIntegrity());
@@ -1014,5 +1045,231 @@ describe('tamper detection', () => {
     });
     expect(outcome.getCode).toBe('OK');
     expect(outcome.problems).toContain('RECORD_PROJECTION_MISMATCH');
+  });
+});
+
+/**
+ * The recovery gate.
+ *
+ * A freshly opened store refuses mutations until recovery commits, because an
+ * unfinished record may exist from a previous process. Reads stay available so an
+ * operator can inspect before deciding. The gate is enforced in one place, so
+ * these tests are about the lifecycle rather than individual methods.
+ */
+describe('recovery gate', () => {
+  test('a fresh store refuses mutations before recovery completes', async () => {
+    const store = openStoreRaw();
+    expect(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0500', naturalKey: KEY }),
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'E_LEDGER_RECOVERY_REQUIRED' } });
+    expect(unwrap(await store.inspectIntegrity()).intentCount).toBe(0);
+  });
+
+  test('every mutating operation is gated, not only dispatch', async () => {
+    const store = openStoreRaw();
+    const evidence = absenceEvidence();
+    const gated: readonly [string, () => Promise<LedgerResult<unknown>>][] = [
+      [
+        'prepareIntent',
+        () =>
+          store.prepareIntent({
+            candidate: buildIntent({ intentId: 'intent-ledger-0501', naturalKey: KEY }),
+          }),
+      ],
+      [
+        'recordDispatchStart',
+        () =>
+          store.recordDispatchStart({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            dispatchedAt,
+          }),
+      ],
+      [
+        'commitDispatchedIntent',
+        () =>
+          store.commitDispatchedIntent({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'markFailedSafe',
+        () =>
+          store.markFailedSafe({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'markUnknownOutcome',
+        () =>
+          store.markUnknownOutcome({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+            cause: 'CRASH_INTERRUPTED',
+          }),
+      ],
+      [
+        'recordInconclusiveProbe',
+        () =>
+          store.recordInconclusiveProbe({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            evidence,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'reconcileCommit',
+        () =>
+          store.reconcileCommit({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            evidence,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'reconcileAbsent',
+        () =>
+          store.reconcileAbsent({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            evidence,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'applyTargetEvidence',
+        () =>
+          store.applyTargetEvidence({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            naturalKey: KEY,
+            evidence,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'requestHumanResolution',
+        () =>
+          store.requestHumanResolution({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+          }),
+      ],
+      [
+        'resolveHuman',
+        () =>
+          store.resolveHuman({
+            intentId: 'intent-ledger-0501',
+            expectedRecordVersion: 1,
+            occurredAt: probedAt,
+            resolution: {
+              resolutionId: 'resolution-0501',
+              operatorId: 'operator-oncall-1',
+              resolvedAt: probedAt,
+              outcome: 'RECONCILED_COMMIT',
+              justification: null,
+              evidenceRefs: [],
+            },
+          }),
+      ],
+      [
+        'registerRetryAuthorization',
+        () =>
+          store.registerRetryAuthorization({
+            authorization: retryGrant('intent-ledger-0501', [KEY]),
+          }),
+      ],
+      [
+        'createSupersedingIntent',
+        () =>
+          store.createSupersedingIntent({
+            authorization: retryGrant('intent-ledger-0501', [KEY]),
+            originalIntentId: 'intent-ledger-0501',
+            intentId: 'intent-ledger-retry-0501',
+            operation: 'create-pull-request',
+            surface: 'cli',
+            agent: { identityId: 'agent-ledger-01', identityKind: 'agent', displayName: null },
+            payload: { storage: 'none', sha256: DIGEST },
+            targets: [],
+            createdAt: retryCreatedAt,
+          }),
+      ],
+      [
+        'runRetention',
+        () =>
+          store.runRetention({ retainedAt: recoveredAt, maxFailedSafeAgeDays: 30, batchSize: 10 }),
+      ],
+    ];
+
+    for (const [name, call] of gated) {
+      const result = await call();
+      expect(result.ok, `${name} must be gated`).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code, name).toBe('E_LEDGER_RECOVERY_REQUIRED');
+      }
+    }
+    expect(unwrap(await store.inspectIntegrity()).intentCount).toBe(0);
+  });
+
+  test('reads stay available before recovery so an operator can inspect', async () => {
+    const store = openStoreRaw();
+    expect(unwrap(await store.inspectIntegrity()).ok).toBe(true);
+    expect(unwrap(await store.describe()).schemaVersion).toBe(1);
+    expect(unwrapCode(await store.getIntent({ intentId: 'intent-ledger-0502' }))).toBe(
+      'E_LEDGER_NOT_FOUND',
+    );
+    expect(unwrap(await store.listClaims('intent-ledger-0502'))).toEqual([]);
+    expect(
+      unwrap(await store.evaluateIntentCollision({ candidateNaturalKeys: [KEY] })).allowed,
+    ).toBe(true);
+  });
+
+  test('a completed recovery opens the gate', async () => {
+    const store = openStoreRaw();
+    const report = unwrap(await store.runRecovery({ recoveredAt: created }));
+    expect(report.recoveredIntentIds).toEqual([]);
+    expect(
+      unwrap(
+        await store.prepareIntent({
+          candidate: buildIntent({ intentId: 'intent-ledger-0503', naturalKey: KEY }),
+        }),
+      ).recordVersion,
+    ).toBe(1);
+  });
+
+  test('a gate opens only for the store that recovered', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-'));
+    directories.push(directory);
+    const databasePath = join(directory, 'ledger.db');
+    const recovered = await openStore(databasePath);
+    const untouched = openStoreRaw(databasePath);
+    expect(
+      unwrapCode(
+        await untouched.prepareIntent({
+          candidate: buildIntent({
+            intentId: 'intent-ledger-0504',
+            naturalKey: 'github:acme/widgets:pull-request-504',
+            targetId: 'target-pr-0504',
+          }),
+        }),
+      ),
+    ).toBe('E_LEDGER_RECOVERY_REQUIRED');
+    expect(
+      unwrap(
+        await recovered.prepareIntent({
+          candidate: buildIntent({ intentId: 'intent-ledger-0505', naturalKey: KEY }),
+        }),
+      ).recordVersion,
+    ).toBe(1);
   });
 });

@@ -69,6 +69,9 @@ jobs:
       - name: Run built-artifact integration tests
         run: pnpm run test:integration
 
+      - name: Run crash-window and contention recovery tests
+        run: pnpm run test:recovery
+
       - name: Verify clean workspace
         shell: bash
         run: |

@@ -171,6 +171,17 @@ Registration and consumption are separate operations on purpose: an operator may
 
 `runRecovery(recoveredAt)` runs before the store accepts new mutations.
 
+A newly opened store starts with its **mutation gate closed**. Reads remain
+available; every mutating operation returns `E_LEDGER_RECOVERY_REQUIRED` until
+`runRecovery` has committed successfully. A failed sweep leaves the gate closed.
+
+The gate is a property of a store instance, not of the database, and it is checked
+in the single write path (`inTransaction`) rather than per method. Recovery is
+never run automatically on open: a second connection's sweep cannot distinguish a
+crashed process from a live one, and would convert live in-flight work into an
+unknown outcome that nobody caused. The reasoning is in
+[`docs/adr/0002-recovery-ownership.md`](../adr/0002-recovery-ownership.md).
+
 For every `INTENT_PREPARED` or `DISPATCHED` record, in a transaction:
 
 1. Apply the intent contract's crash recovery operation.
@@ -181,7 +192,19 @@ For every `INTENT_PREPARED` or `DISPATCHED` record, in a transaction:
 
 Recovery must be idempotent. A second sweep changes nothing. `UNKNOWN_OUTCOME`, `NEEDS_HUMAN_RESOLUTION`, and every terminal state are left alone. Recovery never dispatches and never authorizes a retry.
 
-If recovery cannot complete, the store must not open for new mutations. A damaged record is not skipped.
+If recovery cannot complete, the store must not accept new mutations. A damaged
+record is not skipped: integrity is verified inside the recovery transaction first,
+and any problem aborts the whole sweep with `E_LEDGER_CORRUPT`. Retention applies
+the same precondition before deleting, because a delete decision made on unverified
+projections destroys evidence.
+
+### Recovery ownership
+
+Recovery assumes the process running it is the only owner of the database. Running
+it while another process has live prepared or dispatched work will promote that
+work to `UNKNOWN_OUTCOME`, which is conservative but not what the owner intended.
+Until a daemon enforces ownership with a lock, this ordering is the caller's
+responsibility (see D-7 in `docs/deferred-findings.md`).
 
 ## Retention
 
@@ -211,6 +234,7 @@ E_LEDGER_CORRUPT
 E_LEDGER_UNSUPPORTED_SCHEMA
 E_LEDGER_NOT_FOUND
 E_LEDGER_INVARIANT
+E_LEDGER_RECOVERY_REQUIRED
 E_RETRY_AUTHORIZATION_CONSUMED
 ```
 
@@ -358,17 +382,34 @@ landed, and are fixed:
 fault. Deferred work and the reasoning behind it live in
 [`docs/deferred-findings.md`](../deferred-findings.md).
 
-### Durability limits of the current implementation
+### What the crash suite proves
+
+`pnpm run test:recovery` runs real child processes against real database files, on
+Ubuntu and Windows. Measured coverage:
+
+| Area             | Proven                                                                                                                                                                                                                                                                                                                                     |
+| :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Crash windows    | Nine checkpoints from before prepare to after settle, including a killed process mid-invocation and after the mutation landed upstream. Every unfinished case recovers to `UNKNOWN_OUTCOME` with `CRASH_INTERRUPTED`, exactly one record-version increment, a preserved claim, a clean integrity sweep, and an unchanged upstream journal. |
+| Non-fabrication  | After a crash where the simulated upstream recorded `MUTATION_LANDED`, the ledger still reports unknown. Only a separate explicit probe with matching evidence moves it to `RECONCILED_COMMIT`.                                                                                                                                            |
+| Contention       | Eight processes preparing one natural key produce one intent and one claim. Six processes transitioning one record version produce one winner and exactly one upstream invocation. Five distinct grants contending for one key produce one superseding intent. A control case proves independent keys are not serialised into failure.     |
+| Storage failures | Non-database files, newer schema versions, unusable parent paths, pre-commit statement failures (trigger), and corrupt records during recovery all fail closed with bounded envelopes and no partial rows.                                                                                                                                 |
+| Idempotency      | A second recovery sweep changes nothing in every scenario.                                                                                                                                                                                                                                                                                 |
+
+### Honest limits of the current implementation
 
 - `:memory:` is rejected. An in-memory database cannot hold a WAL journal, so it
-  cannot satisfy this contract; the store returns `UNSUPPORTED_IN_MEMORY` instead of
-  silently opening a non-durable database.
-- `runRecovery` is documented above as a precondition for accepting mutations, but
-  **is not yet enforced** by `openLedgerStore`. Until it is, a caller owns that
-  ordering. Tracked as D-5 in `docs/deferred-findings.md`.
+  cannot satisfy this contract; the store returns `UNSUPPORTED_IN_MEMORY`.
 - `intents.superseded_by_intent_id` is reserved and always `null`: a superseding
   intent must leave the original record byte-identical, so the forward edge is
   derived from `intents_supersedes_idx` instead. Tracked as D-2.
+- Physical power loss is **not** validated. The suite kills processes, which proves
+  crash consistency and WAL durability across process death; it does not prove
+  behaviour across a power cut or a filesystem that reorders writes.
+- Disk-capacity exhaustion is **not** covered. SQLite's page limit is per
+  connection, so it cannot be injected through the public API without adding a
+  production test hook, and adding one was rejected. Tracked as D-8.
+- Recovery is assumed to be run by the sole owner of the database (D-7).
+- No real upstream adapter is exercised: the "upstream" is a local fsynced journal.
 
 ## Explicit exclusions
 

@@ -84,6 +84,7 @@ import type {
   UnknownOutcomeCommandRequest,
 } from '../types.js';
 import { LEDGER_MIGRATIONS, SUPPORTED_SCHEMA_VERSION } from './migrations.js';
+import { runInImmediateTransaction } from './transaction.js';
 
 const NANOS_PER_DAY = 86_400_000_000_000n;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
@@ -207,6 +208,14 @@ function blockerError(blocker: CollisionBlocker): LedgerError {
 class SqliteLedgerCore {
   private readonly db: Database.Database;
   private closed = false;
+  /**
+   * Whether this store instance has completed a recovery sweep.
+   *
+   * A freshly opened store starts closed, because an unfinished record may exist
+   * from a previous process. Mutations are refused until `runRecovery` commits
+   * successfully; reads stay available so an operator can inspect before deciding.
+   */
+  private recoveryCompleted = false;
 
   constructor(db: Database.Database) {
     this.db = db;
@@ -216,39 +225,36 @@ class SqliteLedgerCore {
    * Transaction and engine helpers
    * ---------------------------------------------------------------- */
 
-  private inTransaction<T>(work: () => LedgerResult<T>): LedgerResult<T> {
+  /**
+   * Runs a write transaction.
+   *
+   * The recovery gate lives here rather than in each method: every mutating
+   * operation in this adapter reaches the database through this one function, so
+   * there is exactly one place a future method can forget to check.
+   */
+  private inTransaction<T>(
+    work: () => LedgerResult<T>,
+    options?: { readonly allowedBeforeRecovery?: boolean },
+  ): LedgerResult<T> {
     if (this.closed) {
       return failure(
         createLedgerError({ code: 'E_LEDGER_IO', message: 'the ledger store is closed' }),
       );
     }
-    try {
-      this.db.exec('BEGIN IMMEDIATE');
-    } catch (error) {
-      return failure(mapEngineError(error));
+    if (!this.recoveryCompleted && options?.allowedBeforeRecovery !== true) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_RECOVERY_REQUIRED',
+          message: 'recovery must complete before the ledger accepts mutations',
+          agentActions: ['await-human-resolution'],
+        }),
+      );
     }
-    let result: LedgerResult<T>;
-    try {
-      result = work();
-    } catch (error) {
-      this.rollbackAfterFailure();
-      return failure(mapEngineError(error));
-    }
-    if (!result.ok) {
-      this.rollbackAfterFailure();
-      return result;
-    }
-    try {
-      this.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      this.rollbackAfterFailure();
-      return failure(mapEngineError(error));
-    }
+    return runInImmediateTransaction(this.db, work, mapEngineError);
   }
 
   /**
-   * Rolls back after a failed statement.
+   * Rolls back outside a transaction helper, for the read-snapshot path.
    *
    * A rollback can legitimately fail when SQLite already aborted the
    * transaction, so the secondary failure is discarded here; the primary
@@ -1108,51 +1114,109 @@ class SqliteLedgerCore {
     });
   }
 
+  /**
+   * Promotes every unfinished intent to `UNKNOWN_OUTCOME` and opens the mutation
+   * gate on success.
+   *
+   * Integrity is verified inside the same transaction first. A damaged record is
+   * not skipped: a sweep that silently ignored one would leave a mutation whose
+   * outcome nobody can establish, and would report success while doing it.
+   *
+   * This is the only write path permitted before recovery, which is why it is the
+   * only caller that passes `allowedBeforeRecovery`.
+   */
   runRecovery(request: RecoveryRequest): LedgerResult<RecoveryReport> {
-    return this.inTransaction(() => {
-      const rows = this.db
-        .prepare(
-          `SELECT ${INTENT_ROW_COLUMNS}
-           FROM intents WHERE state IN ('INTENT_PREPARED', 'DISPATCHED')
-           ORDER BY intent_id`,
-        )
-        .all() as IntentRow[];
-      const total = this.count('intents');
-      const recoveredIntentIds: Identifier[] = [];
+    const result = this.inTransaction<RecoveryReport>(
+      () => {
+        const preflight = this.inspectIntegritySnapshot();
+        if (!preflight.ok) {
+          return failure(preflight.error);
+        }
+        if (!preflight.value.ok) {
+          return failure(
+            createLedgerError({
+              code: 'E_LEDGER_CORRUPT',
+              message: 'recovery refused because the ledger failed an integrity check',
+              details: {
+                problems: String(preflight.value.problems.length),
+                firstProblem: preflight.value.problems[0]?.problem ?? 'none',
+              },
+              agentActions: ['await-human-resolution'],
+            }),
+          );
+        }
 
-      for (const row of rows) {
-        const current = this.parseRow(row);
-        if (!current.ok) {
-          return current;
-        }
-        const recovered = recoverFromCrash(current.value.record, {
-          occurredAt: request.recoveredAt,
-          cause: 'CRASH_INTERRUPTED',
-          detail: null,
-        });
-        if (!recovered.ok) {
-          return toLedger(recovered);
-        }
-        this.writeIntentRow(recovered.value, current.value.recordVersion + 1);
-        const claims = this.replaceTargetsAndClaims(recovered.value, request.recoveredAt, false);
-        if (!claims.ok) {
-          return claims;
-        }
-        this.appendEvent(row.intent_id, 'RECOVERED', request.recoveredAt, {
-          state: recovered.value.state,
-        });
-        recoveredIntentIds.push(row.intent_id);
-      }
+        const rows = this.db
+          .prepare(
+            `SELECT ${INTENT_ROW_COLUMNS}
+             FROM intents WHERE state IN ('INTENT_PREPARED', 'DISPATCHED')
+             ORDER BY intent_id`,
+          )
+          .all() as IntentRow[];
+        const total = this.count('intents');
+        const recoveredIntentIds: Identifier[] = [];
 
-      return ok({
-        recoveredIntentIds,
-        unchangedIntentCount: total - recoveredIntentIds.length,
-      });
-    });
+        for (const row of rows) {
+          const current = this.parseRow(row);
+          if (!current.ok) {
+            return current;
+          }
+          const recovered = recoverFromCrash(current.value.record, {
+            occurredAt: request.recoveredAt,
+            cause: 'CRASH_INTERRUPTED',
+            detail: null,
+          });
+          if (!recovered.ok) {
+            return toLedger(recovered);
+          }
+          this.writeIntentRow(recovered.value, current.value.recordVersion + 1);
+          const claims = this.replaceTargetsAndClaims(recovered.value, request.recoveredAt, false);
+          if (!claims.ok) {
+            return claims;
+          }
+          this.appendEvent(row.intent_id, 'RECOVERED', request.recoveredAt, {
+            state: recovered.value.state,
+          });
+          recoveredIntentIds.push(row.intent_id);
+        }
+
+        return ok({
+          recoveredIntentIds,
+          unchangedIntentCount: total - recoveredIntentIds.length,
+        });
+      },
+      { allowedBeforeRecovery: true },
+    );
+
+    if (result.ok) {
+      // Only after the commit succeeded, so a failed sweep leaves the gate closed.
+      this.recoveryCompleted = true;
+    }
+    return result;
   }
 
   runRetention(policy: RetentionPolicy): LedgerResult<RetentionReport> {
-    return this.inTransaction(() => {
+    return this.inTransaction<RetentionReport>(() => {
+      // Retention deletes records, so it must not run over a ledger whose
+      // projections disagree with its records: the delete decision would be made
+      // on data nobody has verified.
+      const preflight = this.inspectIntegritySnapshot();
+      if (!preflight.ok) {
+        return failure(preflight.error);
+      }
+      if (!preflight.value.ok) {
+        return failure(
+          createLedgerError({
+            code: 'E_LEDGER_CORRUPT',
+            message: 'retention refused because the ledger failed an integrity check',
+            details: {
+              problems: String(preflight.value.problems.length),
+              firstProblem: preflight.value.problems[0]?.problem ?? 'none',
+            },
+            agentActions: ['await-human-resolution'],
+          }),
+        );
+      }
       if (
         !Number.isSafeInteger(policy.batchSize) ||
         policy.batchSize < 1 ||
@@ -1275,15 +1339,23 @@ class SqliteLedgerCore {
       .all() as IntentRow[];
     const problems: IntegrityProblem[] = [];
 
+    // Two passes, and the order matters. A claim may be owned by an intent that
+    // sorts *after* the record it was moved from, so resolving ownership while
+    // building the map would report CLAIM_OWNER_MISSING purely because of row
+    // order. Parse everything first, then verify.
     const records = new Map<string, IntentRecord>();
+    const parsedRows: { readonly row: IntentRow; readonly record: IntentRecord }[] = [];
     for (const row of rows) {
       const current = this.parseRow(row);
       if (!current.ok) {
         problems.push({ intentId: row.intent_id, problem: current.error.code });
         continue;
       }
-      const record = current.value.record;
-      records.set(record.intentId, record);
+      records.set(current.value.record.intentId, current.value.record);
+      parsedRows.push({ row, record: current.value.record });
+    }
+
+    for (const { row, record } of parsedRows) {
       if (row.state !== record.state) {
         problems.push({ intentId: row.intent_id, problem: 'STATE_PROJECTION_MISMATCH' });
       }
