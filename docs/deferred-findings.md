@@ -185,26 +185,24 @@ _contract_ package.
 `optionalDependencies` and document the fallback). Then the contract package has no
 native dependency at all.
 
-### D-4 — `ledger_events` grows without bound, and absent/aborted records have no tombstone
+### D-4 — `ledger_events` grows without bound
 
-|       |                                        |
-| :---- | :------------------------------------- |
-| Where | `ledger_events`, retention eligibility |
+|       |                 |
+| :---- | :-------------- |
+| Where | `ledger_events` |
 
-`FAILED_SAFE` records now leave a digest-bearing tombstone (storage schema version
-2), and authorization history is immutable, so the "compaction silently resets
-history" half of this finding is closed.
+Both tombstone classes now ship, so the retention half of this finding is closed:
+`FAILED_SAFE` records leave a digest tombstone, and absent or aborted records leave a
+full-record tombstone plus a retained key constraint, with atomic rehydration for an
+authorized retry.
 
-Two parts remain:
+What remains is the audit log. `ledger_events` has no foreign key to `intents` and no
+retention policy of its own, so rows outlive the records they describe and accumulate
+forever. It is deliberately append-only, which is right for audit and wrong for
+growth.
 
-- `ledger_events` has no foreign key to `intents` and no retention policy of its
-  own, so audit rows outlive the records they describe and accumulate forever.
-- absent and aborted records still have no tombstone, because retaining them
-  requires retained-key constraints and rehydration to keep the key blocked. That
-  is the next phase, not an oversight.
-
-**To close:** define an event retention window (or partition by age) with an
-operator-visible policy, and ship retained-key tombstones with atomic rehydration.
+**To close:** define an operator-visible event retention window, or partition the
+table by age so old events can be dropped wholesale.
 
 ### D-6 — `@safepulse/core` is vestigial
 
@@ -303,3 +301,5 @@ loop device, plus fault injection below the SQLite driver.
 | Retention could not compact a grant-referenced record (D-4, partial)          | Migration v2: authorization identifiers are history, not foreign keys; immutability enforced by triggers                                  |
 | `FAILED_SAFE` compaction left no audit trace (D-4, partial)                   | `failed_safe_tombstones` with SHA-256 of the stored record; `RESURRECTED_INTENT` integrity problem                                        |
 | A compacted identifier could be reused                                        | `prepareIntent` refuses with `reason: COMPACTED_IDENTITY`                                                                                 |
+| Absent/aborted records had no tombstone (D-4)                                 | Migration v3: `retained_record_tombstones` plus `retained_key_constraints`; collision consults constraints, retry rehydrates atomically   |
+| A retry could not be registered after its original was compacted              | `readRecordForValidation` resolves live or retained records for every authorization check                                                 |

@@ -208,33 +208,67 @@ responsibility (see D-7 in `docs/deferred-findings.md`).
 
 ## Retention
 
-Retention is operator-only and deliberately narrow. Storage schema version 2
-narrows it in one direction and widens it in another, and the reason is the same:
-authorization rows are immutable history (see
+Retention is operator-only and deliberately narrow. Storage schema version 3 splits
+it into two tombstone classes, because forgetting a failed-safe record and forgetting
+an absence proof are not the same act (see
 [`docs/adr/0003-retention-and-immutable-history.md`](../adr/0003-retention-and-immutable-history.md)).
 
-| State                           | Retention rule                                          |
-| :------------------------------ | :------------------------------------------------------ |
-| prepared, dispatched            | never eligible; recover first                           |
-| unknown, needs-human-resolution | never eligible                                          |
-| committed, reconciled-commit    | retain collision history permanently                    |
-| reconciled-absent, aborted      | retain; the proof still constrains the key (next phase) |
-| failed-safe                     | eligible, unless an exclusion below applies             |
+| State                           | Retention rule                                            |
+| :------------------------------ | :-------------------------------------------------------- |
+| prepared, dispatched            | never eligible; recover first                             |
+| unknown, needs-human-resolution | never eligible                                            |
+| committed, reconciled-commit    | retain collision history permanently                      |
+| reconciled-absent, aborted      | eligible; the proof survives as a retained key constraint |
+| failed-safe                     | eligible, unless an exclusion below applies               |
 
-A `FAILED_SAFE` record is eligible only when all of these hold:
+A record is eligible only when all of these hold:
 
 1. its age exceeds the policy cutoff;
-2. it is not the original of an **unconsumed** retry authorization — deleting it
+2. **every** target is in a compactable state — `FAILED_SAFE`, `RECONCILED_ABSENT`, or
+   `ABORTED`. Aggregate state alone is not enough: a `HUMAN_RESOLVED` override can
+   leave an `ABORTED` intent holding a committed target, and compacting that would
+   destroy committed collision history;
+3. it is not the original of an **unconsumed** retry authorization — deleting it
    would leave an operator holding a grant that can never be used;
-3. it has no direct successor in `INTENT_PREPARED`, `DISPATCHED`,
-   `UNKNOWN_OUTCOME`, or `NEEDS_HUMAN_RESOLUTION` — a `FAILED_SAFE` successor
-   returns its borrowed claim to the original, and that read must not fail.
+4. it has no direct successor in `INTENT_PREPARED`, `DISPATCHED`, `UNKNOWN_OUTCOME`,
+   or `NEEDS_HUMAN_RESOLUTION` — a `FAILED_SAFE` successor returns its borrowed claim
+   to the original, and that read must not fail.
 
-A **consumed** grant no longer blocks compaction. Version 1 had to choose between
-clearing the consumption marker (`SET NULL`, which made a spent grant reusable) and
-failing the sweep (`RESTRICT`, which wedged retention permanently). Version 2 stores
-the marker as history rather than as a foreign key, so the row may be deleted and
-the grant still records that it was issued and spent.
+A **consumed** grant no longer blocks compaction, because version 2 stores the
+consumption marker as history rather than as a foreign key.
+
+### Two tombstone classes
+
+| Original state                 | Retained                                                    | Consequence                                                       |
+| :----------------------------- | :---------------------------------------------------------- | :---------------------------------------------------------------- |
+| `FAILED_SAFE`                  | identity, state, timestamps, version, digest                | nothing was dispatched, so nothing constrains the key             |
+| `RECONCILED_ABSENT`, `ABORTED` | the full record plus one retained key constraint per target | the proof that the mutation did not land still constrains the key |
+
+A `FAILED_SAFE` tombstone records that an identity existed. An absent or aborted
+tombstone records that a **key is still blocked**, which is what retention must never
+be allowed to forget: deleting the row must not convert "requires authorization" into
+"free to retry".
+
+`retained_key_constraints` is consulted by collision evaluation exactly like a live
+claim with disposition `REQUIRES_AUTHORIZATION`. Without an operator grant the key
+stays blocked with `E_RETRY_NOT_AUTHORIZED`; with a grant covering that key, the
+constraint no longer blocks.
+
+### Rehydration
+
+A retry against a compacted absent or aborted original **rehydrates** it inside the
+retry transaction:
+
+1. verify the retained record's digest;
+2. write the record back with its original record version — nothing about the outcome
+   changed, so nothing is re-dated;
+3. rebuild targets and claims from the record;
+4. delete the retained constraints and the tombstone;
+5. append a `REHYDRATED` audit event;
+6. then create the superseding intent and consume the grant as usual.
+
+All of it commits or rolls back together. A rejected retry leaves the tombstone and
+its constraint exactly as they were, so a failed attempt cannot half-restore a record.
 
 ### Authorization immutability
 
@@ -330,12 +364,13 @@ and must:
 
 ## Versioning
 
-`LEDGER_SCHEMA_VERSION` is `2`; `DISPATCH_PROTOCOL_VERSION` remains `1`.
+`LEDGER_SCHEMA_VERSION` is `3`; `DISPATCH_PROTOCOL_VERSION` remains `1`.
 
 Version 2 rebuilds `retry_authorizations` without foreign keys to `intents`, adds
 immutability triggers, and adds `failed_safe_tombstones`. It is forward-only and
 preserves every existing row and consumption marker exactly; it was tested by
-upgrading a database built with migration version 1 alone.
+upgrading a database built with migration version 1 alone. Version 3 adds
+`retained_record_tombstones` and `retained_key_constraints`; it too is forward-only.
 
 - A change to the dispatch ordering, the claim lifecycle, or the retention eligibility rules requires a new dispatch protocol version.
 - A change to the stored schema requires a forward-only, transactional migration and a new schema version.

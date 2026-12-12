@@ -155,6 +155,41 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
        )`,
     ],
   },
+  {
+    version: 3,
+    statements: [
+      // An absent or aborted record proves something about a real-world object:
+      // that a mutation did not land, or that an attempt was abandoned. That proof
+      // must keep constraining the natural key after the full record is compacted,
+      // otherwise deleting a row would silently convert "requires authorization"
+      // into "free to retry".
+      `CREATE TABLE retained_record_tombstones (
+         intent_id TEXT PRIMARY KEY,
+         terminal_state TEXT NOT NULL
+           CHECK (terminal_state IN ('RECONCILED_ABSENT', 'ABORTED')),
+         record_json TEXT NOT NULL,
+         record_version INTEGER NOT NULL CHECK (record_version >= 1),
+         record_digest TEXT NOT NULL CHECK (length(record_digest) = 64),
+         supersedes_intent_id TEXT,
+         final_updated_at TEXT NOT NULL,
+         compacted_at TEXT NOT NULL
+       )`,
+      // One row per constrained key. This table, not the deleted claim, is what
+      // `evaluateClaims` consults once the live record is gone.
+      `CREATE TABLE retained_key_constraints (
+         natural_key TEXT PRIMARY KEY,
+         tombstone_intent_id TEXT NOT NULL
+           REFERENCES retained_record_tombstones (intent_id) ON DELETE CASCADE,
+         target_id TEXT NOT NULL,
+         disposition TEXT NOT NULL CHECK (disposition = 'REQUIRES_AUTHORIZATION'),
+         evidence_digest TEXT,
+         final_updated_at TEXT NOT NULL,
+         UNIQUE (tombstone_intent_id, target_id)
+       )`,
+      `CREATE INDEX retained_key_constraints_intent_idx
+         ON retained_key_constraints (tombstone_intent_id)`,
+    ],
+  },
 ];
 
 /** Highest migration version this build understands. */

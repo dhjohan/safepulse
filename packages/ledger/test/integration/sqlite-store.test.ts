@@ -766,14 +766,19 @@ describe('retention after a consumed authorization', () => {
         batchSize: 10,
       }),
     );
-    expect(report.compactedIntentIds).toEqual(['intent-ledger-retry-0120']);
+    // The successor is FAILED_SAFE and the original is RECONCILED_ABSENT: both are
+    // compactable now, and the absence proof survives as a retained key constraint.
+    expect(new Set(report.compactedIntentIds)).toEqual(
+      new Set(['intent-ledger-0120', 'intent-ledger-retry-0120']),
+    );
     expect(report.remainingEligibleCount).toBe(0);
 
     const after = unwrap(await store.inspectIntegrity());
     expect(after.problems).toEqual([]);
-    // The original absence proof survives; the compacted successor left a tombstone.
-    expect(after.intentCount).toBe(1);
-    expect(after.tombstoneCount).toBe(1);
+    // Both records are gone; the failed-safe one left a digest tombstone and the
+    // absent one left a retained tombstone plus its key constraint.
+    expect(after.intentCount).toBe(0);
+    expect(after.tombstoneCount).toBe(2);
   });
 
   test('retention reports the true remaining eligible count, not the window', async () => {

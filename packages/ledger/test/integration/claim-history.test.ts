@@ -242,14 +242,16 @@ describe('retry authorization history survives retention', () => {
     const retention = unwrap(
       await store.runRetention({ retainedAt: LATER, maxFailedSafeAgeDays: 30, batchSize: 10 }),
     );
-    expect(retention.compactedIntentIds).toEqual(['intent-succ-reset']);
+    expect(new Set(retention.compactedIntentIds)).toEqual(
+      new Set(['intent-orig-reset', 'intent-succ-reset']),
+    );
     expect(code(await store.getIntent({ intentId: 'intent-succ-reset' }))).toBe(
       'E_LEDGER_NOT_FOUND',
     );
 
     // The identity is spent: the tombstone records it and refuses reuse.
     const integrity = unwrap(await store.inspectIntegrity());
-    expect(integrity.tombstoneCount).toBe(1);
+    expect(integrity.tombstoneCount).toBe(2);
     expect(integrity.problems).toEqual([]);
 
     // Replaying the same grant must stay refused.
