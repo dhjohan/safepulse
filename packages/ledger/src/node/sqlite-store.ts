@@ -110,21 +110,29 @@ interface IntentRow {
 /**
  * Rows that retention may compact.
  *
- * `FAILED_SAFE` only: nothing was ever dispatched, so no collision history is lost.
- * Two further conditions keep the sweep from destroying something it cannot
- * recreate:
+ * Two classes, with different consequences:
  *
- * - it must not be the original of an **unconsumed** grant, because deleting it
- *   would leave an operator holding an authorization that can never be used;
- * - it must not have a direct successor that is still unresolved, because a
- *   `FAILED_SAFE` successor returns its borrowed claim to the original, and that
- *   read would fail once the original is gone.
+ * - `FAILED_SAFE`: nothing was ever dispatched, so no collision history is lost and
+ *   a digest tombstone is enough.
+ * - `RECONCILED_ABSENT` / `ABORTED`: these assert that a mutation did not land or was
+ *   abandoned. That assertion is exactly what makes the key require authorization, so
+ *   it is retained as a key constraint rather than discarded.
  *
- * A consumed grant does **not** block compaction: migration version 2 stores the
- * consumption marker as history rather than as a foreign key, so deleting the
- * intent cannot resurrect the grant.
+ * Every target must also be compac table. Aggregate state alone is not enough: a
+ * `HUMAN_RESOLVED` override can leave an `ABORTED` intent holding a committed target,
+ * and compacting that would destroy committed collision history.
+ *
+ * The two exclusions are about current state, not history:
+ *
+ * - an original of an **unconsumed** grant, which deleting would strand;
+ * - a direct successor that is still unresolved, which may later return its claim.
  */
-const RETENTION_ELIGIBLE_PREDICATE = `intents.state = 'FAILED_SAFE'
+const RETENTION_ELIGIBLE_PREDICATE = `intents.state IN ('FAILED_SAFE', 'RECONCILED_ABSENT', 'ABORTED')
+         AND NOT EXISTS (
+           SELECT 1 FROM targets t
+           WHERE t.intent_id = intents.intent_id
+             AND t.target_state NOT IN ('FAILED_SAFE', 'RECONCILED_ABSENT', 'ABORTED')
+         )
          AND NOT EXISTS (
            SELECT 1 FROM retry_authorizations r
            WHERE r.original_intent_id = intents.intent_id
@@ -503,6 +511,84 @@ class SqliteLedgerCore {
     return ok(undefined);
   }
 
+  /** A retained key constraint left by a compacted absent or aborted record. */
+  /**
+   * Reads a record for validation, whether it is live or was compacted.
+   *
+   * A retry authorization has to stay verifiable after its original was compacted,
+   * otherwise rehydrating it would be impossible and the retained key constraint
+   * would block a key that an operator has explicitly authorized.
+   */
+  private readRecordForValidation(intentId: Identifier): LedgerResult<IntentRecord> {
+    const live = this.findIntentRow(intentId);
+    if (live !== null) {
+      const parsed = this.parseRow(live);
+      return parsed.ok ? ok(parsed.value.record) : failure(parsed.error);
+    }
+    const retained = this.db
+      .prepare(
+        `SELECT record_json, record_digest FROM retained_record_tombstones WHERE intent_id = ?`,
+      )
+      .get(intentId) as { record_json: string; record_digest: string } | undefined;
+    if (retained === undefined) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_NOT_FOUND',
+          message: 'the intent is not in the ledger',
+          details: { intentId },
+        }),
+      );
+    }
+    if (digestOfRecordJson(retained.record_json) !== retained.record_digest) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_CORRUPT',
+          message: 'a retained record does not match its recorded digest',
+          details: { intentId },
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(retained.record_json);
+    } catch {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_CORRUPT',
+          message: 'a retained record is not valid JSON',
+          details: { intentId },
+        }),
+      );
+    }
+    const parsed = parseIntentRecord(decoded);
+    if (!parsed.ok) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_CORRUPT',
+          message: 'a retained record no longer satisfies the intent contract',
+          details: { intentId, code: parsed.error.code },
+        }),
+      );
+    }
+    return ok(parsed.value);
+  }
+
+  private retainedConstraintRow(naturalKey: string): {
+    natural_key: string;
+    tombstone_intent_id: string;
+    target_id: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT natural_key, tombstone_intent_id, target_id
+         FROM retained_key_constraints WHERE natural_key = ?`,
+      )
+      .get(naturalKey) as
+      { natural_key: string; tombstone_intent_id: string; target_id: string } | undefined;
+    return row ?? null;
+  }
+
   private claimRow(naturalKey: string): ClaimRow | null {
     const row = this.db
       .prepare(
@@ -648,6 +734,36 @@ class SqliteLedgerCore {
         });
       }
     }
+
+    // A compacted absent or aborted record no longer has a live claim, but its
+    // proof still constrains the key. Without this the block would silently
+    // disappear as soon as retention ran.
+    for (const naturalKey of candidateNaturalKeys) {
+      if (this.claimRow(naturalKey) !== null) {
+        continue;
+      }
+      const retained = this.retainedConstraintRow(naturalKey);
+      if (retained === null) {
+        continue;
+      }
+      const permitted = this.authorizationCoversKey(
+        retained.tombstone_intent_id,
+        naturalKey,
+        authorization,
+      );
+      if (!permitted.ok) {
+        return permitted;
+      }
+      if (!permitted.value) {
+        blockers.push({
+          naturalKey,
+          intentId: retained.tombstone_intent_id,
+          state: 'RECONCILED_ABSENT',
+          code: 'E_RETRY_NOT_AUTHORIZED',
+        });
+      }
+    }
+
     return ok({ allowed: blockers.length === 0, blockers });
   }
 
@@ -659,13 +775,13 @@ class SqliteLedgerCore {
     if (authorization === undefined) {
       return ok(false);
     }
-    const original = this.readIntent(originalIntentId);
+    const original = this.readRecordForValidation(originalIntentId);
     if (!original.ok) {
       return original;
     }
     const validated = validateRetryAuthorization({
       authorization,
-      originalIntent: original.value.record,
+      originalIntent: original.value,
     });
     if (!validated.ok) {
       return ok(false);
@@ -747,8 +863,12 @@ class SqliteLedgerCore {
       // A compacted identifier is spent. Reusing it would make the tombstone a lie
       // and would let a new intent inherit another record's audit trail.
       const tombstone = this.db
-        .prepare('SELECT intent_id FROM failed_safe_tombstones WHERE intent_id = ?')
-        .get(record.intentId) as { intent_id: string } | undefined;
+        .prepare(
+          `SELECT intent_id FROM failed_safe_tombstones WHERE intent_id = ?
+           UNION ALL
+           SELECT intent_id FROM retained_record_tombstones WHERE intent_id = ?`,
+        )
+        .get(record.intentId, record.intentId) as { intent_id: string } | undefined;
       if (tombstone !== undefined) {
         return failure(
           createLedgerError({
@@ -1010,13 +1130,13 @@ class SqliteLedgerCore {
           }),
         );
       }
-      const original = this.readIntent(authorization.originalIntentId);
+      const original = this.readRecordForValidation(authorization.originalIntentId);
       if (!original.ok) {
-        return original;
+        return failure(original.error);
       }
       const validated = validateRetryAuthorization({
         authorization,
-        originalIntent: original.value.record,
+        originalIntent: original.value,
       });
       if (!validated.ok) {
         return toLedger(validated);
@@ -1068,6 +1188,57 @@ class SqliteLedgerCore {
     });
   }
 
+  /**
+   * Restores a compacted absent or aborted record so a retry can proceed.
+   *
+   * The record is written back exactly as it was, with its original record version,
+   * because nothing about the outcome changed: it was absent, and it still is. Its
+   * retained key constraints are replaced by live claims by the caller's normal
+   * target write, and the tombstone is removed so the identity is live again.
+   *
+   * A digest mismatch refuses rather than restoring a record that may have been
+   * altered after compaction.
+   */
+  private rehydrateIfTombstoned(intentId: Identifier, occurredAt: string): LedgerResult<void> {
+    const tombstone = this.db
+      .prepare(
+        `SELECT record_json, record_version, record_digest
+         FROM retained_record_tombstones WHERE intent_id = ?`,
+      )
+      .get(intentId) as
+      { record_json: string; record_version: number; record_digest: string } | undefined;
+    if (tombstone === undefined) {
+      return ok(undefined);
+    }
+    if (digestOfRecordJson(tombstone.record_json) !== tombstone.record_digest) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_CORRUPT',
+          message: 'a retained record does not match its recorded digest',
+          details: { intentId },
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
+    const parsed = this.readRecordForValidation(intentId);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    const record = parsed.value;
+
+    this.writeIntentRow(record, tombstone.record_version);
+    const claims = this.replaceTargetsAndClaims(record, occurredAt, false);
+    if (!claims.ok) {
+      return claims;
+    }
+    this.db
+      .prepare('DELETE FROM retained_key_constraints WHERE tombstone_intent_id = ?')
+      .run(intentId);
+    this.db.prepare('DELETE FROM retained_record_tombstones WHERE intent_id = ?').run(intentId);
+    this.appendEvent(intentId, 'REHYDRATED', occurredAt, { state: record.state });
+    return ok(undefined);
+  }
+
   createSupersedingIntent(request: SupersedingIntentCommandRequest): LedgerResult<LedgerIntent> {
     return this.inTransaction(() => {
       const authorization = request.authorization;
@@ -1107,6 +1278,17 @@ class SqliteLedgerCore {
             agentActions: ['request-retry-authorization'],
           }),
         );
+      }
+
+      // An absent or aborted original may have been compacted. Rehydrate it inside
+      // this transaction so the rest of the flow is unchanged: if anything below
+      // fails, the rollback restores the tombstone and the constraint exactly.
+      const rehydrated = this.rehydrateIfTombstoned(
+        request.originalIntentId,
+        authorization.authorizedAt,
+      );
+      if (!rehydrated.ok) {
+        return rehydrated;
       }
 
       const original = this.readIntent(request.originalIntentId);
@@ -1344,14 +1526,58 @@ class SqliteLedgerCore {
         // Tombstone first, delete second, one transaction: a failure leaves either
         // the untouched original or the complete compacted state, never a digest
         // describing a record that is still present.
-        this.db
-          .prepare(
-            `INSERT INTO failed_safe_tombstones (
-               intent_id, terminal_state, final_updated_at, compacted_at,
-               record_version, record_digest
-             ) VALUES (?, 'FAILED_SAFE', ?, ?, ?, ?)`,
-          )
-          .run(row.intent_id, row.updated_at, policy.retainedAt, row.record_version, digest);
+        if (row.state === 'FAILED_SAFE') {
+          this.db
+            .prepare(
+              `INSERT INTO failed_safe_tombstones (
+                 intent_id, terminal_state, final_updated_at, compacted_at,
+                 record_version, record_digest
+               ) VALUES (?, 'FAILED_SAFE', ?, ?, ?, ?)`,
+            )
+            .run(row.intent_id, row.updated_at, policy.retainedAt, row.record_version, digest);
+        } else {
+          const current = this.parseRow(row);
+          if (!current.ok) {
+            return current;
+          }
+          const terminal = current.value.record.state;
+          if (terminal !== 'RECONCILED_ABSENT' && terminal !== 'ABORTED') {
+            return failure(
+              createLedgerError({
+                code: 'E_LEDGER_INVARIANT',
+                message: 'retention selected a record that is not in a compactable state',
+                details: { intentId: row.intent_id, state: terminal },
+                agentActions: ['await-human-resolution'],
+              }),
+            );
+          }
+          this.db
+            .prepare(
+              `INSERT INTO retained_record_tombstones (
+                 intent_id, terminal_state, record_json, record_version, record_digest,
+                 supersedes_intent_id, final_updated_at, compacted_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              row.intent_id,
+              terminal,
+              row.record_json,
+              row.record_version,
+              digest,
+              current.value.record.supersedesIntentId,
+              row.updated_at,
+              policy.retainedAt,
+            );
+          const insertConstraint = this.db.prepare(
+            `INSERT INTO retained_key_constraints (
+               natural_key, tombstone_intent_id, target_id, disposition,
+               evidence_digest, final_updated_at
+             ) VALUES (?, ?, ?, 'REQUIRES_AUTHORIZATION', NULL, ?)`,
+          );
+          for (const target of current.value.record.targets) {
+            insertConstraint.run(target.naturalKey, row.intent_id, target.targetId, row.updated_at);
+          }
+        }
         this.db.prepare('DELETE FROM intents WHERE intent_id = ?').run(row.intent_id);
         this.appendEvent(row.intent_id, 'COMPACTED', policy.retainedAt, {
           state: row.state,
@@ -1612,23 +1838,90 @@ class SqliteLedgerCore {
     const resurrected = this.db
       .prepare(
         `SELECT t.intent_id AS intent_id FROM failed_safe_tombstones t
-         JOIN intents i ON i.intent_id = t.intent_id`,
+         JOIN intents i ON i.intent_id = t.intent_id
+         UNION ALL
+         SELECT r.intent_id AS intent_id FROM retained_record_tombstones r
+         JOIN intents i ON i.intent_id = r.intent_id`,
       )
       .all() as { intent_id: string }[];
     for (const row of resurrected) {
       problems.push({ intentId: row.intent_id, problem: 'RESURRECTED_INTENT' });
     }
 
+    // A retained constraint must resolve to a target inside its own tombstone.
+    const orphanConstraints = this.db
+      .prepare(
+        `SELECT c.natural_key AS natural_key, c.tombstone_intent_id AS intent_id
+         FROM retained_key_constraints c
+         LEFT JOIN retained_record_tombstones r ON r.intent_id = c.tombstone_intent_id
+         WHERE r.intent_id IS NULL`,
+      )
+      .all() as { natural_key: string; intent_id: string }[];
+    for (const row of orphanConstraints) {
+      problems.push({ intentId: row.intent_id, problem: 'ORPHAN_RETAINED_CONSTRAINT' });
+    }
+
+    // A key must be constrained exactly once. Two rows for one key would mean two
+    // compacted records disagree about an object that can only have one outcome.
+    const duplicated = this.db
+      .prepare(
+        `SELECT c.natural_key AS natural_key, c.tombstone_intent_id AS intent_id
+         FROM retained_key_constraints c
+         JOIN natural_key_claims k ON k.natural_key = c.natural_key`,
+      )
+      .all() as { natural_key: string; intent_id: string }[];
+    for (const row of duplicated) {
+      problems.push({ intentId: row.intent_id, problem: 'DUPLICATE_KEY_CONSTRAINT' });
+    }
+
+    // And a compacted record's targets must each still be constrained, otherwise
+    // retention has quietly released a key that must keep requiring authorization.
+    const retainedTombs = this.db
+      .prepare(`SELECT intent_id, record_json, record_digest FROM retained_record_tombstones`)
+      .all() as { intent_id: string; record_json: string; record_digest: string }[];
+    for (const tomb of retainedTombs) {
+      if (digestOfRecordJson(tomb.record_json) !== tomb.record_digest) {
+        problems.push({ intentId: tomb.intent_id, problem: 'RETAINED_DIGEST_MISMATCH' });
+        continue;
+      }
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(tomb.record_json);
+      } catch {
+        problems.push({ intentId: tomb.intent_id, problem: 'E_LEDGER_CORRUPT' });
+        continue;
+      }
+      const parsed = parseIntentRecord(decoded);
+      if (!parsed.ok) {
+        problems.push({ intentId: tomb.intent_id, problem: 'E_LEDGER_CORRUPT' });
+        continue;
+      }
+      for (const target of parsed.value.targets) {
+        const constraint = this.retainedConstraintRow(target.naturalKey);
+        if (constraint?.tombstone_intent_id !== tomb.intent_id) {
+          problems.push({ intentId: tomb.intent_id, problem: 'MISSING_RETAINED_CONSTRAINT' });
+        }
+      }
+    }
+
     return ok({
       ok: problems.length === 0,
       intentCount: rows.length,
       claimCount: this.count('natural_key_claims'),
-      tombstoneCount: this.count('failed_safe_tombstones'),
+      tombstoneCount:
+        this.count('failed_safe_tombstones') + this.count('retained_record_tombstones'),
       problems: problems.slice(0, MAX_INTEGRITY_PROBLEMS),
     });
   }
 
-  private count(table: 'intents' | 'natural_key_claims' | 'failed_safe_tombstones'): number {
+  private count(
+    table:
+      | 'intents'
+      | 'natural_key_claims'
+      | 'failed_safe_tombstones'
+      | 'retained_record_tombstones'
+      | 'retained_key_constraints',
+  ): number {
     const row = this.db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get() as
       { total: number } | undefined;
     return row?.total ?? 0;
