@@ -159,6 +159,22 @@ export interface OpenLedgerStoreOptions {
   readonly databasePath: string;
 }
 
+/**
+ * True when a superseded record may hand this key to a successor.
+ *
+ * Only `REQUIRES_AUTHORIZATION` qualifies: the record must have ended in a
+ * reconciled absence or been aborted. Anything else — committed, prepared,
+ * dispatched, unknown, human-resolution — either still holds the key or must never
+ * release it.
+ */
+function supersededTargetPermitsTransfer(record: IntentRecord, naturalKey: NaturalKey): boolean {
+  const target = record.targets.find((candidate) => candidate.naturalKey === naturalKey);
+  if (target === undefined) {
+    return false;
+  }
+  return claimDispositionFor(target.targetState) === 'REQUIRES_AUTHORIZATION';
+}
+
 function toLedger<T>(result: SchemaResult<T>): LedgerResult<T> {
   return result.ok ? ok(result.value) : failure(fromSchemaError(result.error));
 }
@@ -1330,8 +1346,9 @@ class SqliteLedgerCore {
   private supersessionAncestry(
     ownerIntentId: string,
     ancestorIntentId: string,
+    naturalKey: NaturalKey,
     records: ReadonlyMap<string, IntentRecord>,
-  ): 'DESCENDANT' | 'UNRELATED' | 'BROKEN' | 'CYCLE' {
+  ): 'DESCENDANT' | 'UNRELATED' | 'BROKEN' | 'CYCLE' | 'INELIGIBLE_LINK' {
     const visited = new Set<string>();
     let current = records.get(ownerIntentId);
     while (current !== undefined) {
@@ -1352,6 +1369,20 @@ class SqliteLedgerCore {
       const parent = records.get(parentId);
       if (parent === undefined) {
         return 'BROKEN';
+      }
+      // Cycle before eligibility: a loop is a structural corruption and must be
+      // named as one, not reported as an ineligible link that happens to appear
+      // first in traversal order.
+      if (visited.has(parent.intentId)) {
+        return 'CYCLE';
+      }
+      // Every record between the ancestor and the live owner must have released
+      // this key legitimately. Only an absent or aborted target may hand a key on;
+      // a committed or still-unresolved intermediate could never have done so, and
+      // accepting the chain on lineage alone would launder committed history into a
+      // retryable state.
+      if (!supersededTargetPermitsTransfer(parent, naturalKey)) {
+        return 'INELIGIBLE_LINK';
       }
       current = parent;
     }
@@ -1471,7 +1502,16 @@ class SqliteLedgerCore {
           // descendant through the supersession chain. Checking only the direct
           // parent rejected a perfectly legal A -> B -> C retry chain and, because
           // recovery refuses on integrity problems, made that ledger unopenable.
-          const ancestry = this.supersessionAncestry(claim.intent_id, row.intent_id, records);
+          const ancestry = this.supersessionAncestry(
+            claim.intent_id,
+            row.intent_id,
+            target.naturalKey,
+            records,
+          );
+          if (ancestry === 'INELIGIBLE_LINK') {
+            problems.push({ intentId: row.intent_id, problem: 'CLAIM_DISPOSITION_MISMATCH' });
+            continue;
+          }
           if (ancestry === 'CYCLE') {
             problems.push({ intentId: row.intent_id, problem: 'SUPERSESSION_CYCLE' });
             continue;
@@ -1563,6 +1603,21 @@ class SqliteLedgerCore {
   }
 }
 
+/**
+ * Closes a handle during failed startup without replacing the real failure.
+ *
+ * A close can fail (a busy WAL, a locked file on Windows). If that escaped, the
+ * caller would see a cleanup error instead of the reason the database could not be
+ * opened, which is the one piece of information that matters.
+ */
+function closeQuietly(db: Database.Database): void {
+  try {
+    db.close();
+  } catch {
+    // Intentionally ignored: the open failure is the one being reported.
+  }
+}
+
 /** Applies pending migrations and refuses an unknown newer schema. */
 function migrate(db: Database.Database, appliedAt: string): LedgerResult<void> {
   let highest: number;
@@ -1625,6 +1680,8 @@ function migrate(db: Database.Database, appliedAt: string): LedgerResult<void> {
 }
 
 function applyDurabilityPragmas(db: Database.Database): LedgerResult<void> {
+  let journal: unknown;
+  let synchronous: unknown;
   try {
     // `busy_timeout` is set first, not last. Acquiring the WAL journal needs a
     // lock like any other write, so without a wait budget two processes opening
@@ -1635,11 +1692,12 @@ function applyDurabilityPragmas(db: Database.Database): LedgerResult<void> {
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = FULL');
     db.pragma('trusted_schema = OFF');
+    journal = db.pragma('journal_mode', { simple: true });
+    synchronous = db.pragma('synchronous', { simple: true });
   } catch (error) {
     return failure(mapEngineError(error));
   }
 
-  const journal = db.pragma('journal_mode', { simple: true });
   if (journal !== 'wal') {
     return failure(
       createLedgerError({
@@ -1649,7 +1707,6 @@ function applyDurabilityPragmas(db: Database.Database): LedgerResult<void> {
       }),
     );
   }
-  const synchronous = db.pragma('synchronous', { simple: true });
   if (synchronous !== 2) {
     return failure(
       createLedgerError({
@@ -1735,12 +1792,12 @@ export function openLedgerStore(
 
   const pragmas = applyDurabilityPragmas(db);
   if (!pragmas.ok) {
-    db.close();
+    closeQuietly(db);
     return failure(pragmas.error);
   }
   const migrated = migrate(db, appliedAt);
   if (!migrated.ok) {
-    db.close();
+    closeQuietly(db);
     return failure(migrated.error);
   }
   return ok(adaptLedgerStore(new SqliteLedgerCore(db)));

@@ -437,11 +437,28 @@ Two rules follow from the crash and retention work and are worth stating directl
   the only durable proof that a grant was issued and spent. `consumed_by_intent_id`
   is `ON DELETE RESTRICT`, so losing that history requires a deliberate schema
   migration rather than an ordinary retention sweep.
-- Integrity validates the **whole supersession chain**, not one hop. A claim owned
-  by a descendant is legitimate however many generations away it is; a cycle, a
-  dangling link, or an unrelated owner is reported. Without this, a legal
-  `A -> B -> C` retry chain was reported corrupt, and because recovery refuses on
-  integrity problems, that ledger could not be reopened at all.
+- Integrity validates the **whole supersession chain**, not one hop, and validates
+  the disposition at every link. A claim owned by a descendant is legitimate
+  however many generations away it is, but only when every record between the
+  ancestor and the live owner ended in a state that may hand a key on: a reconciled
+  absence or an abortion. A committed, prepared, dispatched, unknown, or
+  human-resolution intermediate is reported as `CLAIM_DISPOSITION_MISMATCH`, because
+  it either still holds the key or must never release it. A cycle is reported as
+  `SUPERSESSION_CYCLE` and takes precedence over an eligibility failure, so a
+  structural corruption is named as one rather than as the first bad link the
+  traversal happens to reach.
+
+  Without the ancestry check a legal `A -> B -> C` retry chain was reported corrupt,
+  and because recovery refuses on integrity problems that ledger could not be
+  reopened at all. Without the per-link disposition check, a forged chain could
+  launder a committed target into a retryable key.
+
+Integrity is verified by tampering with a real database, not only by exercising the
+healthy path: a sweep that always returned `ok` would pass every happy-path test.
+The negative matrix covers an unrelated owner, a dangling link, a cycle, a committed
+intermediate, a projection that disagrees with its record, and the two fail-closed
+consequences — recovery refusing with the gate still closed, and retention refusing
+while deleting nothing.
 
 ## Explicit exclusions
 

@@ -102,6 +102,27 @@ retention refuse to proceed on an integrity problem, that ledger could not be
 reopened and could not be compacted. Integrity now walks the whole chain, bounded
 and cycle-checked.
 
+### C-8 — "Validating the whole supersession chain means checking ancestry"
+
+**Incomplete.** PR #19 walked the chain and accepted a claim owner that was a
+descendant, but never checked the disposition of the links in between. A chain whose
+intermediate record was `COMMITTED` reported clean:
+
+```text
+S3 integrity after legitimate A -> B -> C: {"ok":true,"problems":[]}
+S4 committed intermediate in A -> B -> C:  {"ok":true,"problems":[]}
+```
+
+A committed target must never hand a key onward, and accepting it on lineage alone
+would launder committed history into a retryable state. Every intermediate link is
+now required to be `REQUIRES_AUTHORIZATION`, and cycles are detected before link
+eligibility so a structural corruption is named as such.
+
+The same review found a test that asserted nothing: "a claim owned by an unrelated
+intent is still reported" prepared two unrelated intents, never repointed the claim,
+and asserted that a healthy database was healthy. It now tampers with the owner and
+requires the specific problem code.
+
 ---
 
 ## Open deferrals
@@ -276,3 +297,6 @@ loop device, plus fault injection below the SQLite driver.
 | Read-only database failure was untested                                       | `read-only storage` case, POSIX-enforced assertion                                                                                        |
 | Race harness killed workers on success and ignored fixture failure            | Children exit naturally; abort tears down; only aborts kill                                                                               |
 | Journal read errors were treated as "no invocation"                           | Only `ENOENT` is empty; other errors fail the test                                                                                        |
+| Integrity accepted a chain without validating intermediate dispositions (C-8) | Per-link `REQUIRES_AUTHORIZATION` requirement; negative matrix covers committed intermediates                                             |
+| An "unrelated owner" test asserted nothing (C-8)                              | Replaced with tamper-based fixtures requiring specific problem codes                                                                      |
+| Open-time `close()` could replace the primary failure                         | `closeQuietly`; pragma verification moved inside the guarded region                                                                       |
