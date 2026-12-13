@@ -90,6 +90,74 @@ describe('immediate transaction control', () => {
     expect(db.recorded.executed).toContain('ROLLBACK');
   });
 
+  test('an after-commit hook runs only after a successful COMMIT', () => {
+    const db = executor();
+    const order: string[] = [];
+
+    const result = runInImmediateTransaction(
+      db,
+      () => {
+        order.push('body');
+        return ok('stored');
+      },
+      mapError,
+      {
+        beforeCommit: () => {
+          order.push('beforeCommit');
+          return null;
+        },
+        afterCommit: () => {
+          order.push('afterCommit');
+        },
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    // The ordering is the contract: the hook observes a durable write, so it must not run
+    // before COMMIT has been issued.
+    expect(order).toEqual(['body', 'beforeCommit', 'afterCommit']);
+    expect(db.recorded.executed).toContain('COMMIT');
+  });
+
+  test('an after-commit hook never runs when the transaction rolls back', () => {
+    const cases: readonly {
+      readonly label: string;
+      readonly db: TransactionExecutor;
+      readonly run: () => LedgerResult<string>;
+    }[] = [
+      {
+        label: 'domain failure',
+        db: executor(),
+        run: () => failure<string>(mapError()),
+      },
+      {
+        label: 'failed commit',
+        db: executor({ failOn: 'COMMIT' }),
+        run: () => ok('stored'),
+      },
+      {
+        label: 'fence rejection',
+        db: executor(),
+        run: () => ok('stored'),
+      },
+    ];
+
+    for (const testCase of cases) {
+      let published = 0;
+      const result = runInImmediateTransaction(testCase.db, testCase.run, mapError, {
+        beforeCommit: () => (testCase.label === 'fence rejection' ? mapError() : null),
+        afterCommit: () => {
+          published += 1;
+        },
+      });
+
+      // Publishing a write the database rolled back is how process-local bookkeeping drifts
+      // from the row: a renewal applied here would outlive the statement that produced it.
+      expect(result.ok, testCase.label).toBe(false);
+      expect(published, testCase.label).toBe(0);
+    }
+  });
+
   test('a failed begin maps to a bounded error and runs no body', () => {
     const db = executor({ failOn: 'BEGIN IMMEDIATE' });
     let ran = false;

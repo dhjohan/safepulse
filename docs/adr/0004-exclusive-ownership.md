@@ -176,6 +176,18 @@ mid-transaction and still commit after a successor took over.
 Checkpoint renewal is a liveness aid only. It rolls back with the transaction and
 never replaces the pre-commit check.
 
+Because it rolls back, it is also **published** late. Process-local ownership bookkeeping
+learns the new expiry only from a post-commit hook, never from the renewal statement's
+success. Publishing early is the same mistake as trusting a commit that has not happened.
+
+A related rule follows from the same asymmetry: whether a second handle may join an
+existing lease is decided by the **row**, never by the expiry this process remembers. A
+sweep renews inside its own transaction, so the local value lags it - and filtering on the
+lagging value created a false generation, in which a second handle acquired a fresh lease
+and its later close released the one the original, still healthy, handle was using. That
+defect was found by driving a sweep through its renewal deadline and then opening a second
+handle; neither half looks wrong on its own.
+
 ### 5. One connection, one clock
 
 Lease acquisition, heartbeat renewal, fencing assertions, and intent writes use the

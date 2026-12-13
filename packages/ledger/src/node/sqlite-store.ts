@@ -103,7 +103,7 @@ import {
 import {
   canonicalDatabasePath,
   describeMember,
-  findLiveEntry,
+  findEntry,
   joinEntry,
   processKey,
   processOwnerId,
@@ -362,6 +362,14 @@ class SqliteLedgerCore {
   private readonly nowMs: () => number;
   /** Set once ownership is lost; no further write is attempted. */
   private ownershipLost = false;
+  /**
+   * A renewal performed inside the current transaction, not yet durable.
+   *
+   * Held here rather than written to the registry immediately because a sweep's renewal
+   * rolls back with the transaction. Advancing process-local bookkeeping on a rolled-back
+   * renewal is how a live owner becomes releasable by another handle.
+   */
+  private pendingRenewalMs: number | null = null;
   private readonly readOnly: boolean;
   /** Only the owning connection renews and releases the lease. */
   private readonly isLeaseHolder: boolean;
@@ -517,9 +525,35 @@ class SqliteLedgerCore {
     if (startFence !== null) {
       return failure(startFence);
     }
-    return runInImmediateTransaction(this.db, work, mapEngineError, {
+    // Cleared before every transaction so a renewal from an earlier, rolled-back attempt
+    // can never be published by this one.
+    this.pendingRenewalMs = null;
+    const outcome = runInImmediateTransaction(this.db, work, mapEngineError, {
       beforeCommit: () => this.fence(),
+      afterCommit: () => {
+        this.applyPendingRenewal();
+      },
     });
+    if (!outcome.ok) {
+      this.pendingRenewalMs = null;
+    }
+    return outcome;
+  }
+
+  /**
+   * Publishes a renewal that survived the commit.
+   *
+   * Only reached after `COMMIT`, so the registry cannot learn about an expiry the database
+   * does not have. Cleared either way on the next transaction to avoid carrying a stale
+   * value into an unrelated operation.
+   */
+  private applyPendingRenewal(): void {
+    const renewedExpiry = this.pendingRenewalMs;
+    this.pendingRenewalMs = null;
+    if (renewedExpiry === null || this.slot === null || this.lease === null) {
+      return;
+    }
+    renewEntry(this.slot, this.lease, renewedExpiry);
   }
 
   /**
@@ -544,9 +578,13 @@ class SqliteLedgerCore {
       this.recoveryCompleted = false;
       return renewed;
     }
+    // Recorded, not published: this statement is inside the sweep's transaction and rolls
+    // back with it. The registry learns the new expiry only from `applyPendingRenewal`,
+    // which runs after a successful commit.
+    this.pendingRenewalMs = now + this.ttlMs;
     // Deadline-driven rather than count-driven: a record count is an arbitrary unit that
-    // is too eager for fast records and too late for slow ones. Elapsed lease time is
-    // what actually expires.
+    // is too eager for fast records and too late for slow ones, and lease expiry is
+    // measured in time.
     deadline.nextAtMs = now + this.heartbeatIntervalMs;
     return ok(undefined);
   }
@@ -2871,7 +2909,7 @@ export function openLedgerStore(
   // The candidate is only a candidate until the row agrees, because bootstrap may have
   // reacquired a lease this open had already lost: the entry is judged by the row, not by
   // an expiry this process computed for itself.
-  const joining = findLiveEntry(canonicalPath, ownership.ownerId, ownership.nowMs());
+  const joining = findEntry(canonicalPath, ownership.ownerId);
 
   const bootstrapped = bootstrapOwnership(
     db,
@@ -2941,10 +2979,11 @@ export function openLedgerStore(
     return failure(lease.error);
   }
 
-  // Acquisition is idempotent for a lease this process already holds, so the re-read agrees
-  // with the row. Syncing the slot regardless keeps the registry's copy of the lease from
-  // being the stale one if that ever changes.
-  renewEntry(slot, lease.value, current.expiresAtMs);
+  // Synchronised from a fresh read, not from the value captured before migrations. Final
+  // acquisition can renew or reacquire, and seeding the registry with a pre-migration expiry
+  // would make this process's own next open treat a live lease as expired.
+  const settled = readOwnership(db);
+  renewEntry(slot, settled?.lease ?? lease.value, settled?.expiresAtMs ?? current.expiresAtMs);
 
   return ok(
     adaptLedgerStore(

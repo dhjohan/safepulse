@@ -130,24 +130,21 @@ export function processOwnerId(): string {
 }
 
 /**
- * Returns the entry a holder open should consider joining, or null when this process must
- * acquire.
+ * Returns the entry a holder open should consider joining, or null when this process holds
+ * nothing for this database.
  *
- * Expiry is judged against the entry's own recorded expiry, not a caller-computed one.
+ * Deliberately **not** filtered by the locally recorded expiry. The row is the authority on
+ * whether a lease is live, and local bookkeeping can lag it: a recovery or retention sweep
+ * renews the lease inside its own transaction, and the registry only learns the new expiry
+ * after that transaction commits.
+ *
+ * Filtering here on the stale value produced a false generation: a second handle decided the
+ * lease had expired, acquired a new one, and its later close released the lease the original
+ * - still healthy - handle was using. Membership is therefore decided after bootstrap, by
+ * comparing this entry against the row.
  */
-export function findLiveEntry(
-  canonicalPath: string,
-  ownerId: string,
-  nowMs: number,
-): ProcessEntry | null {
-  const entry = entries.get(keyOf(canonicalPath, ownerId));
-  if (entry === undefined) {
-    return null;
-  }
-  if (entry.expiresAtMs <= nowMs) {
-    return null;
-  }
-  return entry;
+export function findEntry(canonicalPath: string, ownerId: string): ProcessEntry | null {
+  return entries.get(keyOf(canonicalPath, ownerId)) ?? null;
 }
 
 /** Joins a live entry, incrementing its holder count. */

@@ -42,6 +42,16 @@ export interface TransactionOptions {
    * lease cannot land a write after being fenced out.
    */
   readonly beforeCommit?: () => LedgerError | null;
+
+  /**
+   * Runs only after a successful `COMMIT`.
+   *
+   * The pre-commit hook decides whether the transaction may land; this one observes that it
+   * did. Anything that must not happen on rollback belongs here - process-local bookkeeping
+   * about a renewal, for instance, which must not advance if the statement that renewed it
+   * was rolled back with the rest of the transaction.
+   */
+  readonly afterCommit?: () => void;
 }
 
 export function runInImmediateTransaction<T>(
@@ -85,7 +95,6 @@ export function runInImmediateTransaction<T>(
 
   try {
     executor.exec('COMMIT');
-    return result;
   } catch (error) {
     // A commit that fails is not a success, even though `work` returned one: the
     // write may or may not have reached the journal. Reporting the bounded error
@@ -93,6 +102,10 @@ export function runInImmediateTransaction<T>(
     rollbackQuietly(executor);
     return { ok: false, error: mapError(error) };
   }
+
+  // Only now is the write durable, so only now is it safe to record it locally.
+  options?.afterCommit?.();
+  return result;
 }
 
 /**
