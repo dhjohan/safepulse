@@ -317,9 +317,21 @@ path. The rules and their reasoning are in
 - Ownership has **two** identities: `owner_id` (logical, for diagnostics) and
   `process_key` (process instance). Idempotent acquisition requires both, so two
   processes sharing a configured owner name are still two owners.
-- Only the acquiring connection may renew or release. A **member** connection shares the
-  identity and verifies the fence, but never renews, never releases, and never runs
-  recovery — closing a member must not evict the owner that started it.
+- A lease belongs to the **process**, not to one handle. A second open in the same
+  process joins the live entry and shares the fencing token; the first close decrements
+  a count and does not release. Only the last close releases.
+- Only the owning handle renews or releases. A **member** connection shares the identity
+  and verifies the fence, but never renews, never releases, and never runs recovery.
+  Members are not configured with a flag: they are created from a `MemberDescriptor`
+  produced by a live holder, so becoming a member requires already being the owner.
+- A member's membership is proven by the **lease**, not by process memory. Worker
+  isolates have their own module registry, so an in-process lookup would refuse every
+  legitimate worker; verifying the lease is also the stronger check, because a
+  descriptor naming an expired or superseded token is refused wherever it is presented.
+- Long sweeps renew by **elapsed lease time**, not by record count. A count is too eager
+  for fast records and too late for slow ones, and lease expiry is measured in time.
+  Renewal is a liveness aid: it rolls back with the transaction and never replaces the
+  pre-commit fence.
 - Ownership is acquired **before** migrations, in the transaction that creates the
   bootstrap tables, so two processes cannot initialise concurrently.
 - Every write transaction is fenced at start and again immediately before `COMMIT`.
