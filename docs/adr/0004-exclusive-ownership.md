@@ -1,0 +1,147 @@
+# ADR 0004 — Exclusive ownership of a ledger database
+
+- **Status:** accepted
+- **Date:** applies to ledger storage schema version 4
+- **Context:** `docs/contracts/daemon-v1.md`, `docs/deferred-findings.md` D-7
+
+## Context
+
+The recovery gate introduced in PR #18 is a property of a **store instance**, not of a
+database. A freshly opened store refuses mutations until `runRecovery` commits. That
+closed the "mutate before recovering" hole, but it opened a worse one at the process
+level.
+
+Recovery promotes every `INTENT_PREPARED` and `DISPATCHED` record to
+`UNKNOWN_OUTCOME`. Those two states are also the states a **live** owner passes
+through while dispatching. So two processes sharing one database means every startup
+recovery of the second destroys the first's in-flight work — conservative, but not
+what the owner intended, and it makes a healthy dispatch indistinguishable from a
+crash.
+
+This was observed while building the crash suite, not theorised: a race fixture
+created before the workers recovered was promoted out from under them by their own
+sweeps. It is recorded as D-7.
+
+Version 3 also made this worse in a quieter way. Retention and rehydration assume they
+are the only writer. A second writer interleaving between a digest check and a
+compaction is not a scenario the storage layer defends against, because it was never
+supposed to be reachable.
+
+## Decision
+
+Ownership is enforced **inside SQLite**, not by convention, and not only in the
+daemon.
+
+### 1. Every writable store holds a lease
+
+There is no production unowned write path. The store cannot be opened for writing
+without acquiring ownership, and every write transaction is fenced against the lease.
+
+### 2. Ownership is acquired before migrations
+
+A fresh database has no ownership table, so "migrate, then acquire" races during
+initialisation itself. The bootstrap order is:
+
+1. open SQLite and apply durability pragmas;
+2. `BEGIN IMMEDIATE`;
+3. create bootstrap tables if absent;
+4. acquire ownership in the same transaction;
+5. commit;
+6. run remaining migrations as the owner.
+
+Two processes therefore cannot migrate or initialise concurrently. Only bootstrap and
+acquisition may receive bounded startup retries. A mutating ledger operation is never
+retried.
+
+### 3. The lease is a persistent row, and the fencing token never resets
+
+```text
+ledger_ownership
+  id                INTEGER PRIMARY KEY CHECK (id = 1)
+  owner_id          TEXT        (NULL when released)
+  fencing_token     INTEGER     retained permanently
+  acquired_at_ms    INTEGER
+  heartbeat_at_ms   INTEGER
+  expires_at_ms     INTEGER     (0 when released)
+```
+
+- first acquisition: token 1;
+- every acquisition by a different owner, including after a graceful release:
+  previous token + 1;
+- same-owner acquisition with the current token: idempotent, token unchanged;
+- a graceful release clears `owner_id` and sets `expires_at_ms = 0`, but never deletes
+  the row and never resets the token.
+
+Deleting the row on release would let a later acquisition restart at token 1. If an
+owner identifier were ever reused — a restored snapshot, a recycled container name, a
+deterministic test fixture — a stale writer could then coincidentally match a new
+lease. Correctness must not depend on owner identifiers being unique forever.
+
+Random per-process owner identifiers remain useful, but they are not the guarantee.
+
+### 4. Fencing happens at three points
+
+A transaction can outlive its lease, so a start-only check is insufficient:
+
+1. at write-transaction start;
+2. at deterministic checkpoints inside long recovery and retention operations;
+3. immediately before `COMMIT`.
+
+Because the transaction holds `BEGIN IMMEDIATE`, no successor can change the ownership
+row between the final check and the commit while this writer still holds the database
+write lock. Without the pre-commit check, a stalled owner could lose its lease
+mid-transaction and still commit after a successor took over.
+
+Checkpoint renewal is a liveness aid only. It rolls back with the transaction and
+never replaces the pre-commit check.
+
+### 5. One connection, one clock
+
+Lease acquisition, heartbeat renewal, fencing assertions, and intent writes use the
+**same SQLite connection**, and heartbeat work is serialised through the same
+operation queue as other writes.
+
+A second connection can block behind the ledger's own `BEGIN IMMEDIATE`, starving the
+heartbeat even during otherwise healthy operation, and it creates two views of
+ownership timing.
+
+### 6. Initial timing
+
+15-second TTL, 5-second heartbeat, with configuration validation requiring heartbeat
+≤ TTL / 3. Tests inject a millisecond clock; one real expiry test keeps a generous
+margin. Integer milliseconds are used for all lease arithmetic — comparing RFC 3339
+strings for expiry would be a formatting comparison dressed up as a clock.
+
+### 7. Loss of ownership closes the write path
+
+On mismatch, expiry, or heartbeat failure: return `E_LEDGER_OWNERSHIP_LOST`, roll
+back, revoke readiness, and require a fresh recovery before writes resume. There is no
+automatic recovery and no automatic reacquisition.
+
+## Honest limits
+
+- **Wall-clock dependency.** Lease timing relies on host clocks agreeing with
+  themselves. Guard against clock jumps by never extending a lease that has already
+  expired.
+- **A stalled live writer can delay takeover.** A process holding the SQLite write
+  lock prevents acquisition regardless of TTL. TTL is not a guarantee that a live but
+  wedged process is displaced on schedule; only process death or lock release makes
+  acquisition possible.
+- **Synchronous engine starvation.** `better-sqlite3` blocks the event loop, so a long
+  migration, recovery, or retention run prevents heartbeat timers from firing. This is
+  a design constraint, not a bug: fencing is enforced by the pre-commit check, not by
+  the timer. Do not raise the TTL to hide it.
+- **Direct file tampering remains outside the threat model.** A privileged local
+  attacker who can edit the database can also edit the ownership row.
+- **No high availability.** One owner, one daemon, no leader election or quorum.
+
+## Alternatives rejected
+
+| Alternative                                  | Why rejected                                                                                                                                              |
+| :------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Enforce ownership only in the daemon         | Another process could still write through the adapter, which is exactly the reachable path that destroyed D-7.                                            |
+| `flock`/`O_EXCL` lock file                   | Not portable across the two CI platforms with equal semantics, and the lock would not survive being checked against the database in the same transaction. |
+| Advisory lock inside SQLite only, no fencing | Would prevent concurrent ownership but not a stale writer that has already read state; ownership without fencing is a suggestion.                         |
+| Reset the fencing token on release           | Simplest to write, and unsafe the moment an owner identifier recurs.                                                                                      |
+| Acquire ownership after migrations           | Races during initialisation, when there is no ownership table to arbitrate with.                                                                          |
+| Test-only unowned write bypass               | A bypass on the safety gate eventually gets used by a caller in a hurry.                                                                                  |
