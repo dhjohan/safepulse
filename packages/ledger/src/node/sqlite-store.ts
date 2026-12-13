@@ -2392,6 +2392,84 @@ function assertSupportedSchemaVersion(db: Database.Database): LedgerResult<void>
   return ok(undefined);
 }
 
+/** Migration version that introduces `ledger_ownership`, and therefore owns the history. */
+const OWNERSHIP_SCHEMA_VERSION = 4;
+
+/**
+ * Refuses a database whose ownership history was lost.
+ *
+ * Migration version 4 is what creates `ledger_ownership`, so a database recording version 4
+ * or later owes both the table and its singleton row. Without them, bootstrap would
+ * *recreate* them: the row would start at fencing token 1, the token would silently reset,
+ * and damaged ownership history would be indistinguishable from a fresh database. That is
+ * the exact failure the "token never resets" rule exists to prevent.
+ *
+ * Deleting the row is a change a privileged local attacker could make, and that attacker is
+ * out of scope. What is *in* scope is an operator inspection, a partial restore from a
+ * backup, or a file copied without its ownership state - all of which produce this same
+ * shape through no fault of the owner. Refusing is the conservative outcome: it states that
+ * the history is gone, instead of inventing new history.
+ *
+ * Runs before the journal-mode switch, so a database in this state is not written at all.
+ */
+function assertOwnershipHistory(db: Database.Database): LedgerResult<void> {
+  let highest: number;
+  try {
+    const table = db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`)
+      .get() as { name: string } | undefined;
+    if (table === undefined) {
+      // Never opened by a build that had migrations: bootstrap creates the tables.
+      return ok(undefined);
+    }
+    const rows = db.prepare('SELECT version FROM schema_migrations').all() as { version: number }[];
+    highest = rows.reduce((max, row) => Math.max(max, row.version), 0);
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  if (highest < OWNERSHIP_SCHEMA_VERSION) {
+    return ok(undefined);
+  }
+
+  let shape: OwnershipSchemaShape;
+  try {
+    shape = inspectOwnershipSchema(db);
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  if (shape === 'ABSENT') {
+    return failure(
+      createLedgerError({
+        code: 'E_LEDGER_UNSUPPORTED_SCHEMA',
+        message:
+          'the ledger records a schema version that requires an ownership table, and it is missing',
+        details: { reason: 'MISSING_OWNERSHIP_TABLE', found: highest },
+        agentActions: ['await-human-resolution'],
+      }),
+    );
+  }
+
+  let row: { id: number } | undefined;
+  try {
+    row = db.prepare('SELECT id FROM ledger_ownership WHERE id = 1').get() as
+      { id: number } | undefined;
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  if (row === undefined) {
+    return failure(
+      createLedgerError({
+        code: 'E_LEDGER_UNSUPPORTED_SCHEMA',
+        message:
+          'the ledger records a schema version that requires an ownership record, and it is missing',
+        details: { reason: 'MISSING_OWNERSHIP_RECORD', found: highest },
+        agentActions: ['await-human-resolution'],
+      }),
+    );
+  }
+  return ok(undefined);
+}
+
 /**
  * Upgrades a pre-process-identity ownership table **before** bootstrap writes to it.
  *
@@ -2756,6 +2834,14 @@ export function openLedgerStore(
     return failure(supported.error);
   }
 
+  // Ownership history is checked before the journal switch too, so a database whose history
+  // is gone is refused without a single write rather than being silently re-initialised.
+  const history = assertOwnershipHistory(db);
+  if (!history.ok) {
+    closeQuietly(db);
+    return failure(history.error);
+  }
+
   const journal = enableWriteAheadLogging(db);
   if (!journal.ok) {
     closeQuietly(db);
@@ -2978,6 +3064,22 @@ export function openMemberLedgerStore(
     closeQuietly(db);
     return failure(connection.error);
   }
+
+  // Same write boundary as the owning open. A member cannot migrate, so it must be able to
+  // read the schema it is handed: if the database has been replaced or upgraded between the
+  // descriptor being issued and this connection being used, the member has to refuse rather
+  // than switch a database it does not understand into WAL mode and then fail.
+  const supported = assertSupportedSchemaVersion(db);
+  if (!supported.ok) {
+    closeQuietly(db);
+    return failure(supported.error);
+  }
+  const history = assertOwnershipHistory(db);
+  if (!history.ok) {
+    closeQuietly(db);
+    return failure(history.error);
+  }
+
   const journal = enableWriteAheadLogging(db);
   if (!journal.ok) {
     closeQuietly(db);

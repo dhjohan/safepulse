@@ -447,6 +447,27 @@ A live lease therefore remains live across the upgrade. A process that opens the
 afterwards is still refused with `E_LEDGER_OWNERSHIP_HELD`; an expired or released lease
 is acquired normally, incrementing the token exactly once. Upgrading is never a takeover.
 
+### Lost ownership history
+
+Version 4 is what creates the ownership row, so a database recording version 4 or later
+owes both the table and its singleton row. If either is missing, the build refuses with
+`E_LEDGER_UNSUPPORTED_SCHEMA` and writes nothing.
+
+The alternative is silent reconstruction: bootstrap would create the row afresh, the
+fencing token would restart at 1, and a damaged database would be indistinguishable from a
+new one. That is the exact failure the "token never resets" rule exists to prevent. A
+privileged attacker editing the file directly is out of scope, but a partial restore, an
+operator inspection, and a file copied without its ownership state all reach this shape
+without malicious intent, and refusing states the loss instead of inventing new history.
+
+A fresh database is unaffected, because it records no migrations yet, and a version-1
+through -3 database is unaffected, because the ownership table did not exist for it
+to have lost.
+
+The same boundary applies to member connections, which cannot migrate. A member refusing a
+schema it cannot use is a fail-closed refusal, not a defect in the descriptor that produced
+it.
+
 The compatibility step runs before bootstrap, in its own `BEGIN IMMEDIATE` transaction,
 because bootstrap and acquisition both write `process_key`. Doing so is safe precisely
 because it transfers nothing: it cannot grant ownership, and a lock timeout or failure
