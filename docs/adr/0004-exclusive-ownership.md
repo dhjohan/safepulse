@@ -74,6 +74,18 @@ normally and the token increments exactly once.
 The newer-schema check runs before this step, not only inside the migration loop. A build
 must not write to a database it does not understand, and the compatibility step does write.
 
+Ordering had to be corrected twice, and the second time was not obvious. Moving the check
+ahead of the compatibility step left `journal_mode = WAL` still running first, and that
+setting is persisted in the file header. A probe against a version-6 database showed
+schema and versions untouched but `journal_mode` already switched from `delete` to `wal`,
+so "refused before anything is written" was false. Connection-scoped pragmas now apply
+first and the persistent one applies after the check.
+
+The regression test compares the **whole** database state across the refusal, including the
+ordered migration-version list. A maximum-version check cannot detect an inserted row: a
+newer database already holds a higher version, so adding version 5 alongside it leaves the
+maximum unchanged and the test would pass while the database had been modified.
+
 ### 2c. Ownership is acquired before migrations
 
 A fresh database has no ownership table, so "migrate, then acquire" races during

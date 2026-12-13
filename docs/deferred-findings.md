@@ -299,6 +299,13 @@ success after a failed commit, but a trigger or a fake executor is not a real
 engine fault. Read-only refusals are now covered, with the POSIX-only assertion
 recorded in the contract.
 
+The version-5 compatibility window inherits this scope. `schema-upgrade.test.ts`
+proves the system recovers from the **states** a crash leaves behind — a rolled-back
+compatibility transaction, and a database committed at version 5 but never acquired.
+It does not kill a process inside `openLedgerStore`. Closing that gap needs an
+injectable fault point in the startup path, which is the same missing capability as
+the commit-fault case above, and is deferred with it rather than claimed as covered.
+
 **To close:** either state the limits explicitly (current state, done in the
 contract) or test against a bounded filesystem in CI, which needs a container or a
 loop device, plus fault injection below the SQLite driver.
