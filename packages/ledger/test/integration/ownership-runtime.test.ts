@@ -9,7 +9,7 @@
  * All of these are driven with injected clocks. Nothing here sleeps.
  */
 
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -56,6 +56,29 @@ function newPath(label: string): string {
   const directory = mkdtempSync(join(tmpdir(), `safepulse-${label}-`));
   directories.push(directory);
   return join(directory, 'ledger.db');
+}
+
+/**
+ * A second spelling of one database.
+ *
+ * How a file gets two names differs by platform, and only one of them works on each:
+ *
+ * - on Windows, a case variant resolves to the same file, because the filesystem is
+ *   case-insensitive while `realpathSync` preserves the casing the caller used;
+ * - on POSIX, case matters, so the alias is a symlink to the file.
+ *
+ * Both are genuine aliases rather than lookalikes. An earlier version of this test
+ * uppercased the whole directory on every platform, which on Linux asks for `/TMP/...` at
+ * the filesystem root - uncreatable, so the second open failed on permissions and the test
+ * passed for a reason unrelated to the invariant it names.
+ */
+function aliasFor(directory: string, databasePath: string): string {
+  if (process.platform === 'win32') {
+    return join(directory.toUpperCase(), 'ledger.db');
+  }
+  const alias = join(directory, 'ledger-alias.db');
+  symlinkSync(databasePath, alias);
+  return alias;
 }
 
 function clock(start = 1_000_000): { nowMs: () => number; advanceBy: (ms: number) => void } {
@@ -391,7 +414,7 @@ describe('database identity and joined-open cleanup', () => {
       openLedgerStore({ databasePath, ownership: ownership('owner-alias', time) }, BASE),
     );
     unwrap(await first.runRecovery({ recoveredAt: BASE }));
-    const alias = join(directory.toUpperCase(), 'ledger.db');
+    const alias = aliasFor(directory, databasePath);
     expect(alias).not.toBe(databasePath);
 
     // The same file through a different spelling. If the registry treats these as two
@@ -451,27 +474,51 @@ describe('database identity and joined-open cleanup', () => {
     ).toBe('OK');
   }, 30_000);
 
-  test('a failed newly-acquired open releases nothing behind itself', async () => {
+  test('a failed newly-acquired open does release the lease it took', async () => {
     const databasePath = newPath('acquired-open-failure');
     const time = clock();
     const released = unwrap(
       openLedgerStore({ databasePath, ownership: ownership('owner-acquired', time) }, BASE),
     );
     unwrap(await released.close());
+    const before = readLease(databasePath);
 
+    // Stop the next open between bootstrap and acquisition: an unknown recorded version is
+    // exactly that kind of failure.
     const marker = new Database(databasePath);
     marker
       .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
       .run(99, BASE);
     marker.close();
 
+    // A different owner, so this open is a *new acquisition* rather than a join. The
+    // contrast with the joined case is the point: there, cleanup must leave the live
+    // owner's lease alone; here, the lease this open took must not be left dangling, or the
+    // database becomes unopenable until the lease expires.
     const failed = openLedgerStore(
-      { databasePath, ownership: ownership('owner-acquired', time) },
+      { databasePath, ownership: ownership('owner-acquired-two', time) },
       BASE,
     );
     expect(failed.ok).toBe(false);
     expect(failed.ok ? 'OK' : failed.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
-    expect(realpathSync(databasePath)).toBeTruthy();
+    expect(readLease(databasePath).owner_id).toBeNull();
+    expect(readLease(databasePath).fencing_token).toBe(before.fencing_token);
+
+    // And the database is openable again once the cause is gone.
+    const cleared = new Database(databasePath);
+    cleared.prepare('DELETE FROM schema_migrations WHERE version = ?').run(99);
+    cleared.close();
+
+    const recovered = openLedgerStore(
+      { databasePath, ownership: ownership('owner-acquired-three', time) },
+      BASE,
+    );
+    expect(recovered.ok).toBe(true);
+    if (recovered.ok) {
+      stores.push(recovered.value);
+      // Releasing then reacquiring advances the token rather than reusing it.
+      expect(readLease(databasePath).fencing_token).toBe(before.fencing_token + 1);
+    }
   }, 30_000);
 
   test('a read-only store keeps working while a writable owner runs', async () => {
