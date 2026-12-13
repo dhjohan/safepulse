@@ -232,7 +232,17 @@ A record is eligible only when all of these hold:
    would leave an operator holding a grant that can never be used;
 4. it has no direct successor in `INTENT_PREPARED`, `DISPATCHED`, `UNKNOWN_OUTCOME`,
    or `NEEDS_HUMAN_RESOLUTION` — a `FAILED_SAFE` successor returns its borrowed claim
-   to the original, and that read must not fail.
+   to the original, and that read must not fail;
+5. for records that write a key constraint (`RECONCILED_ABSENT`, `ABORTED`), it still
+   **owns** every key it targets, and no other tombstone already constrains those
+   keys. A key is constrained exactly once, by whichever record last held it. Without
+   this a whole multi-generation chain is selected in one sweep and the second
+   tombstone collides on the natural-key primary key, aborting the transaction while
+   integrity reports nothing wrong — a livelock rather than corruption, but one that
+   makes retention permanently unusable.
+
+   `FAILED_SAFE` records are exempt from condition 5 because they retain no
+   constraint and therefore cannot collide.
 
 A **consumed** grant no longer blocks compaction, because version 2 stores the
 consumption marker as history rather than as a foreign key.

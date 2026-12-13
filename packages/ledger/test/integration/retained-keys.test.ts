@@ -122,20 +122,29 @@ function grant(
   };
 }
 
-async function toAbsent(store: LedgerStore, intentId: string, anchorRef: string): Promise<void> {
+async function toAbsent(
+  store: LedgerStore,
+  intentId: string,
+  anchorRef: string,
+  times: readonly [string, string, string] = [
+    '2020-01-01T00:00:05Z',
+    '2020-01-01T00:00:10Z',
+    '2020-01-01T00:00:15Z',
+  ],
+): Promise<void> {
   const current = unwrap(await store.getIntent({ intentId }));
   const dispatched = unwrap(
     await store.recordDispatchStart({
       intentId,
       expectedRecordVersion: current.recordVersion,
-      dispatchedAt: '2020-01-01T00:00:05Z',
+      dispatchedAt: times[0],
     }),
   );
   const unknown = unwrap(
     await store.markUnknownOutcome({
       intentId,
       expectedRecordVersion: dispatched.recordVersion,
-      occurredAt: '2020-01-01T00:00:10Z',
+      occurredAt: times[1],
       cause: 'COMMAND_FAILED_NONZERO',
     }),
   );
@@ -143,12 +152,12 @@ async function toAbsent(store: LedgerStore, intentId: string, anchorRef: string)
     await store.reconcileAbsent({
       intentId,
       expectedRecordVersion: unknown.recordVersion,
-      occurredAt: '2020-01-01T00:00:15Z',
+      occurredAt: times[2],
       evidence: {
         evidenceId: `evidence-${intentId}`,
         kind: 'absence',
         adapter: 'github',
-        probedAt: '2020-01-01T00:00:05Z',
+        probedAt: times[0],
         absenceClassification: 'NOT_FOUND',
         evidenceDigest: EVIDENCE_DIGEST,
         anchorRef,
@@ -537,5 +546,180 @@ describe('tombstoned identifiers and integrity', () => {
       (problem) => problem.problem,
     );
     expect(problems).toContain('MISSING_RETAINED_CONSTRAINT');
+  });
+});
+
+/**
+ * Regressions for defects found while reviewing the D2 decisions.
+ *
+ * Each of these passed the original D2 suite. They are grouped here because the
+ * common thread is the same: a guard written in one path and assumed everywhere,
+ * or a rule evaluated over the wrong generation.
+ */
+describe('compacted identity is spent on every write path', () => {
+  test('a compacted identifier cannot be reused as a superseding intent', async () => {
+    const databasePath = newPath('spent-superseding');
+    const store = await open(databasePath);
+
+    // An absent original (retained tombstone, still retryable with a grant) and a
+    // separate failed-safe record (digest tombstone) whose identifier we will try to
+    // reuse as the successor.
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-spent-original', KEY, 'target-spent-original'),
+      }),
+    );
+    await toAbsent(store, 'intent-spent-original', ANCHOR);
+    const retired = unwrap(
+      await store.prepareIntent({
+        candidate: candidate(
+          'intent-spent-retired',
+          OTHER_KEY,
+          'target-spent-retired',
+          'anchor-preflight-0002',
+        ),
+      }),
+    );
+    unwrap(
+      await store.markFailedSafe({
+        intentId: 'intent-spent-retired',
+        expectedRecordVersion: retired.recordVersion,
+        occurredAt: '2020-01-01T00:00:05Z',
+      }),
+    );
+    unwrap(await sweep(store));
+    expect(code(await store.getIntent({ intentId: 'intent-spent-retired' }))).toBe(
+      'E_LEDGER_NOT_FOUND',
+    );
+
+    // The guard was originally only in `prepareIntent`, so this path resurrected a
+    // spent identity and left integrity to report it on an unrepairable ledger.
+    const authorization = grant(
+      'spent',
+      'intent-spent-original',
+      'intent-spent-retired',
+      '2020-01-01T00:00:20Z',
+    );
+    unwrap(await store.registerRetryAuthorization({ authorization }));
+    const outcome = await store.createSupersedingIntent({
+      authorization,
+      originalIntentId: 'intent-spent-original',
+      intentId: 'intent-spent-retired',
+      operation: 'create-pull-request',
+      surface: 'cli',
+      agent: { identityId: 'agent-retained-01', identityKind: 'agent', displayName: null },
+      payload: { storage: 'none', sha256: DIGEST },
+      targets: [
+        {
+          targetId: 'target-spent-reused',
+          naturalKey: KEY,
+          targetState: 'INTENT_PREPARED',
+          payloadSha256: null,
+          anchorRef: 'anchor-preflight-0003',
+          evidenceRefs: [],
+        },
+      ],
+      createdAt: '2020-01-01T00:00:25Z',
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.error.code).toBe('E_LEDGER_CONFLICT');
+      expect(outcome.error.details['reason']).toBe('COMPACTED_IDENTITY');
+    }
+
+    // And the ledger is still repairable rather than wedged on integrity.
+    expect(unwrap(await store.inspectIntegrity()).problems).toEqual([]);
+  });
+});
+
+describe('retention sweeps a multi-generation chain without wedging', () => {
+  test('only the current key owner is compacted, and a second sweep is a no-op', async () => {
+    const databasePath = newPath('chain-sweep');
+    const store = await open(databasePath);
+
+    unwrap(await store.prepareIntent({ candidate: candidate('intent-cs-a', KEY, 'target-cs-a') }));
+    await toAbsent(store, 'intent-cs-a', ANCHOR);
+    const ab = grant('cs-ab', 'intent-cs-a', 'intent-cs-b', '2020-01-01T00:00:20Z');
+    unwrap(await store.registerRetryAuthorization({ authorization: ab }));
+    await supersede(store, ab, 'target-cs-b', 'anchor-preflight-0002', '2020-01-01T00:00:25Z');
+    await toAbsent(store, 'intent-cs-b', 'anchor-preflight-0002', [
+      '2020-01-01T00:00:30Z',
+      '2020-01-01T00:00:35Z',
+      '2020-01-01T00:00:40Z',
+    ]);
+    const bc = grant('cs-bc', 'intent-cs-b', 'intent-cs-c', '2020-01-01T00:00:45Z');
+    unwrap(await store.registerRetryAuthorization({ authorization: bc }));
+    await supersede(store, bc, 'target-cs-c', 'anchor-preflight-0003', '2020-01-01T00:00:50Z');
+    await toAbsent(store, 'intent-cs-c', 'anchor-preflight-0003', [
+      '2020-01-01T00:00:55Z',
+      '2020-01-01T00:01:00Z',
+      '2020-01-01T00:01:05Z',
+    ]);
+
+    // C owns the key; A and B handed it on. Selecting all three at once collided on
+    // the natural-key primary key and produced a permanent `E_LEDGER_INVARIANT`
+    // livelock while integrity reported nothing wrong.
+    const first = unwrap(await sweep(store));
+    expect(first.compactedIntentIds).toEqual(['intent-cs-c']);
+    expect(first.remainingEligibleCount).toBe(0);
+    expect(unwrap(await store.inspectIntegrity()).problems).toEqual([]);
+
+    // The key is still blocked by C's retained constraint, even though C is gone.
+    const blocked = await store.prepareIntent({
+      candidate: candidate('intent-cs-new', KEY, 'target-cs-new'),
+    });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) {
+      expect(blocked.error.code).toBe('E_RETRY_NOT_AUTHORIZED');
+    }
+
+    // A second sweep must neither fail nor make progress on the intermediates, whose
+    // key is retained elsewhere by design.
+    const second = await sweep(store);
+    expect(code(second)).toBe('OK');
+    expect(unwrap(second).compactedIntentIds).toEqual([]);
+    expect(unwrap(await store.inspectIntegrity()).problems).toEqual([]);
+  });
+});
+
+describe('rehydration audit timing', () => {
+  test('the REHYDRATED event is stamped with the retry attempt, not the grant', async () => {
+    const databasePath = newPath('rehydrate-clock');
+    const store = await open(databasePath);
+    unwrap(
+      await store.prepareIntent({ candidate: candidate('intent-clock-a', KEY, 'target-clock-a') }),
+    );
+    await toAbsent(store, 'intent-clock-a', ANCHOR);
+    unwrap(await sweep(store));
+
+    // A grant signed long ago, used much later. Backdating the event would understate
+    // the delay and break monotonic ordering for journals derived from event times.
+    const authorization = grant(
+      'clock',
+      'intent-clock-a',
+      'intent-clock-b',
+      '2020-01-01T00:00:20Z',
+    );
+    unwrap(await store.registerRetryAuthorization({ authorization }));
+    await supersede(
+      store,
+      authorization,
+      'target-clock-b',
+      'anchor-preflight-0002',
+      '2025-06-01T00:00:00Z',
+    );
+
+    const db = new Database(databasePath, { readonly: true });
+    const event = db
+      .prepare(
+        `SELECT occurred_at FROM ledger_events
+         WHERE intent_id = 'intent-clock-a' AND event_kind = 'REHYDRATED'`,
+      )
+      .get() as { occurred_at: string } | undefined;
+    db.close();
+
+    expect(event?.occurred_at).toBe('2025-06-01T00:00:00Z');
+    expect(event?.occurred_at).not.toBe('2020-01-01T00:00:20Z');
+    expect(unwrap(await store.inspectIntegrity()).problems).toEqual([]);
   });
 });

@@ -122,10 +122,32 @@ interface IntentRow {
  * `HUMAN_RESOLVED` override can leave an `ABORTED` intent holding a committed target,
  * and compacting that would destroy committed collision history.
  *
- * The two exclusions are about current state, not history:
+ * The exclusions are about current state, not history:
  *
  * - an original of an **unconsumed** grant, which deleting would strand;
- * - a direct successor that is still unresolved, which may later return its claim.
+ * - a direct successor that is still unresolved, which may later return its claim;
+ * - a record that has **handed its key to another intent**, because the constraint
+ *   table holds exactly one row per natural key and the current owner is the record
+ *   that must map to a tombstone;
+ * - a record whose key is already constrained by **another** tombstone, which is the
+ *   same key seen a generation later.
+ *
+ * The last two are what make a multi-generation chain safe to sweep. Without them a
+ * chain of compactable absent records is all selected at once, and the second
+ * tombstone collides on the natural-key primary key: the transaction aborts with
+ * `E_LEDGER_INVARIANT`, integrity reports nothing wrong, and every later sweep fails
+ * identically. That is a livelock rather than corruption, but it makes retention
+ * permanently unusable on exactly the shape this ledger produces.
+ *
+ * They apply only to `FAILED_SAFE` records that are *not* failed-safe — that is, only
+ * to the class that writes a key constraint. A `FAILED_SAFE` record retains no
+ * constraint, so it cannot collide and stays eligible even when its key belongs to
+ * someone else. Excluding it would strand every failed-safe successor whose claim was
+ * handed back to its original.
+ *
+ * The cost is deliberate: an intermediate generation whose key is retained elsewhere
+ * is never compacted. Keeping it is conservative, it does not block any other work,
+ * and it avoids inventing a per-target ownership model to reclaim a handful of rows.
  */
 const RETENTION_ELIGIBLE_PREDICATE = `intents.state IN ('FAILED_SAFE', 'RECONCILED_ABSENT', 'ABORTED')
          AND NOT EXISTS (
@@ -142,6 +164,23 @@ const RETENTION_ELIGIBLE_PREDICATE = `intents.state IN ('FAILED_SAFE', 'RECONCIL
            SELECT 1 FROM intents s
            WHERE s.supersedes_intent_id = intents.intent_id
              AND s.state IN ('INTENT_PREPARED', 'DISPATCHED', 'UNKNOWN_OUTCOME', 'NEEDS_HUMAN_RESOLUTION')
+         )
+         AND (
+           intents.state = 'FAILED_SAFE'
+           OR (
+             NOT EXISTS (
+               SELECT 1 FROM targets t
+               JOIN natural_key_claims c ON c.natural_key = t.natural_key
+               WHERE t.intent_id = intents.intent_id
+                 AND c.intent_id <> intents.intent_id
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM targets t
+               JOIN retained_key_constraints r ON r.natural_key = t.natural_key
+               WHERE t.intent_id = intents.intent_id
+                 AND r.tombstone_intent_id <> intents.intent_id
+             )
+           )
          )`;
 
 /** Digests one stored record exactly as persisted, for tombstone verification. */
@@ -511,6 +550,33 @@ class SqliteLedgerCore {
     return ok(undefined);
   }
 
+  /**
+   * Refuses an identifier that belonged to a compacted record.
+   *
+   * Compaction promises the identity is spent. The guard has to be shared: it was
+   * originally written only into `prepareIntent`, and `createSupersedingIntent`
+   * then happily resurrected a compacted successor identifier — leaving integrity
+   * to report `RESURRECTED_INTENT` on a ledger nobody could repair through the API.
+   */
+  private assertIdentityUnused(intentId: Identifier): LedgerError | null {
+    const tombstone = this.db
+      .prepare(
+        `SELECT intent_id FROM failed_safe_tombstones WHERE intent_id = ?
+         UNION ALL
+         SELECT intent_id FROM retained_record_tombstones WHERE intent_id = ?`,
+      )
+      .get(intentId, intentId) as { intent_id: string } | undefined;
+    if (tombstone === undefined) {
+      return null;
+    }
+    return createLedgerError({
+      code: 'E_LEDGER_CONFLICT',
+      message: 'the intent identifier belonged to a compacted record and cannot be reused',
+      details: { intentId, reason: 'COMPACTED_IDENTITY' },
+      agentActions: ['amend-intent'],
+    });
+  }
+
   /** A retained key constraint left by a compacted absent or aborted record. */
   /**
    * Reads a record for validation, whether it is live or was compacted.
@@ -860,24 +926,9 @@ class SqliteLedgerCore {
         );
       }
 
-      // A compacted identifier is spent. Reusing it would make the tombstone a lie
-      // and would let a new intent inherit another record's audit trail.
-      const tombstone = this.db
-        .prepare(
-          `SELECT intent_id FROM failed_safe_tombstones WHERE intent_id = ?
-           UNION ALL
-           SELECT intent_id FROM retained_record_tombstones WHERE intent_id = ?`,
-        )
-        .get(record.intentId, record.intentId) as { intent_id: string } | undefined;
-      if (tombstone !== undefined) {
-        return failure(
-          createLedgerError({
-            code: 'E_LEDGER_CONFLICT',
-            message: 'the intent identifier belonged to a compacted record and cannot be reused',
-            details: { intentId: record.intentId, reason: 'COMPACTED_IDENTITY' },
-            agentActions: ['amend-intent'],
-          }),
-        );
+      const retired = this.assertIdentityUnused(record.intentId);
+      if (retired !== null) {
+        return failure(retired);
       }
 
       const existing = this.findIntentRow(record.intentId);
@@ -1283,10 +1334,12 @@ class SqliteLedgerCore {
       // An absent or aborted original may have been compacted. Rehydrate it inside
       // this transaction so the rest of the flow is unchanged: if anything below
       // fails, the rollback restores the tombstone and the constraint exactly.
-      const rehydrated = this.rehydrateIfTombstoned(
-        request.originalIntentId,
-        authorization.authorizedAt,
-      );
+      // The event is stamped with the retry attempt, not with the moment the
+      // operator signed the grant. Rehydration happens now; using the grant
+      // timestamp would backdate the audit trail by however long the operator took
+      // to use it, and would break monotonic ordering for every journal derived
+      // from event times.
+      const rehydrated = this.rehydrateIfTombstoned(request.originalIntentId, request.createdAt);
       if (!rehydrated.ok) {
         return rehydrated;
       }
@@ -1312,6 +1365,10 @@ class SqliteLedgerCore {
       }
       const record = built.value;
 
+      const retiredSuccessor = this.assertIdentityUnused(record.intentId);
+      if (retiredSuccessor !== null) {
+        return failure(retiredSuccessor);
+      }
       if (this.findIntentRow(record.intentId) !== null) {
         return failure(
           createLedgerError({
@@ -1717,6 +1774,34 @@ class SqliteLedgerCore {
       parsedRows.push({ row, record: current.value.record });
     }
 
+    // Supersession chains outlive compaction: a retained tombstone can be the next
+    // link after a live record, so ancestry has to be resolved over both. Using the
+    // live map alone reported `MISSING_CLAIM` on every intermediate generation whose
+    // key had moved into a compacted successor.
+    const ancestryGraph = new Map<string, IntentRecord>(records);
+    const retainedRows = this.db
+      .prepare(`SELECT intent_id, record_json, record_digest FROM retained_record_tombstones`)
+      .all() as { intent_id: string; record_json: string; record_digest: string }[];
+    for (const tomb of retainedRows) {
+      if (digestOfRecordJson(tomb.record_json) !== tomb.record_digest) {
+        problems.push({ intentId: tomb.intent_id, problem: 'RETAINED_DIGEST_MISMATCH' });
+        continue;
+      }
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(tomb.record_json);
+      } catch {
+        problems.push({ intentId: tomb.intent_id, problem: 'E_LEDGER_CORRUPT' });
+        continue;
+      }
+      const parsed = parseIntentRecord(decoded);
+      if (!parsed.ok) {
+        problems.push({ intentId: tomb.intent_id, problem: 'E_LEDGER_CORRUPT' });
+        continue;
+      }
+      ancestryGraph.set(parsed.value.intentId, parsed.value);
+    }
+
     for (const { row, record } of parsedRows) {
       if (row.state !== record.state) {
         problems.push({ intentId: row.intent_id, problem: 'STATE_PROJECTION_MISMATCH' });
@@ -1766,6 +1851,21 @@ class SqliteLedgerCore {
           continue;
         }
         if (claim === null) {
+          // The key may have moved into a compacted successor. That is the same
+          // "owned by a descendant" situation as a live claim, just across the
+          // tombstone boundary, so it must not be reported as a lost claim.
+          const retained = this.retainedConstraintRow(target.naturalKey);
+          if (
+            retained !== null &&
+            this.supersessionAncestry(
+              retained.tombstone_intent_id,
+              row.intent_id,
+              target.naturalKey,
+              ancestryGraph,
+            ) === 'DESCENDANT'
+          ) {
+            continue;
+          }
           problems.push({ intentId: row.intent_id, problem: 'MISSING_CLAIM' });
           continue;
         }
@@ -1778,7 +1878,7 @@ class SqliteLedgerCore {
             claim.intent_id,
             row.intent_id,
             target.naturalKey,
-            records,
+            ancestryGraph,
           );
           if (ancestry === 'INELIGIBLE_LINK') {
             problems.push({ intentId: row.intent_id, problem: 'CLAIM_DISPOSITION_MISMATCH' });
