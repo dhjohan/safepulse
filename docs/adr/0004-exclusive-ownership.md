@@ -59,11 +59,29 @@ retried.
 ledger_ownership
   id                INTEGER PRIMARY KEY CHECK (id = 1)
   owner_id          TEXT        (NULL when released)
+  process_key       TEXT        (NULL when released)
   fencing_token     INTEGER     retained permanently
   acquired_at_ms    INTEGER
   heartbeat_at_ms   INTEGER
   expires_at_ms     INTEGER     (0 when released)
 ```
+
+`owner_id` names the **logical** owner and is useful for diagnostics; `process_key`
+names the **process instance**. Idempotent acquisition requires both. Treating a matching
+`owner_id` as sufficient let two real processes become owners simultaneously, which is
+the exact condition this decision exists to prevent, so every acquire, renew, fence, and
+release compares both.
+
+The lease belongs to the **process**, not to one handle. A second open in the same
+process joins the live lease and shares its fencing token; the first close decrements a
+reference count and only the last close releases. Releasing on every close evicted the
+owner that other handles in the same process were still using.
+
+Additional connections are **members**: they share the identity and verify the fence, but
+never renew, never release, and never run recovery, because a worker closing must not
+evict the owner that is still running. Membership is a capability, not a flag - a member
+is created from a descriptor a live holder produces - and it is proven against the lease
+rather than against process memory, because worker isolates do not share one.
 
 - first acquisition: token 1;
 - every acquisition by a different owner, including after a graceful release:

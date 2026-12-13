@@ -314,6 +314,24 @@ path. The rules and their reasoning are in
 
 - `ledger_ownership` is a singleton row with a `fencing_token` that never resets, even
   across a graceful release.
+- Ownership has **two** identities: `owner_id` (logical, for diagnostics) and
+  `process_key` (process instance). Idempotent acquisition requires both, so two
+  processes sharing a configured owner name are still two owners.
+- A lease belongs to the **process**, not to one handle. A second open in the same
+  process joins the live entry and shares the fencing token; the first close decrements
+  a count and does not release. Only the last close releases.
+- Only the owning handle renews or releases. A **member** connection shares the identity
+  and verifies the fence, but never renews, never releases, and never runs recovery.
+  Members are not configured with a flag: they are created from a `MemberDescriptor`
+  produced by a live holder, so becoming a member requires already being the owner.
+- A member's membership is proven by the **lease**, not by process memory. Worker
+  isolates have their own module registry, so an in-process lookup would refuse every
+  legitimate worker; verifying the lease is also the stronger check, because a
+  descriptor naming an expired or superseded token is refused wherever it is presented.
+- Long sweeps renew by **elapsed lease time**, not by record count. A count is too eager
+  for fast records and too late for slow ones, and lease expiry is measured in time.
+  Renewal is a liveness aid: it rolls back with the transaction and never replaces the
+  pre-commit fence.
 - Ownership is acquired **before** migrations, in the transaction that creates the
   bootstrap tables, so two processes cannot initialise concurrently.
 - Every write transaction is fenced at start and again immediately before `COMMIT`.
@@ -322,12 +340,19 @@ path. The rules and their reasoning are in
 - `openLedgerStoreReadOnly` performs no writes at all: it does not create the file, does
   not migrate, and does not touch the lease.
 
-Because one process owns a database, multi-process **mutation** contention is no longer
-a reachable topology, and the process-race suite that proved cross-connection claim
-atomicity was retired with an explanation rather than deleted. The unique index on
-`natural_key_claims` remains as defence in depth against a bug in ownership itself.
-Contention between many callers is now exercised at the daemon layer, where it is
-actually reachable.
+Multi-process **mutation** contention is no longer reachable, but the storage invariants
+still need concurrent connections to exercise them: the claim index, the record version,
+and grant consumption are the second line of defence against a defect in ownership
+itself. Those are tested with `node:worker_threads` **member** connections, which produce
+genuinely concurrent SQLite activity under one owner without an unowned bypass.
+
+Three suites now answer three different questions:
+
+| Suite                  | Question                                                       |
+| :--------------------- | :------------------------------------------------------------- |
+| process ownership race | can two **processes** own one database?                        |
+| connection contention  | can concurrent **connections** violate a storage invariant?    |
+| daemon suite           | does the daemon serialize many **callers** and separate roles? |
 
 ## Storage failures
 

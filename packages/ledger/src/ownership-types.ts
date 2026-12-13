@@ -17,13 +17,21 @@
  * cannot match a fresh lease even if its owner identifier recurs.
  */
 export interface OwnershipLease {
+  /** Stable logical owner identity, for diagnostics. */
   readonly ownerId: string;
+  /**
+   * Process instance that holds the lease.
+   *
+   * Two processes sharing an `ownerId` are still two owners, so this is what makes
+   * "already owned" distinguishable from "the same owner re-opening".
+   */
+  readonly processKey: string;
   readonly fencingToken: number;
 }
 
 /** Everything the adapter needs to hold a lease. */
 export interface OwnershipOptions {
-  /** Identifies this process. Correctness does not depend on its uniqueness. */
+  /** Stable logical owner identity. Defaults to a random per-process value. */
   readonly ownerId: string;
   /** Lease lifetime in milliseconds. */
   readonly ttlMs: number;
