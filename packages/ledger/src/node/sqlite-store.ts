@@ -2268,6 +2268,46 @@ function closeQuietly(db: Database.Database): void {
   }
 }
 
+/**
+ * Verifies the ownership table can express both ownership identities.
+ *
+ * Migration v4 was merged and then extended in place while the ledger was pre-alpha, so
+ * a database created by the earlier shape records `version = 4` but has no `process_key`
+ * column. Migrations are forward-only and v5 never existed, so such a database would
+ * otherwise reach the first ownership query and fail there with an opaque engine error.
+ *
+ * Refusing it here converts that into a bounded, actionable failure. The alternative -
+ * silently accepting it - would drop the process identity that keeps two processes
+ * sharing one `owner_id` from both becoming owners.
+ */
+function assertOwnershipSchema(db: Database.Database): LedgerResult<void> {
+  let columns: string[];
+  try {
+    const rows = db.prepare('PRAGMA table_info(ledger_ownership)').all() as {
+      name: string;
+    }[];
+    columns = rows.map((row) => row.name);
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  // A fresh database has no ownership table yet; bootstrap creates it correctly.
+  if (columns.length === 0) {
+    return ok(undefined);
+  }
+  if (!columns.includes('process_key')) {
+    return failure(
+      createLedgerError({
+        code: 'E_LEDGER_UNSUPPORTED_SCHEMA',
+        message:
+          'the ledger database predates process-scoped ownership and cannot arbitrate ownership safely',
+        details: { reason: 'MISSING_OWNERSHIP_COLUMN', column: 'process_key' },
+        agentActions: ['await-human-resolution'],
+      }),
+    );
+  }
+  return ok(undefined);
+}
+
 /** Applies pending migrations and refuses an unknown newer schema. */
 function migrate(db: Database.Database, appliedAt: string): LedgerResult<void> {
   let highest: number;
@@ -2511,6 +2551,15 @@ export function openLedgerStore(
   }
 
   // Bootstrap and acquisition happen together, before any other migration.
+  // Refused before anything is written: bootstrap and acquisition both write
+  // `process_key`, so a drifted table would otherwise surface as an opaque engine error
+  // on the first statement rather than as a bounded schema failure.
+  const schema = assertOwnershipSchema(db);
+  if (!schema.ok) {
+    closeQuietly(db);
+    return failure(schema.error);
+  }
+
   // One process, one owner per database. A second open joins the live entry rather than
   // acquiring again, which keeps the fencing token stable and makes the first close a
   // reference-count decrement instead of a release.

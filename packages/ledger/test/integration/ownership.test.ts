@@ -465,3 +465,43 @@ describe('member connections require a holder', () => {
     }
   });
 });
+
+describe('schema drift in the ownership table', () => {
+  test('a v4 database without process_key is refused, not misread', () => {
+    const databasePath = newPath('schema-drift');
+
+    // Reproduces a database created by the earlier pre-alpha v4 shape: the version is
+    // satisfied, so no migration will ever add the missing column.
+    const legacy = new Database(databasePath);
+    legacy.exec(
+      `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`,
+    );
+    legacy.exec(
+      `CREATE TABLE ledger_ownership (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         owner_id TEXT,
+         fencing_token INTEGER NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
+         acquired_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (acquired_at_ms >= 0),
+         heartbeat_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (heartbeat_at_ms >= 0),
+         expires_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (expires_at_ms >= 0)
+       )`,
+    );
+    legacy.exec('INSERT INTO ledger_ownership (id) VALUES (1)');
+    for (const version of [1, 2, 3, 4]) {
+      legacy
+        .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(version, BASE);
+    }
+    legacy.close();
+
+    const opened = openLedgerStore({ databasePath, ownership: { ownerId: 'owner-drift' } }, BASE);
+
+    // Silently accepting this would drop the process identity that prevents two
+    // processes sharing an owner id from both becoming owners.
+    expect(opened.ok).toBe(false);
+    if (!opened.ok) {
+      expect(opened.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
+      expect(opened.error.details['reason']).toBe('MISSING_OWNERSHIP_COLUMN');
+    }
+  });
+});
