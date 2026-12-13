@@ -71,12 +71,10 @@ function newPath(label: string): string {
 
 /** Identity shared by the owning connection and every member thread. */
 const SHARED_OWNER = 'owner-contention';
-const SHARED_PROCESS = 'process-contention';
 
 async function openOwner(databasePath: string): Promise<LedgerStore> {
   const ownership: Partial<OwnershipOptions> = {
     ownerId: SHARED_OWNER,
-    processKey: SHARED_PROCESS,
     ttlMs: TTL_MS,
     heartbeatIntervalMs: HEARTBEAT_MS,
   };
@@ -97,16 +95,19 @@ interface ThreadResult {
  * Every thread waits for `READY` on all of its peers before any of them acts, so the
  * operations genuinely overlap rather than queueing behind startup.
  */
-async function race(configs: readonly Record<string, unknown>[]): Promise<ThreadResult[]> {
+async function race(
+  owner: LedgerStore,
+  configs: readonly Record<string, unknown>[],
+): Promise<ThreadResult[]> {
+  // The descriptor comes from the holder. A worker cannot declare itself a member, which
+  // is the point: "become a member" requires already being the owner.
+  const descriptor = unwrap(await owner.describeMember());
   const workers = configs.map(
     (config) =>
       new Worker(THREAD_URL, {
         workerData: {
           ...config,
-          ownerId: SHARED_OWNER,
-          processKey: SHARED_PROCESS,
-          ttlMs: TTL_MS,
-          heartbeatIntervalMs: HEARTBEAT_MS,
+          member: descriptor,
           // Preserve a per-case createdAt: a superseding intent must not predate its
           // authorization, and overriding this here silently broke that fixture.
           createdAt: config['createdAt'] ?? CREATED,
@@ -127,7 +128,13 @@ async function race(configs: readonly Record<string, unknown>[]): Promise<Thread
       worker.once('error', reject);
     });
 
-  await Promise.all(workers.map((worker) => waitFor(worker, 'READY')));
+  const readies = await Promise.all(
+    workers.map((worker) => Promise.race([waitFor(worker, 'READY'), waitFor(worker, 'ERROR')])),
+  );
+  const failed = readies.find((event) => event['event'] === 'ERROR');
+  if (failed !== undefined) {
+    throw new Error(`member thread failed: ${JSON.stringify(failed)}`);
+  }
   for (const worker of workers) {
     worker.postMessage('go');
   }
@@ -174,6 +181,7 @@ describe('concurrent connections under one owner', () => {
     const workers = 6;
 
     const outcomes = await race(
+      owner,
       Array.from({ length: workers }, (_, index) => ({
         dbPath: databasePath,
         workerId: index,
@@ -205,6 +213,7 @@ describe('concurrent connections under one owner', () => {
 
     const workers = 6;
     const outcomes = await race(
+      owner,
       Array.from({ length: workers }, (_, index) => ({
         dbPath: databasePath,
         workerId: index,
@@ -280,6 +289,7 @@ describe('concurrent connections under one owner', () => {
 
     const workers = 5;
     const outcomes = await race(
+      owner,
       Array.from({ length: workers }, (_, index) => ({
         dbPath: databasePath,
         workerId: index,
@@ -315,6 +325,7 @@ describe('concurrent connections under one owner', () => {
     const workers = 6;
 
     const outcomes = await race(
+      owner,
       Array.from({ length: workers }, (_, index) => ({
         dbPath: databasePath,
         workerId: index,

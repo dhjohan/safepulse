@@ -12,7 +12,7 @@
 
 import { parentPort, workerData } from 'node:worker_threads';
 
-const { openLedgerStore } = await import('../../../dist/node-store.js');
+const { openMemberLedgerStore } = await import('../../../dist/node-store.js');
 
 const config = workerData;
 const DIGEST = 'a'.repeat(64);
@@ -59,19 +59,8 @@ function resultOf(result) {
     : { ok: false, code: result.error.code };
 }
 
-const opened = openLedgerStore(
-  {
-    databasePath: config.dbPath,
-    ownership: {
-      ownerId: config.ownerId,
-      processKey: config.processKey,
-      ttlMs: config.ttlMs,
-      heartbeatIntervalMs: config.heartbeatIntervalMs,
-      isLeaseHolder: false,
-    },
-  },
-  config.createdAt,
-);
+// A member opens from the holder's descriptor, never from a public boolean.
+const opened = openMemberLedgerStore(config.member);
 
 if (!opened.ok) {
   announce('ERROR', { phase: 'open', code: opened.error.code });

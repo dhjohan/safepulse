@@ -18,7 +18,11 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, test } from 'vitest';
 
-import { openLedgerStore, openLedgerStoreReadOnly } from '@safepulse/ledger/node';
+import {
+  openLedgerStore,
+  openLedgerStoreReadOnly,
+  openMemberLedgerStore,
+} from '@safepulse/ledger/node';
 import type { LedgerResult, LedgerStore, OwnershipOptions } from '@safepulse/ledger';
 import type { IntentRecord } from '@safepulse/schema';
 
@@ -371,6 +375,93 @@ describe('read-only opening', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
+    }
+  });
+});
+
+/**
+ * Regressions for the ownership review.
+ *
+ * Three behaviours were wrong in a way that passing tests did not reveal: the process key
+ * was generated per call rather than per process, membership was a public boolean, and
+ * long-sweep renewal counted records instead of elapsed lease time.
+ */
+describe('process-scoped ownership', () => {
+  test('two handles in one process share one lease and one fencing token', () => {
+    const databasePath = newPath('proc-share');
+    const time = clock();
+    const first = openWritable(databasePath, 'owner-shared', time);
+    const second = openWritable(databasePath, 'owner-shared', time);
+
+    const lease = readLease(databasePath);
+    expect(lease.fencing_token).toBe(1);
+    expect(lease.owner_id).toBe('owner-shared');
+
+    // A second open must not be treated as a second owner: it joins the live entry.
+    expect(second).not.toBe(first);
+  });
+
+  test('closing the first handle does not release the lease for the second', async () => {
+    const databasePath = newPath('proc-close');
+    const time = clock();
+    const first = openWritable(databasePath, 'owner-two-handles', time);
+    const second = openWritable(databasePath, 'owner-two-handles', time);
+
+    unwrap(await first.close());
+
+    // The lease is the process's, not the first handle's.
+    const lease = readLease(databasePath);
+    expect(lease.owner_id).toBe('owner-two-handles');
+    expect(lease.fencing_token).toBe(1);
+
+    // And the surviving handle still works.
+    unwrap(await second.runRecovery({ recoveredAt: BASE }));
+    expect(
+      unwrap(await second.prepareIntent({ candidate: candidate('intent-survivor') })).recordVersion,
+    ).toBe(1);
+  });
+});
+
+describe('member connections require a holder', () => {
+  test('a member descriptor is produced only by the owning handle', async () => {
+    const databasePath = newPath('member-cap');
+    const time = clock();
+    const owner = openWritable(databasePath, 'owner-member', time);
+    const descriptor = unwrap(await owner.describeMember());
+
+    expect(descriptor.lease.ownerId).toBe('owner-member');
+    expect(descriptor.lease.fencingToken).toBe(1);
+
+    // A member is usable and reads work.
+    const member = unwrap(openMemberLedgerStore(descriptor, { nowMs: time.nowMs }));
+    stores.push(member);
+    expect(unwrap(await member.listClaims('intent-none'))).toEqual([]);
+
+    // But it never recovers: that is the owner's job.
+    const recovery = await member.runRecovery({ recoveredAt: BASE });
+    expect(recovery.ok).toBe(false);
+    if (!recovery.ok) {
+      expect(recovery.error.code).toBe('E_LEDGER_OWNERSHIP_HELD');
+      expect(recovery.error.details['reason']).toBe('NOT_OWNER');
+    }
+  });
+
+  test('a descriptor for a superseded lease is refused', async () => {
+    const databasePath = newPath('member-stale');
+    const time = clock();
+    const stale = openWritable(databasePath, 'owner-stale', time);
+    const descriptor = unwrap(await stale.describeMember());
+
+    // Let the lease expire and a successor take over.
+    time.advanceBy(20_000);
+    const successor = openWritable(databasePath, 'owner-successor', time);
+    unwrap(await successor.runRecovery({ recoveredAt: BASE }));
+
+    // The old descriptor names a token that no longer owns anything.
+    const refused = openMemberLedgerStore(descriptor, { nowMs: time.nowMs });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.error.code).toBe('E_LEDGER_OWNERSHIP_LOST');
     }
   });
 });
