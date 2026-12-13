@@ -92,10 +92,16 @@ export interface SchemaState {
    */
   readonly versions: readonly number[];
   readonly columns: readonly string[];
+  /**
+   * Null when the singleton row is absent.
+   *
+   * A reader that assumed a row would crash on precisely the damaged states these tests
+   * exist to describe, which would turn a meaningful case into an unreadable TypeError.
+   */
   readonly ownerId: string | null;
   readonly processKey: string | null;
-  readonly fencingToken: number;
-  readonly expiresAtMs: number;
+  readonly fencingToken: number | null;
+  readonly expiresAtMs: number | null;
   /** Persistent journal mode; `wal` is recorded in the file header. */
   readonly journalMode: string;
 }
@@ -122,20 +128,22 @@ export function readSchemaState(databasePath: string): SchemaState {
         `SELECT owner_id, ${processKeyExpr} AS process_key, fencing_token, expires_at_ms
          FROM ledger_ownership WHERE id = 1`,
       )
-      .get() as {
-      owner_id: string | null;
-      process_key: string | null;
-      fencing_token: number;
-      expires_at_ms: number;
-    };
+      .get() as
+      | {
+          owner_id: string | null;
+          process_key: string | null;
+          fencing_token: number;
+          expires_at_ms: number;
+        }
+      | undefined;
     return {
       version,
       versions,
       columns,
-      ownerId: row.owner_id,
-      processKey: row.process_key,
-      fencingToken: row.fencing_token,
-      expiresAtMs: row.expires_at_ms,
+      ownerId: row?.owner_id ?? null,
+      processKey: row?.process_key ?? null,
+      fencingToken: row?.fencing_token ?? null,
+      expiresAtMs: row?.expires_at_ms ?? null,
       journalMode: String(db.pragma('journal_mode', { simple: true })),
     };
   } finally {

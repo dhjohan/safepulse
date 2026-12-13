@@ -571,7 +571,9 @@ describe('schema version 5 upgrade', () => {
     // The token is the opposite case. Closing releases the lease, so the next open is a
     // new acquisition and advances the token by one. It must never reset to 1: that is
     // the property that keeps a stale writer from matching a fresh lease.
-    expect(after.fencingToken).toBe(before.fencingToken + 1);
+    expect(before.fencingToken).not.toBeNull();
+    const tokenBefore = before.fencingToken ?? 0;
+    expect(after.fencingToken).toBe(tokenBefore + 1);
     expect(after.fencingToken).toBeGreaterThan(1);
   });
 
@@ -664,6 +666,91 @@ describe('schema version 5 upgrade', () => {
     expect(fresh.version).toBe(upgraded.version);
     expect(fresh.columns).toEqual(upgraded.columns);
   });
+
+  test('lost ownership history is refused instead of re-initialised', async () => {
+    const databasePath = newPath('v5-history');
+    const time = clock();
+    const store = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-history', time) }, BASE),
+    );
+    unwrap(await store.close());
+
+    // Damaged the way a partial restore or an operator inspection leaves it: the row that
+    // records the fencing token is gone.
+    const damaged = new Database(databasePath);
+    damaged.exec('DELETE FROM ledger_ownership WHERE id = 1');
+    damaged.close();
+    const before = readSchemaState(databasePath);
+
+    const reopened = openLedgerStore(
+      { databasePath, ownership: ownership('owner-history', time) },
+      BASE,
+    );
+
+    // Re-initialising would restart the fencing token at 1 and make lost history look
+    // like a fresh database, which is the failure the "token never resets" rule exists to
+    // prevent. Refusing names the loss instead of inventing new history.
+    expect(reopened.ok).toBe(false);
+    if (!reopened.ok) {
+      expect(reopened.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
+      expect(reopened.error.details['reason']).toBe('MISSING_OWNERSHIP_RECORD');
+    }
+    // And nothing was written on the way to the refusal.
+    expect(readSchemaState(databasePath).versions).toEqual(before.versions);
+    expect(readSchemaState(databasePath).journalMode).toBe(before.journalMode);
+  }, 30_000);
+
+  test('a dropped ownership table is refused rather than recreated', async () => {
+    const databasePath = newPath('v5-history-table');
+    const time = clock();
+    const store = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-history-table', time) }, BASE),
+    );
+    unwrap(await store.close());
+
+    const damaged = new Database(databasePath);
+    damaged.exec('DROP TABLE ledger_ownership');
+    damaged.close();
+
+    const opened = openLedgerStore(
+      { databasePath, ownership: ownership('owner-history-table', time) },
+      BASE,
+    );
+
+    expect(opened.ok).toBe(false);
+    if (!opened.ok) {
+      expect(opened.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
+      expect(opened.error.details['reason']).toBe('MISSING_OWNERSHIP_TABLE');
+    }
+  }, 30_000);
+
+  test('a member connection refuses a database it was not issued for', async () => {
+    const databasePath = newPath('v5-member-schema');
+    const time = clock();
+    const owner = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-member-schema', time) }, BASE),
+    );
+    stores.push(owner);
+    const descriptor = unwrap(await owner.describeMember());
+
+    // The database is replaced by a newer schema after the descriptor is produced, which is
+    // what a swapped file or an upgrade by another process looks like to the member.
+    const replaced = new Database(databasePath);
+    replaced
+      .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+      .run(99, BASE);
+    replaced.close();
+
+    const member = openMemberLedgerStore(descriptor, { nowMs: time.nowMs });
+
+    // A member cannot migrate, so it must refuse a schema it cannot use rather than
+    // switching the file to WAL and failing later.
+    expect(member.ok).toBe(false);
+    if (!member.ok) {
+      expect(member.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
+      expect(member.error.details['found']).toBe('99');
+    }
+  }, 30_000);
 
   test('read-only opening never migrates a version-4 database', () => {
     const databasePath = newPath('v5-read-only');
