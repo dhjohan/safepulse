@@ -6,6 +6,10 @@
  * root export stays host-free.
  */
 
-export { openLedgerStore, type OpenLedgerStoreOptions } from './node/sqlite-store.js';
+export {
+  openLedgerStore,
+  openLedgerStoreReadOnly,
+  type OpenLedgerStoreOptions,
+} from './node/sqlite-store.js';
 export { LEDGER_MIGRATIONS, SUPPORTED_SCHEMA_VERSION } from './node/migrations.js';
 export type { LedgerMigration } from './node/migrations.js';

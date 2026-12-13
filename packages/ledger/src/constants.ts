@@ -10,7 +10,7 @@
  */
 
 /** Version stamped on the ledger storage contract and its schema. */
-export const LEDGER_SCHEMA_VERSION = 1;
+export const LEDGER_SCHEMA_VERSION = 4;
 
 /** Version of the write-ahead dispatch protocol documented in ledger-v1.md. */
 export const DISPATCH_PROTOCOL_VERSION = 1;

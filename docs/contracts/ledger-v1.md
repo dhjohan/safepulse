@@ -306,6 +306,29 @@ auditable without reading the audit log.
 Maintenance must not run automatically during startup recovery, must not dispatch,
 must not authorize, and must fail closed on an integrity problem.
 
+## Ownership
+
+Every writable store holds an exclusive lease; there is no production unowned write
+path. The rules and their reasoning are in
+[`docs/adr/0004-exclusive-ownership.md`](../adr/0004-exclusive-ownership.md).
+
+- `ledger_ownership` is a singleton row with a `fencing_token` that never resets, even
+  across a graceful release.
+- Ownership is acquired **before** migrations, in the transaction that creates the
+  bootstrap tables, so two processes cannot initialise concurrently.
+- Every write transaction is fenced at start and again immediately before `COMMIT`.
+- Lease and ledger writes share one connection, so a heartbeat cannot starve behind the
+  ledger's own write lock.
+- `openLedgerStoreReadOnly` performs no writes at all: it does not create the file, does
+  not migrate, and does not touch the lease.
+
+Because one process owns a database, multi-process **mutation** contention is no longer
+a reachable topology, and the process-race suite that proved cross-connection claim
+atomicity was retired with an explanation rather than deleted. The unique index on
+`natural_key_claims` remains as defence in depth against a bug in ownership itself.
+Contention between many callers is now exercised at the daemon layer, where it is
+actually reachable.
+
 ## Storage failures
 
 Storage errors are added to the intent contract's envelope rather than replacing it.
@@ -374,7 +397,7 @@ and must:
 
 ## Versioning
 
-`LEDGER_SCHEMA_VERSION` is `3`; `DISPATCH_PROTOCOL_VERSION` remains `1`.
+`LEDGER_SCHEMA_VERSION` is `4`; `DISPATCH_PROTOCOL_VERSION` remains `1`.
 
 Version 2 rebuilds `retry_authorizations` without foreign keys to `intents`, adds
 immutability triggers, and adds `failed_safe_tombstones`. It is forward-only and

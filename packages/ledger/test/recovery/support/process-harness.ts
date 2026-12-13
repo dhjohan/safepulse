@@ -216,6 +216,89 @@ export function runToAbruptExit(
   });
 }
 
+/**
+ * Spawns many workers that each try to acquire ownership of one database, and waits
+ * until every one reports `OWNER` or `REFUSED`.
+ *
+ * Unlike the contention harness this does not wait for a barrier: the race is the act
+ * of opening, so there is nothing to release.
+ */
+export function collectOwnershipResults(
+  scriptName: string,
+  configs: readonly Record<string, unknown>[],
+): Promise<{ readonly events: readonly WorkerEvent[]; readonly exited: number }> {
+  return new Promise((resolve, reject) => {
+    const children: ChildProcess[] = configs.map((config) =>
+      execFile(process.execPath, [workerPath(scriptName), JSON.stringify(config)], {
+        shell: false,
+        timeout: CHILD_TIMEOUT_MS,
+      }),
+    );
+    const events: WorkerEvent[] = [];
+    const buffers: string[] = configs.map(() => '');
+    const exited = new Set<number>();
+    let settled = false;
+
+    const finish = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      for (const child of children) {
+        child.kill('SIGKILL');
+      }
+      resolve({ events, exited: exited.size });
+    };
+
+    children.forEach((child, index) => {
+      child.stdout?.on('data', (chunk: string) => {
+        const { lines, rest } = takeLines(buffers[index] ?? '', chunk);
+        buffers[index] = rest;
+        for (const line of lines) {
+          const event = parseEvent(line);
+          if (event === null) {
+            continue;
+          }
+          if (event.event === 'OWNER' || event.event === 'REFUSED') {
+            events.push(event);
+          }
+        }
+        // Everyone has reported: stop parking the winners.
+        if (events.length === children.length) {
+          finish();
+        }
+      });
+      child.on('error', (error) => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(`worker ${String(index)} could not start: ${error.message}`));
+        }
+      });
+      child.on('exit', () => {
+        exited.add(index);
+        if (events.length === children.length) {
+          finish();
+        }
+      });
+    });
+
+    const guard = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        for (const child of children) {
+          child.kill('SIGKILL');
+        }
+        reject(
+          new Error(
+            `ownership race timed out (${String(events.length)} of ${String(children.length)} reported)`,
+          ),
+        );
+      }
+    }, CHILD_TIMEOUT_MS);
+    guard.unref();
+  });
+}
+
 /** Runs a worker to normal completion and returns its parsed announcements. */
 export function runToCompletion(
   scriptName: string,
