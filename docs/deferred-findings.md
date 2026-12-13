@@ -123,6 +123,42 @@ intent is still reported" prepared two unrelated intents, never repointed the cl
 and asserted that a healthy database was healthy. It now tampers with the owner and
 requires the specific problem code.
 
+### C-9 — "The compacted-identity guard covers every write path"
+
+**Wrong.** The guard was written into `prepareIntent` and nowhere else, so
+`createSupersedingIntent` resurrected a compacted identifier. Integrity then reported
+`RESURRECTED_INTENT` on a ledger that no API call could repair:
+
+```text
+D2-B registration of reused compacted successor ID: OK
+D2-B create with compacted identity: OK
+D2-B integrity after create: [{"intentId":"intent-d2-retired","problem":"RESURRECTED_INTENT"}]
+```
+
+The guard is now one shared `assertIdentityUnused`, called from both write paths.
+
+### C-10 — "Retention eligibility only needs the direct-successor exclusion"
+
+**Incomplete, and it produced a livelock.** A multi-generation absent chain was
+selected in one sweep; the second tombstone collided on the natural-key primary key, so
+the transaction aborted with `E_LEDGER_INVARIANT` while integrity reported nothing
+wrong — and every later sweep failed identically.
+
+```text
+D2-A multi-generation retention: E_LEDGER_INVARIANT
+D2-A integrity after sweep: []
+```
+
+Eligibility now also requires that a record still owns the keys it targets, and that no
+other tombstone already constrains them. The exclusion applies only to the class that
+writes a key constraint: a `FAILED_SAFE` record retains none, so it stays eligible even
+when its key belongs to its original — excluding it would strand every failed-safe
+successor.
+
+A consequence worth stating: an intermediate generation whose key is retained elsewhere
+is never compacted. That is deliberate, it blocks no other work, and reclaiming those
+rows would need a per-target ownership model that this phase does not justify.
+
 ---
 
 ## Open deferrals
@@ -271,35 +307,39 @@ loop device, plus fault injection below the SQLite driver.
 
 ## Closed
 
-| Finding                                                                       | Closed by                                                                                                                                 |
-| :---------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
-| `runRetention` failed with `E_LEDGER_IO` on a superseded `FAILED_SAFE` intent | `ON DELETE SET NULL` on `retry_authorizations.consumed_by_intent_id`; a superseding intent now returns its borrowed claim to the original |
-| `inspectIntegrity` reported `MISSING_CLAIM` after a legitimate retry          | Integrity now models "exactly one live owner per natural key" and accepts a claim owned by a superseding intent                           |
-| Integrity ignored `record_json.intentId` and projection columns               | `parseRow` refuses a row whose record names a different intent; integrity compares every projection column                                |
-| Public read paths could throw a raw engine exception                          | All reads go through `guard`, and `no-restricted-syntax` now bans `throw` in `packages/ledger/src/node`                                   |
-| `E_LEDGER_IO` masked constraint violations                                    | New bounded code `E_LEDGER_INVARIANT` for `SQLITE_CONSTRAINT*`                                                                            |
-| `remainingEligibleCount` undercounted                                         | Computed with a query over eligible rows instead of the fetch window                                                                      |
-| `:memory:` was documented but cannot hold a WAL journal                       | Rejected explicitly with `UNSUPPORTED_IN_MEMORY` and documented                                                                           |
-| Open-time WAL acquisition had no retry budget                                 | `busy_timeout` is now set before `journal_mode`                                                                                           |
-| Integrity swept without a read transaction                                    | `BEGIN DEFERRED` snapshot                                                                                                                 |
-| `schema` and `fingerprint` had no purity guard                                | `packages/schema/src/purity.test.ts`, `packages/fingerprint/src/purity.test.ts`                                                           |
-| D-5 — recovery documented as a precondition but never enforced                | Mutation gate enforced in `inTransaction`; `E_LEDGER_RECOVERY_REQUIRED`; `docs/adr/0002-recovery-ownership.md`                            |
-| Integrity resolved claim owners in one order-dependent pass (C-4)             | Two-pass sweep, found by the contention suite                                                                                             |
-| Integrity problems were ignored by recovery and retention                     | Both verify integrity inside their transaction and refuse with `E_LEDGER_CORRUPT`                                                         |
-| The commit boundary was untestable                                            | `packages/ledger/src/node/transaction.ts` and `transaction.test.ts`, including a failing `COMMIT`                                         |
-| Retention reset a consumed grant and allowed replay (C-6)                     | Grant-referenced records are never compactable; `consumed_by_intent_id` is `ON DELETE RESTRICT`                                           |
-| Retention wedged on a grant-referenced original (C-6)                         | Same predicate; unrelated work still compacts                                                                                             |
-| Integrity accepted only one supersession hop (C-7)                            | Ancestry walk over the whole chain, bounded and cycle-checked                                                                             |
-| "Unacknowledged" crash windows were acknowledged (C-5)                        | Three silent checkpoints asserted with `runToAbruptExit`                                                                                  |
-| Same-grant multi-process consumption was untested                             | R3a presents one grant from six processes                                                                                                 |
-| Read-only database failure was untested                                       | `read-only storage` case, POSIX-enforced assertion                                                                                        |
-| Race harness killed workers on success and ignored fixture failure            | Children exit naturally; abort tears down; only aborts kill                                                                               |
-| Journal read errors were treated as "no invocation"                           | Only `ENOENT` is empty; other errors fail the test                                                                                        |
-| Integrity accepted a chain without validating intermediate dispositions (C-8) | Per-link `REQUIRES_AUTHORIZATION` requirement; negative matrix covers committed intermediates                                             |
-| An "unrelated owner" test asserted nothing (C-8)                              | Replaced with tamper-based fixtures requiring specific problem codes                                                                      |
-| Open-time `close()` could replace the primary failure                         | `closeQuietly`; pragma verification moved inside the guarded region                                                                       |
-| Retention could not compact a grant-referenced record (D-4, partial)          | Migration v2: authorization identifiers are history, not foreign keys; immutability enforced by triggers                                  |
-| `FAILED_SAFE` compaction left no audit trace (D-4, partial)                   | `failed_safe_tombstones` with SHA-256 of the stored record; `RESURRECTED_INTENT` integrity problem                                        |
-| A compacted identifier could be reused                                        | `prepareIntent` refuses with `reason: COMPACTED_IDENTITY`                                                                                 |
-| Absent/aborted records had no tombstone (D-4)                                 | Migration v3: `retained_record_tombstones` plus `retained_key_constraints`; collision consults constraints, retry rehydrates atomically   |
-| A retry could not be registered after its original was compacted              | `readRecordForValidation` resolves live or retained records for every authorization check                                                 |
+| Finding                                                                         | Closed by                                                                                                                                 |
+| :------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| `runRetention` failed with `E_LEDGER_IO` on a superseded `FAILED_SAFE` intent   | `ON DELETE SET NULL` on `retry_authorizations.consumed_by_intent_id`; a superseding intent now returns its borrowed claim to the original |
+| `inspectIntegrity` reported `MISSING_CLAIM` after a legitimate retry            | Integrity now models "exactly one live owner per natural key" and accepts a claim owned by a superseding intent                           |
+| Integrity ignored `record_json.intentId` and projection columns                 | `parseRow` refuses a row whose record names a different intent; integrity compares every projection column                                |
+| Public read paths could throw a raw engine exception                            | All reads go through `guard`, and `no-restricted-syntax` now bans `throw` in `packages/ledger/src/node`                                   |
+| `E_LEDGER_IO` masked constraint violations                                      | New bounded code `E_LEDGER_INVARIANT` for `SQLITE_CONSTRAINT*`                                                                            |
+| `remainingEligibleCount` undercounted                                           | Computed with a query over eligible rows instead of the fetch window                                                                      |
+| `:memory:` was documented but cannot hold a WAL journal                         | Rejected explicitly with `UNSUPPORTED_IN_MEMORY` and documented                                                                           |
+| Open-time WAL acquisition had no retry budget                                   | `busy_timeout` is now set before `journal_mode`                                                                                           |
+| Integrity swept without a read transaction                                      | `BEGIN DEFERRED` snapshot                                                                                                                 |
+| `schema` and `fingerprint` had no purity guard                                  | `packages/schema/src/purity.test.ts`, `packages/fingerprint/src/purity.test.ts`                                                           |
+| D-5 — recovery documented as a precondition but never enforced                  | Mutation gate enforced in `inTransaction`; `E_LEDGER_RECOVERY_REQUIRED`; `docs/adr/0002-recovery-ownership.md`                            |
+| Integrity resolved claim owners in one order-dependent pass (C-4)               | Two-pass sweep, found by the contention suite                                                                                             |
+| Integrity problems were ignored by recovery and retention                       | Both verify integrity inside their transaction and refuse with `E_LEDGER_CORRUPT`                                                         |
+| The commit boundary was untestable                                              | `packages/ledger/src/node/transaction.ts` and `transaction.test.ts`, including a failing `COMMIT`                                         |
+| Retention reset a consumed grant and allowed replay (C-6)                       | Grant-referenced records are never compactable; `consumed_by_intent_id` is `ON DELETE RESTRICT`                                           |
+| Retention wedged on a grant-referenced original (C-6)                           | Same predicate; unrelated work still compacts                                                                                             |
+| Integrity accepted only one supersession hop (C-7)                              | Ancestry walk over the whole chain, bounded and cycle-checked                                                                             |
+| "Unacknowledged" crash windows were acknowledged (C-5)                          | Three silent checkpoints asserted with `runToAbruptExit`                                                                                  |
+| Same-grant multi-process consumption was untested                               | R3a presents one grant from six processes                                                                                                 |
+| Read-only database failure was untested                                         | `read-only storage` case, POSIX-enforced assertion                                                                                        |
+| Race harness killed workers on success and ignored fixture failure              | Children exit naturally; abort tears down; only aborts kill                                                                               |
+| Journal read errors were treated as "no invocation"                             | Only `ENOENT` is empty; other errors fail the test                                                                                        |
+| Integrity accepted a chain without validating intermediate dispositions (C-8)   | Per-link `REQUIRES_AUTHORIZATION` requirement; negative matrix covers committed intermediates                                             |
+| An "unrelated owner" test asserted nothing (C-8)                                | Replaced with tamper-based fixtures requiring specific problem codes                                                                      |
+| Open-time `close()` could replace the primary failure                           | `closeQuietly`; pragma verification moved inside the guarded region                                                                       |
+| Retention could not compact a grant-referenced record (D-4, partial)            | Migration v2: authorization identifiers are history, not foreign keys; immutability enforced by triggers                                  |
+| `FAILED_SAFE` compaction left no audit trace (D-4, partial)                     | `failed_safe_tombstones` with SHA-256 of the stored record; `RESURRECTED_INTENT` integrity problem                                        |
+| A compacted identifier could be reused                                          | `prepareIntent` refuses with `reason: COMPACTED_IDENTITY`                                                                                 |
+| Absent/aborted records had no tombstone (D-4)                                   | Migration v3: `retained_record_tombstones` plus `retained_key_constraints`; collision consults constraints, retry rehydrates atomically   |
+| A retry could not be registered after its original was compacted                | `readRecordForValidation` resolves live or retained records for every authorization check                                                 |
+| Compacted identity could be resurrected through `createSupersedingIntent` (C-9) | Shared `assertIdentityUnused` in both write paths                                                                                         |
+| Multi-generation compaction livelocked retention (C-10)                         | Ownership and retained-constraint exclusions in eligibility                                                                               |
+| `REHYDRATED` events were backdated to the grant timestamp                       | Stamped with the retry attempt (`request.createdAt`)                                                                                      |
+| Integrity reported `MISSING_CLAIM` across a tombstone boundary                  | Ancestry resolved over live records _and_ retained tombstones                                                                             |
