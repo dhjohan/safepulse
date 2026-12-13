@@ -117,7 +117,10 @@ describe('open-time failures', () => {
 
   test('a newer schema version is refused without downgrade or repair', async () => {
     const space = workspace();
-    await prepared(space);
+    const owner = await prepared(space);
+    // Release the lease first: otherwise the reopen is refused for ownership before the
+    // schema check is ever reached, and the test would pass for the wrong reason.
+    unwrap(await owner.close());
     const raw = new Database(space.dbPath);
     raw
       .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')

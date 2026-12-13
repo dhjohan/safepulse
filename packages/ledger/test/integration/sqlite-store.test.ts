@@ -255,7 +255,7 @@ describe('collision and claim enforcement', () => {
     expect(unwrap(await store.inspectIntegrity()).intentCount).toBe(1);
   });
 
-  test('a second connection is blocked by a claim committed through the first', async () => {
+  test('a claim committed by the owner still blocks a later owner', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-'));
     directories.push(directory);
     const databasePath = join(directory, 'ledger.db');
@@ -280,20 +280,23 @@ describe('collision and claim enforcement', () => {
         occurredAt: probedAt,
       }),
     );
+    unwrap(await first.close());
 
-    // A second connection has its own recovery gate, and its sweep sees only
-    // terminal records here, so nothing is rewritten.
+    // Ownership makes two simultaneous writers unreachable, so the durable guarantee
+    // to prove is that the claim survives a change of owner: the successor process
+    // must still be blocked by the committed key.
     const second = await openStore(databasePath);
-    const blocked = unwrapCode(
-      await second.prepareIntent({
-        candidate: buildIntent({
-          intentId: 'intent-ledger-0013',
-          naturalKey: KEY,
-          targetId: 'target-pr-0009',
+    expect(
+      unwrapCode(
+        await second.prepareIntent({
+          candidate: buildIntent({
+            intentId: 'intent-ledger-0013',
+            naturalKey: KEY,
+            targetId: 'target-pr-0009',
+          }),
         }),
-      }),
-    );
-    expect(blocked).toBe('E_ALREADY_COMMITTED');
+      ),
+    ).toBe('E_ALREADY_COMMITTED');
   });
 
   test('a stale record version is refused instead of overwriting', async () => {
@@ -1234,7 +1237,7 @@ describe('recovery gate', () => {
   test('reads stay available before recovery so an operator can inspect', async () => {
     const store = openStoreRaw();
     expect(unwrap(await store.inspectIntegrity()).ok).toBe(true);
-    expect(unwrap(await store.describe()).schemaVersion).toBe(1);
+    expect(unwrap(await store.describe()).schemaVersion).toBe(4);
     expect(unwrapCode(await store.getIntent({ intentId: 'intent-ledger-0502' }))).toBe(
       'E_LEDGER_NOT_FOUND',
     );
@@ -1257,23 +1260,20 @@ describe('recovery gate', () => {
     ).toBe(1);
   });
 
-  test('a gate opens only for the store that recovered', async () => {
+  test('a second live store cannot share the database at all', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-'));
     directories.push(directory);
     const databasePath = join(directory, 'ledger.db');
     const recovered = await openStore(databasePath);
-    const untouched = openStoreRaw(databasePath);
-    expect(
-      unwrapCode(
-        await untouched.prepareIntent({
-          candidate: buildIntent({
-            intentId: 'intent-ledger-0504',
-            naturalKey: 'github:acme/widgets:pull-request-504',
-            targetId: 'target-pr-0504',
-          }),
-        }),
-      ),
-    ).toBe('E_LEDGER_RECOVERY_REQUIRED');
+
+    // The recovery gate is now preceded by a harder question. A second process never
+    // becomes an owner, so it cannot reach the state where the gate would matter.
+    const opened = openLedgerStore({ databasePath }, created);
+    expect(opened.ok).toBe(false);
+    if (!opened.ok) {
+      expect(opened.error.code).toBe('E_LEDGER_OWNERSHIP_HELD');
+    }
+
     expect(
       unwrap(
         await recovered.prepareIntent({

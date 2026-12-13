@@ -238,9 +238,27 @@ function crashConfig(
   };
 }
 
-/** Opens the database the crashed process left behind, without recovering it. */
+/**
+ * Opens the database the crashed process left behind, without recovering it.
+ *
+ * A killed owner leaves an unexpired lease, so takeover is refused until that lease
+ * expires - which is the intended behaviour, not an inconvenience. Rather than waiting,
+ * the parent supplies a clock past the expiry, which is exactly what a real successor
+ * observes after the TTL and keeps these tests fast and deterministic.
+ */
 function reopen(space: ReturnType<typeof createWorkspace>): LedgerStore {
-  const opened = openLedgerStore({ databasePath: space.dbPath }, created);
+  const opened = openLedgerStore(
+    {
+      databasePath: space.dbPath,
+      ownership: {
+        ownerId: 'owner-recovery-parent',
+        ttlMs: 15_000,
+        heartbeatIntervalMs: 5_000,
+        nowMs: () => Date.now() + 120_000,
+      },
+    },
+    created,
+  );
   if (!opened.ok) {
     throw new Error(`reopen failed: ${opened.error.code}`);
   }
