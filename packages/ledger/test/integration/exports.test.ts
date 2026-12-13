@@ -47,8 +47,8 @@ test('the built package exposes the ledger contract surface', () => {
   }
 });
 
-test('the built package reports schema version 4 and dispatch protocol 1', () => {
-  expect(ledger.LEDGER_SCHEMA_VERSION).toBe(4);
+test('the built package reports schema version 5 and dispatch protocol 1', () => {
+  expect(ledger.LEDGER_SCHEMA_VERSION).toBe(5);
   expect(ledger.DISPATCH_PROTOCOL_VERSION).toBe(1);
 });
 
