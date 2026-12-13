@@ -81,6 +81,26 @@ function openStoreRaw(databasePath?: string): LedgerStore {
   return store;
 }
 
+/** Reads the ownership row without taking ownership. */
+function readLease(databasePath: string): {
+  owner_id: string | null;
+  process_key: string | null;
+  fencing_token: number;
+  expires_at_ms: number;
+} {
+  const db = new Database(databasePath, { readonly: true });
+  try {
+    return db
+      .prepare(
+        `SELECT owner_id, process_key, fencing_token, expires_at_ms
+         FROM ledger_ownership WHERE id = 1`,
+      )
+      .get() as never;
+  } finally {
+    db.close();
+  }
+}
+
 /** Opens a store and completes the recovery sweep the gate requires. */
 async function openStore(databasePath?: string): Promise<LedgerStore> {
   const store = openStoreRaw(databasePath);
@@ -1260,7 +1280,7 @@ describe('recovery gate', () => {
     ).toBe(1);
   });
 
-  test('a second live store cannot share the database at all', async () => {
+  test('a second process cannot share the database at all', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-'));
     directories.push(directory);
     const databasePath = join(directory, 'ledger.db');
@@ -1268,7 +1288,15 @@ describe('recovery gate', () => {
 
     // The recovery gate is now preceded by a harder question. A second process never
     // becomes an owner, so it cannot reach the state where the gate would matter.
-    const opened = openLedgerStore({ databasePath }, created);
+    //
+    // Another process presents a different owner identity, which is what a deployment does
+    // when its processes are separately configured. An *unspecified* owner identity now
+    // defaults to this process's own, so a same-process reopen correctly joins rather than
+    // competes.
+    const opened = openLedgerStore(
+      { databasePath, ownership: { ownerId: 'owner-from-another-process' } },
+      created,
+    );
     expect(opened.ok).toBe(false);
     if (!opened.ok) {
       expect(opened.error.code).toBe('E_LEDGER_OWNERSHIP_HELD');
@@ -1278,6 +1306,32 @@ describe('recovery gate', () => {
       unwrap(
         await recovered.prepareIntent({
           candidate: buildIntent({ intentId: 'intent-ledger-0505', naturalKey: KEY }),
+        }),
+      ).recordVersion,
+    ).toBe(1);
+  });
+
+  test('a same-process reopen joins the live lease instead of competing with itself', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-'));
+    directories.push(directory);
+    const databasePath = join(directory, 'ledger.db');
+    const recovered = await openStore(databasePath);
+
+    // No owner identity supplied, so this process's default applies to both handles. One
+    // process owns one database, and the second handle is a participant rather than a
+    // rival - it must not be refused, and it must not bump the fencing token.
+    const reopened = openLedgerStore({ databasePath }, created);
+    expect(reopened.ok).toBe(true);
+    if (reopened.ok) {
+      stores.push(reopened.value);
+    }
+
+    const lease = readLease(databasePath);
+    expect(lease.fencing_token).toBe(1);
+    expect(
+      unwrap(
+        await recovered.prepareIntent({
+          candidate: buildIntent({ intentId: 'intent-ledger-0506', naturalKey: KEY }),
         }),
       ).recordVersion,
     ).toBe(1);

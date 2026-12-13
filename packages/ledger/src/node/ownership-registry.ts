@@ -5,64 +5,118 @@
  * process key per call made two handles in one process look like two owners, and it let
  * the first close release a lease another handle was still using.
  *
- * This registry fixes both by giving one process exactly one owning handle per database:
+ * This registry fixes both, and adds the piece a long-lived host needs:
  *
- * - the first open acquires the lease and records a holder;
- * - later opens reuse the same lease and increment a reference count;
+ * - the first open acquires the lease and records a **generation**;
+ * - later opens join it and increment a reference count;
+ * - reacquisition after expiry starts a **new generation**, so handles from the old one
+ *   can neither write through a stale token nor release the fresh lease;
  * - the first close decrements but does not release;
  * - the last close releases.
  *
  * Members are *not* configured by a public boolean. They are derived from a live holder,
  * either in-process via `openMemberConnection()` or across an isolate via a
  * `MemberDescriptor` that only a holder can produce. A caller cannot declare itself
- * subordinate without first holding the lease.
+ * subordinate without first holding the lease. A member's lifetime is therefore
+ * independent of the registry: it holds its own lease claim and is fenced on every write.
+ *
+ * Two details here are load-bearing rather than tidy:
+ *
+ * - Database identity is canonicalised. `path.resolve` alone leaves aliases - symlinks,
+ *   Windows case variants - as separate entries, and two entries mean two reference
+ *   counts for one file, so closing one releases the lease the other still uses.
+ * - The process key is cryptographic. Correctness rests on the fencing token, but the
+ *   process key is what separates two processes that share an `ownerId`, and a timestamp
+ *   plus 32 bits of `Math.random` is guessable enough to collide in a long-lived
+ *   deployment.
  *
  * Node-only module. Reachable from `@safepulse/ledger/node` only.
  */
 
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
 
 import type { OwnershipLease } from '../ownership-types.js';
 
 /**
  * A capability describing a member connection.
  *
- * Produced only by {@link describeMember} on a live holder. The brand is a type-level
- * constraint: at runtime it is a plain object, which is acceptable because the lease it
- * names is still verified on every write, so a forged descriptor grants no authority
- * beyond what the fence already allows.
+ * Produced only by {@link describeMember} on a live holder. At runtime it is a plain
+ * object, which is acceptable because the lease it names is still verified on every
+ * write, so a forged descriptor grants no authority beyond what the fence already allows.
  */
 export interface MemberDescriptor {
   readonly databasePath: string;
   readonly lease: OwnershipLease;
   readonly ttlMs: number;
-  readonly readonlyBrand?: 'member';
 }
 
-interface HoldEntry {
-  readonly databasePath: string;
+/**
+ * One process's ownership of one database.
+ *
+ * `generation` increments whenever this process reacquires after its lease expired. It is
+ * what makes a handle from a previous generation inert: its slot names a generation that
+ * no longer owns anything, so it can neither decrement the live count nor release.
+ */
+interface ProcessEntry {
+  readonly canonicalPath: string;
   readonly ownerId: string;
-  readonly processKey: string;
-  fencingToken: number;
-  /** Owning handles currently open in this process. */
+  /** Current lease this process holds. */
+  lease: OwnershipLease;
+  /**
+   * Real expiry, read from the ownership row.
+   *
+   * A caller-computed `now + ttl` is not the row's expiry, and treating it as such makes an
+   * expired entry look live forever.
+   */
+  expiresAtMs: number;
+  /** Increments on each reacquisition after expiry. */
+  generation: number;
+  /** Owning handles currently open in this process for this generation. */
   holders: number;
-  /** Member connections currently open in this process. */
-  members: number;
 }
 
-/** One key per process, shared by every handle it opens. */
-const PROCESS_KEY = `process-${randomHex()}`;
-
-const entries = new Map<string, HoldEntry>();
-
-function randomHex(): string {
-  // `crypto.randomUUID` is not injectable, and this value needs no cryptographic
-  // properties: the fencing token is what carries correctness.
-  return `${Date.now().toString(36)}-${Math.floor(Math.random() * 0xffffffff).toString(36)}`;
+/** A handle's claim on one generation of one entry. */
+export interface HolderSlot {
+  readonly entry: ProcessEntry;
+  readonly generation: number;
 }
 
-function keyOf(databasePath: string, ownerId: string): string {
-  return `${resolve(databasePath)}\u0000${ownerId}`;
+/** One process key per process, shared by every handle it opens. */
+const PROCESS_KEY = `process-${randomBytes(24).toString('hex')}`;
+
+/** One default owner identity per process, so default opens can share a lease. */
+const PROCESS_OWNER_ID = `owner-${randomBytes(24).toString('hex')}`;
+
+const entries = new Map<string, ProcessEntry>();
+
+function keyOf(canonicalPath: string, ownerId: string): string {
+  return `${canonicalPath}\u0000${ownerId}`;
+}
+
+/**
+ * Canonical identity for a database file.
+ *
+ * Follows symlinks and, on Windows, resolves the on-disk casing, so two spellings of one
+ * file are one entry. Hard links to the same inode remain two entries: SQLite locks by
+ * path, not by inode, so treating them as one would not be a fix anyway.
+ */
+export function canonicalDatabasePath(databasePath: string): string {
+  const normalized = resolve(databasePath);
+  let resolved: string;
+  try {
+    resolved = realpathSync(normalized);
+  } catch {
+    // Not created yet (or unreadable): the normalized path is the best identity available,
+    // and a fresh database is created before the second handle can alias it.
+    resolved = normalized;
+  }
+  // Windows resolves paths case-insensitively while `realpathSync` preserves the casing
+  // the caller used, so `C:\A\ledger.db` and `c:\a\ledger.db` are one file that must be
+  // one registry entry. They cannot be distinct files, because two names differing only
+  // in case cannot coexist in one directory. POSIX paths stay case-sensitive.
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 /** The process-wide key. Exposed so the store can report it, not so callers can set it. */
@@ -70,46 +124,81 @@ export function processKey(): string {
   return PROCESS_KEY;
 }
 
+/** The process-wide default owner identity. */
+export function processOwnerId(): string {
+  return PROCESS_OWNER_ID;
+}
+
 /**
- * Returns the entry a holder open should join, or null when this process must acquire.
+ * Returns the entry a holder open should consider joining, or null when this process must
+ * acquire.
  *
- * An entry whose lease already expired is discarded: a later acquisition gets a higher
- * fencing token, which is exactly what a successor process would see.
+ * Expiry is judged against the entry's own recorded expiry, not a caller-computed one.
  */
 export function findLiveEntry(
-  databasePath: string,
+  canonicalPath: string,
   ownerId: string,
   nowMs: number,
-  expiresAtMs: number,
-): HoldEntry | null {
-  const entry = entries.get(keyOf(databasePath, ownerId));
+): ProcessEntry | null {
+  const entry = entries.get(keyOf(canonicalPath, ownerId));
   if (entry === undefined) {
     return null;
   }
-  if (expiresAtMs <= nowMs) {
-    entries.delete(keyOf(databasePath, ownerId));
+  if (entry.expiresAtMs <= nowMs) {
     return null;
   }
   return entry;
 }
 
-/** Records an acquiring open. */
-export function recordAcquisition(databasePath: string, lease: OwnershipLease): HoldEntry {
-  const entry: HoldEntry = {
-    databasePath: resolve(databasePath),
-    ownerId: lease.ownerId,
-    processKey: lease.processKey,
-    fencingToken: lease.fencingToken,
-    holders: 1,
-    members: 0,
-  };
-  entries.set(keyOf(databasePath, lease.ownerId), entry);
-  return entry;
+/** Joins a live entry, incrementing its holder count. */
+export function joinEntry(entry: ProcessEntry): HolderSlot {
+  entry.holders += 1;
+  return { entry, generation: entry.generation };
 }
 
-/** Increments the holder count for an entry that is being joined. */
-export function addHolder(entry: HoldEntry): void {
-  entry.holders += 1;
+/**
+ * Records an acquiring open, starting a new generation for this database.
+ *
+ * Any previous entry is replaced: its lease expired, and its generation is finished. A
+ * successor in another process sees the same thing, so a higher token and an inert old
+ * generation are the consistent outcome.
+ */
+export function recordAcquisition(
+  canonicalPath: string,
+  lease: OwnershipLease,
+  expiresAtMs: number,
+): HolderSlot {
+  const previous = entries.get(keyOf(canonicalPath, lease.ownerId));
+  const generation = previous === undefined ? 0 : previous.generation + 1;
+  const entry: ProcessEntry = {
+    canonicalPath,
+    ownerId: lease.ownerId,
+    lease,
+    expiresAtMs,
+    generation,
+    holders: 1,
+  };
+  entries.set(keyOf(canonicalPath, lease.ownerId), entry);
+  return { entry, generation };
+}
+
+/**
+ * Records a renewal against the entry this slot still owns.
+ *
+ * Refused when the slot names a superseded generation: renewing a stale entry would keep
+ * an expired lease looking live and let a fence that already failed appear renewable.
+ */
+export function renewEntry(
+  slot: HolderSlot,
+  lease: OwnershipLease,
+  expiresAtMs: number,
+): { readonly ok: true } | { readonly ok: false } {
+  if (slot.generation !== slot.entry.generation) {
+    return { ok: false };
+  }
+  slot.entry.lease = lease;
+  slot.entry.expiresAtMs = expiresAtMs;
+  return { ok: true };
 }
 
 /**
@@ -118,58 +207,25 @@ export function addHolder(entry: HoldEntry): void {
  * Releasing on every close was the defect: the first close evicted the owner that other
  * handles in the same process were still using.
  */
-export function removeHolder(
-  databasePath: string,
-  ownerId: string,
-): { readonly releaseNow: boolean; readonly members: number } {
-  const key = keyOf(databasePath, ownerId);
-  const entry = entries.get(key);
-  if (entry === undefined) {
-    return { releaseNow: false, members: 0 };
+export function removeHolder(slot: HolderSlot): { readonly releaseNow: boolean } {
+  const entry = slot.entry;
+  if (slot.generation !== entry.generation) {
+    // A handle from a finished generation owns nothing.
+    return { releaseNow: false };
   }
   entry.holders = Math.max(0, entry.holders - 1);
   if (entry.holders > 0) {
-    return { releaseNow: false, members: entry.members };
+    return { releaseNow: false };
   }
-  // Holders are gone but members remain: the coordinator must join them first.
-  if (entry.members > 0) {
-    return { releaseNow: false, members: entry.members };
-  }
-  entries.delete(key);
-  return { releaseNow: true, members: 0 };
+  entries.delete(keyOf(entry.canonicalPath, entry.ownerId));
+  return { releaseNow: true };
 }
 
-/** Registers a member against an existing entry, or refuses when none is live. */
-export function addMember(
-  databasePath: string,
-  ownerId: string,
-): { readonly ok: true; readonly entry: HoldEntry } | { readonly ok: false } {
-  const entry = entries.get(keyOf(databasePath, ownerId));
-  if (entry === undefined) {
-    return { ok: false };
-  }
-  entry.members += 1;
-  return { ok: true, entry };
-}
-
-/** Removes a member registration. */
-export function removeMember(databasePath: string, ownerId: string): void {
-  const entry = entries.get(keyOf(databasePath, ownerId));
-  if (entry !== undefined) {
-    entry.members = Math.max(0, entry.members - 1);
-  }
-}
-
-/** Builds the descriptor a worker isolate needs to open a member connection. */
+/** Builds the descriptor a worker isolate needs. */
 export function describeMember(
   databasePath: string,
   lease: OwnershipLease,
   ttlMs: number,
 ): MemberDescriptor {
   return { databasePath: resolve(databasePath), lease, ttlMs };
-}
-
-/** Clears all state. Test-only, and deliberately not exported from the entrypoint. */
-export function resetRegistryForTests(): void {
-  entries.clear();
 }

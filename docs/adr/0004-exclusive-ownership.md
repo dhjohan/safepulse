@@ -71,6 +71,16 @@ The consequence is the one that matters: a live legacy lease stays live, and a n
 still refused. Upgrading is not a takeover. An expired or released lease is then acquired
 normally and the token increments exactly once.
 
+## Ownership history is never reconstructed
+
+Losing the ownership row is not the same as having no ownership yet, and telling those
+apart is what keeps the fencing token meaningful. A database that records version 4 or
+later and has no ownership table, or no singleton row, is refused with
+`E_LEDGER_UNSUPPORTED_SCHEMA` and no write: re-bootstrapping would restart the token at 1
+and present damaged history as a fresh database. The reachable non-malicious causes - a
+partial restore, an operator inspection, a file copied without its ownership state - are
+exactly the cases this covers.
+
 The newer-schema check runs before this step, not only inside the migration loop. A build
 must not write to a database it does not understand, and the compatibility step does write.
 
