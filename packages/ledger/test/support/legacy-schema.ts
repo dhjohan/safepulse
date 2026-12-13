@@ -83,10 +83,21 @@ export function seedLegacyLease(databasePath: string, lease: LegacyLease): void 
 /** On-disk schema facts the assertions care about. */
 export interface SchemaState {
   readonly version: number;
+  /**
+   * Every recorded migration version, in order.
+   *
+   * `version` alone is `MAX(version)`, which cannot show that a row was inserted: adding
+   * version 5 to a database that already holds 6 leaves the maximum at 6. A refusal test
+   * that checked only the maximum would pass while the database was modified.
+   */
+  readonly versions: readonly number[];
   readonly columns: readonly string[];
   readonly ownerId: string | null;
   readonly processKey: string | null;
   readonly fencingToken: number;
+  readonly expiresAtMs: number;
+  /** Persistent journal mode; `wal` is recorded in the file header. */
+  readonly journalMode: string;
 }
 
 /** Reads the schema and lease row without taking ownership. */
@@ -96,31 +107,36 @@ export function readSchemaState(databasePath: string): SchemaState {
     const columns = (db.prepare('PRAGMA table_info(ledger_ownership)').all() as { name: string }[])
       .map((row) => row.name)
       .sort();
-    const version = (
-      db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations').get() as {
+    const versions = (
+      db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as {
         version: number;
-      }
-    ).version;
+      }[]
+    ).map((row) => row.version);
+    const version = versions.length === 0 ? 0 : Math.max(...versions);
     // A pre-v5 database has no `process_key`, so the projection is chosen from the actual
     // columns rather than assumed. Reading it unconditionally would make the legacy
     // assertions themselves fail on the shape they are meant to describe.
     const processKeyExpr = columns.includes('process_key') ? 'process_key' : 'NULL';
     const row = db
       .prepare(
-        `SELECT owner_id, ${processKeyExpr} AS process_key, fencing_token
+        `SELECT owner_id, ${processKeyExpr} AS process_key, fencing_token, expires_at_ms
          FROM ledger_ownership WHERE id = 1`,
       )
       .get() as {
       owner_id: string | null;
       process_key: string | null;
       fencing_token: number;
+      expires_at_ms: number;
     };
     return {
       version,
+      versions,
       columns,
       ownerId: row.owner_id,
       processKey: row.process_key,
       fencingToken: row.fencing_token,
+      expiresAtMs: row.expires_at_ms,
+      journalMode: String(db.pragma('journal_mode', { simple: true })),
     };
   } finally {
     db.close();

@@ -553,7 +553,7 @@ describe('schema version 5 upgrade', () => {
     expect(state.columns.filter((column) => column === 'process_key')).toHaveLength(1);
   });
 
-  test('reopening a version-5 database changes nothing', async () => {
+  test('reopening never reruns migrations or resets the fencing token', async () => {
     const databasePath = newPath('v5-idempotent');
     const time = clock();
     const first = openWritable(databasePath, 'owner-repeat', time);
@@ -575,12 +575,19 @@ describe('schema version 5 upgrade', () => {
     expect(after.fencingToken).toBeGreaterThan(1);
   });
 
-  test('a newer schema version is refused before anything is written', () => {
+  test('a newer schema version is refused before the database is modified', () => {
     const databasePath = newPath('v5-newer');
     createLegacyDatabase(databasePath, 4);
+    seedLegacyLease(databasePath, {
+      ownerId: 'legacy-newer',
+      fencingToken: 11,
+      expiresAtMs: 1_000_000,
+    });
     const db = new Database(databasePath);
     db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(6, BASE);
     db.close();
+
+    const before = readSchemaState(databasePath);
 
     const time = clock();
     const opened = openLedgerStore(
@@ -593,7 +600,13 @@ describe('schema version 5 upgrade', () => {
       expect(opened.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
       expect(opened.error.details['found']).toBe('6');
     }
-    expect(readSchemaState(databasePath).version).toBe(6);
+
+    // Comparing the whole state, not just the maximum version. `MAX(version)` stays 6
+    // whether or not version 5 is inserted alongside it, so a maximum-only assertion
+    // would have passed while the compatibility step had already written. The ordered
+    // version list, the columns, the lease row, and the persistent journal mode are all
+    // evidence that the refusal happened before any write.
+    expect(readSchemaState(databasePath)).toEqual(before);
   });
 
   test('an ownership table this build cannot upgrade is refused, not guessed at', () => {

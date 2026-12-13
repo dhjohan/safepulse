@@ -467,9 +467,14 @@ guessed at.
 - A change to the stored schema requires a forward-only, transactional migration and a new schema version.
 - No destructive migration ships without its own reviewed plan.
 
-An engine that opens a database with an unknown or newer schema version must fail with `E_LEDGER_UNSUPPORTED_SCHEMA` and must not attempt a repair. This check runs
-**before** any write, including before the version-5 compatibility step: a build must not
-modify a database it does not understand.
+An engine that opens a database with an unknown or newer schema version must fail with `E_LEDGER_UNSUPPORTED_SCHEMA` and must not attempt a repair.
+
+That check runs **before any write**, and "write" includes the persistent pragmas. Only
+connection-scoped settings are applied first — `busy_timeout`, `foreign_keys`,
+`synchronous`, `trusted_schema` — because none of them change the file. Switching to
+`journal_mode = WAL` does persist, so it happens after the version check, ahead of the
+version-5 compatibility step and bootstrap. A build must not modify a database it does not
+understand, and the file header is part of the database.
 
 ## Required test coverage
 
