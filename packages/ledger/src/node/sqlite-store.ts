@@ -2484,8 +2484,15 @@ function migrate(db: Database.Database, appliedAt: string): LedgerResult<void> {
   return ok(undefined);
 }
 
-function applyDurabilityPragmas(db: Database.Database): LedgerResult<void> {
-  let journal: unknown;
+/**
+ * Applies the pragmas that are scoped to this connection and write nothing.
+ *
+ * Deliberately separate from {@link enableWriteAheadLogging}, and run before the
+ * supported-version check, because `busy_timeout` is what gives a concurrent opener a
+ * chance to wait instead of failing. None of these persist: they configure the connection
+ * only, so a database that is about to be refused is not modified by them.
+ */
+function applyConnectionPragmas(db: Database.Database): LedgerResult<void> {
   let synchronous: unknown;
   try {
     // `busy_timeout` is set first, not last. Acquiring the WAL journal needs a
@@ -2494,11 +2501,39 @@ function applyDurabilityPragmas(db: Database.Database): LedgerResult<void> {
     // pragmas are then already protected by that budget.
     db.pragma(`busy_timeout = ${String(DEFAULT_BUSY_TIMEOUT_MS)}`);
     db.pragma('foreign_keys = ON');
-    db.pragma('journal_mode = WAL');
     db.pragma('synchronous = FULL');
     db.pragma('trusted_schema = OFF');
-    journal = db.pragma('journal_mode', { simple: true });
     synchronous = db.pragma('synchronous', { simple: true });
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+
+  if (synchronous !== 2) {
+    return failure(
+      createLedgerError({
+        code: 'E_LEDGER_IO',
+        message: 'the ledger could not enable full synchronous durability',
+        details: { synchronous: String(synchronous) },
+      }),
+    );
+  }
+  return ok(undefined);
+}
+
+/**
+ * Switches the database to write-ahead logging.
+ *
+ * This is the **only** durability setting that persists in the file: `journal_mode` is
+ * mode `wal` after one successful switch. It therefore runs after the supported-version
+ * check, so a database written by an unknown build is refused before its header changes.
+ * That distinction was found by probing: schema and versions stayed untouched, but the
+ * journal mode had already flipped, which made "refused before anything is written" false.
+ */
+function enableWriteAheadLogging(db: Database.Database): LedgerResult<void> {
+  let journal: unknown;
+  try {
+    db.pragma('journal_mode = WAL');
+    journal = db.pragma('journal_mode', { simple: true });
   } catch (error) {
     return failure(mapEngineError(error));
   }
@@ -2509,15 +2544,6 @@ function applyDurabilityPragmas(db: Database.Database): LedgerResult<void> {
         code: 'E_LEDGER_IO',
         message: 'the ledger could not enable write-ahead logging',
         details: { journalMode: String(journal) },
-      }),
-    );
-  }
-  if (synchronous !== 2) {
-    return failure(
-      createLedgerError({
-        code: 'E_LEDGER_IO',
-        message: 'the ledger could not enable full synchronous durability',
-        details: { synchronous: String(synchronous) },
       }),
     );
   }
@@ -2659,23 +2685,33 @@ export function openLedgerStore(
     return failure(mapEngineError(error));
   }
 
-  const pragmas = applyDurabilityPragmas(db);
-  if (!pragmas.ok) {
+  // Connection-scoped settings only. Nothing here persists, so a database that is about to
+  // be refused is not modified by them.
+  const connection = applyConnectionPragmas(db);
+  if (!connection.ok) {
     closeQuietly(db);
-    return failure(pragmas.error);
+    return failure(connection.error);
+  }
+
+  // The version check precedes every write, including the journal-mode switch: `wal` is
+  // recorded in the file header, so switching it before refusing would modify a database
+  // written by a build this one does not understand.
+  const supported = assertSupportedSchemaVersion(db);
+  if (!supported.ok) {
+    closeQuietly(db);
+    return failure(supported.error);
+  }
+
+  const journal = enableWriteAheadLogging(db);
+  if (!journal.ok) {
+    closeQuietly(db);
+    return failure(journal.error);
   }
 
   // Compatibility before bootstrap. Bootstrap and acquisition both write `process_key`,
   // so a version-4 table that predates the column must gain it first; otherwise the very
   // first statement fails as an opaque engine error. This is a no-op for a fresh
   // database (bootstrap creates the current shape) and for an already-current one.
-  // Version check first: the compatibility step below writes, and must never run against
-  // a database written by a build this one does not understand.
-  const supported = assertSupportedSchemaVersion(db);
-  if (!supported.ok) {
-    closeQuietly(db);
-    return failure(supported.error);
-  }
 
   const upgraded = upgradeLegacyOwnershipSchema(db, appliedAt);
   if (!upgraded.ok) {
@@ -2842,10 +2878,15 @@ export function openMemberLedgerStore(
   } catch (error) {
     return failure(mapEngineError(error));
   }
-  const pragmas = applyDurabilityPragmas(db);
-  if (!pragmas.ok) {
+  const connection = applyConnectionPragmas(db);
+  if (!connection.ok) {
     closeQuietly(db);
-    return failure(pragmas.error);
+    return failure(connection.error);
+  }
+  const journal = enableWriteAheadLogging(db);
+  if (!journal.ok) {
+    closeQuietly(db);
+    return failure(journal.error);
   }
 
   // Membership is proven by the lease, not by process memory. A worker isolate has its
