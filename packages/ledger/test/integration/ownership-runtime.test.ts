@@ -24,6 +24,8 @@ import {
 import type { LedgerResult, LedgerStore, OwnershipOptions } from '@safepulse/ledger';
 import type { IntentRecord } from '@safepulse/schema';
 
+import { createLegacyDatabase } from '../support/legacy-schema.js';
+
 const BASE = '2020-01-01T00:00:00Z';
 const DIGEST = 'a'.repeat(64);
 const KEY = 'github:acme/widgets:runtime';
@@ -440,8 +442,8 @@ describe('database identity and joined-open cleanup', () => {
     expect(code(await aliased.prepareIntent({ candidate: candidate('intent-alias') }))).toBe('OK');
   }, 30_000);
 
-  test('a failed joined open leaves the original owner usable', async () => {
-    const databasePath = newPath('joined-open-failure');
+  test('a joined open refused before bootstrap leaves the original owner usable', async () => {
+    const databasePath = newPath('joined-open-refusal');
     const time = clock();
     const first = unwrap(
       openLedgerStore({ databasePath, ownership: ownership('owner-joined', time) }, BASE),
@@ -450,23 +452,21 @@ describe('database identity and joined-open cleanup', () => {
     unwrap(await first.runRecovery({ recoveredAt: BASE }));
     const lease = readLease(databasePath);
 
-    // Force the second open to fail after bootstrap: an unsupported schema recorded by a
-    // newer build stops the open between bootstrap and acquisition.
+    // A newer schema is refused before the journal switch, before the compatibility step, and
+    // before bootstrap. The second open never reaches the lease, so this asserts that an
+    // early refusal does not disturb a live owner - not the cleanup path.
     const marker = new Database(databasePath);
     marker
       .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
       .run(99, BASE);
     marker.close();
 
-    const failed = openLedgerStore(
+    const refused = openLedgerStore(
       { databasePath, ownership: ownership('owner-joined', time) },
       BASE,
     );
-    expect(failed.ok).toBe(false);
-    expect(failed.ok ? 'OK' : failed.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
+    expect(refused.ok ? 'OK' : refused.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
 
-    // The second open joined a lease the first handle still owns. Cleanup that releases
-    // the bootstrap lease would evict the live owner.
     expect(readLease(databasePath).fencing_token).toBe(lease.fencing_token);
     expect(readLease(databasePath).expires_at_ms).toBe(lease.expires_at_ms);
     expect(
@@ -474,52 +474,56 @@ describe('database identity and joined-open cleanup', () => {
     ).toBe('OK');
   }, 30_000);
 
-  test('a failed newly-acquired open does release the lease it took', async () => {
+  test('a newly-acquired open that fails after bootstrap releases the lease it took', async () => {
     const databasePath = newPath('acquired-open-failure');
     const time = clock();
-    const released = unwrap(
-      openLedgerStore({ databasePath, ownership: ownership('owner-acquired', time) }, BASE),
+
+    // A version-3 database: the ownership table does not exist yet, so bootstrap creates it
+    // and acquires the lease. Migrations 4 and 5 are still pending, which is what makes this
+    // a genuine post-bootstrap failure rather than a refusal that never reached the lease.
+    createLegacyDatabase(databasePath, 3);
+    const blocking = new Database(databasePath);
+    blocking.exec(
+      `CREATE TRIGGER block_migration_four BEFORE INSERT ON schema_migrations
+       WHEN NEW.version = 4
+       BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END`,
     );
-    unwrap(await released.close());
-    const before = readLease(databasePath);
+    blocking.close();
 
-    // Stop the next open between bootstrap and acquisition: an unknown recorded version is
-    // exactly that kind of failure.
-    const marker = new Database(databasePath);
-    marker
-      .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
-      .run(99, BASE);
-    marker.close();
-
-    // A different owner, so this open is a *new acquisition* rather than a join. The
-    // contrast with the joined case is the point: there, cleanup must leave the live
-    // owner's lease alone; here, the lease this open took must not be left dangling, or the
-    // database becomes unopenable until the lease expires.
     const failed = openLedgerStore(
-      { databasePath, ownership: ownership('owner-acquired-two', time) },
+      { databasePath, ownership: ownership('owner-acquired', time) },
       BASE,
     );
-    expect(failed.ok).toBe(false);
-    expect(failed.ok ? 'OK' : failed.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
-    expect(readLease(databasePath).owner_id).toBeNull();
-    expect(readLease(databasePath).fencing_token).toBe(before.fencing_token);
 
-    // And the database is openable again once the cause is gone.
+    // The point of the fixture: bootstrap succeeded, so the failure happens in the region
+    // where cleanup matters.
+    expect(failed.ok).toBe(false);
+    expect(readLease(databasePath).owner_id).toBeNull();
+    expect(readLease(databasePath).fencing_token).toBe(1);
+
+    // With the cause removed the database opens, and the token advances rather than being
+    // reused, so the abandoned acquisition left no free token behind.
     const cleared = new Database(databasePath);
-    cleared.prepare('DELETE FROM schema_migrations WHERE version = ?').run(99);
+    cleared.exec('DROP TRIGGER block_migration_four');
     cleared.close();
 
     const recovered = openLedgerStore(
-      { databasePath, ownership: ownership('owner-acquired-three', time) },
+      { databasePath, ownership: ownership('owner-acquired-two', time) },
       BASE,
     );
     expect(recovered.ok).toBe(true);
     if (recovered.ok) {
       stores.push(recovered.value);
-      // Releasing then reacquiring advances the token rather than reusing it.
-      expect(readLease(databasePath).fencing_token).toBe(before.fencing_token + 1);
+      expect(readLease(databasePath).fencing_token).toBe(2);
+      // Recovery is gated per store instance, so the reopened handle sweeps before writing.
+      unwrap(await recovered.value.runRecovery({ recoveredAt: BASE }));
+      expect(
+        unwrap(
+          await recovered.value.prepareIntent({ candidate: candidate('intent-after-cleanup') }),
+        ).recordVersion,
+      ).toBe(1);
     }
-  }, 30_000);
+  }, 60_000);
 
   test('a read-only store keeps working while a writable owner runs', async () => {
     const databasePath = newPath('readonly-holder');
@@ -541,4 +545,178 @@ describe('database identity and joined-open cleanup', () => {
     expect(readLease(databasePath).fencing_token).toBe(1);
     expect(existsSync(databasePath)).toBe(true);
   }, 30_000);
+});
+
+/**
+ * Coherence between a renewal and the process-local registry.
+ *
+ * A recovery or retention sweep renews the lease inside its own transaction. The registry
+ * only learns the new expiry once that transaction commits, so for a window the row and the
+ * local bookkeeping disagree - and the row is right.
+ *
+ * Everything here was found by driving a sweep through its renewal deadline with an injected
+ * clock and then opening a second handle. Reading the code did not reveal it; both versions
+ * look reasonable in isolation.
+ */
+describe('renewal during a long sweep', () => {
+  /** Advances the clock on every read, so a sweep crosses its renewal deadline. */
+  function sweepingClock(
+    start: number,
+    stepMs: number,
+  ): {
+    nowMs: () => number;
+    advanceBy: (ms: number) => void;
+    setAdvancing: (advancing: boolean) => void;
+  } {
+    let current = start;
+    let advancing = false;
+    return {
+      nowMs: () => {
+        if (advancing) {
+          current += stepMs;
+        }
+        return current;
+      },
+      advanceBy: (ms: number) => {
+        current += ms;
+      },
+      setAdvancing: (value: boolean) => {
+        advancing = value;
+      },
+    };
+  }
+
+  async function seedSweep(databasePath: string, time: ReturnType<typeof sweepingClock>) {
+    const store = unwrap(
+      openLedgerStore(
+        {
+          databasePath,
+          ownership: {
+            ownerId: 'owner-sweep',
+            ttlMs: 15_000,
+            heartbeatIntervalMs: 5_000,
+            nowMs: time.nowMs,
+          },
+        },
+        BASE,
+      ),
+    );
+    stores.push(store);
+    unwrap(await store.runRecovery({ recoveredAt: BASE }));
+    for (const index of [1, 2, 3]) {
+      unwrap(
+        await store.prepareIntent({
+          candidate: candidate(
+            `intent-sweep-000${String(index)}`,
+            `github:acme/widgets:sweep${String(index)}`,
+          ),
+        }),
+      );
+    }
+    return store;
+  }
+
+  test('a sweep renewal keeps this process the owner for later opens', async () => {
+    const databasePath = newPath('sweep-coherence');
+    const time = sweepingClock(1_000_000, 2_000);
+    const store = await seedSweep(databasePath, time);
+    const before = readLease(databasePath);
+
+    time.setAdvancing(true);
+    unwrap(await store.runRecovery({ recoveredAt: BASE }));
+    time.setAdvancing(false);
+    const afterSweep = readLease(databasePath);
+
+    // The sweep renewed the lease, so the row expiry moved past the original one.
+    expect(afterSweep.expires_at_ms).toBeGreaterThan(before.expires_at_ms);
+    expect(afterSweep.fencing_token).toBe(before.fencing_token);
+
+    // Past the original expiry, still inside the renewed one. This is the window where the
+    // registry's stale value used to decide the lease looked expired.
+    time.advanceBy(4_000);
+    const second = openLedgerStore(
+      {
+        databasePath,
+        ownership: {
+          ownerId: 'owner-sweep',
+          ttlMs: 15_000,
+          heartbeatIntervalMs: 5_000,
+          nowMs: time.nowMs,
+        },
+      },
+      BASE,
+    );
+
+    expect(second.ok).toBe(true);
+    if (!second.ok) {
+      return;
+    }
+    stores.push(second.value);
+
+    // Joining, not reacquiring: the token must not move.
+    expect(readLease(databasePath).fencing_token).toBe(before.fencing_token);
+
+    // And closing the second handle must not release a lease the first still needs. This is
+    // the failure the probe found: the first handle was fenced after an unrelated close.
+    unwrap(await second.value.close());
+    expect(readLease(databasePath).owner_id).toBe('owner-sweep');
+    expect(
+      unwrap(
+        await store.prepareIntent({
+          candidate: candidate('intent-sweep-after', 'github:acme/widgets:sweep-after'),
+        }),
+      ).recordVersion,
+    ).toBe(1);
+  }, 60_000);
+
+  test('a rolled-back sweep fails closed and leaves the row to its new owner', async () => {
+    const databasePath = newPath('sweep-rollback');
+    const time = sweepingClock(1_000_000, 2_000);
+    const store = await seedSweep(databasePath, time);
+    const before = readLease(databasePath);
+
+    // A second process takes the lease while this one is mid-sweep, so the sweep's renewal
+    // succeeds at the row and then fails the pre-commit fence, rolling the whole transaction
+    // back - including the renewal.
+    const intruder = new Database(databasePath);
+    intruder
+      .prepare(
+        `UPDATE ledger_ownership
+         SET owner_id = ?, process_key = ?, fencing_token = ?, expires_at_ms = ?
+         WHERE id = 1`,
+      )
+      .run('owner-intruder', 'process-intruder', 9_000, time.nowMs() + 600_000);
+    intruder.close();
+
+    const swept = await store.runRecovery({ recoveredAt: BASE });
+    expect(swept.ok).toBe(false);
+
+    // This process has lost the lease, so it must say so rather than retry a token it no
+    // longer holds.
+    //
+    // What this test does *not* establish on its own is that the rolled-back renewal was
+    // never published to the process registry: the row belongs to another owner either way,
+    // so the failure looks the same. That property belongs to the commit boundary and is
+    // pinned directly in `src/transaction.test.ts`, where publishing a rolled-back write is
+    // observable. Claiming it here would be an assertion that passes for the wrong reason.
+    expect(code(await store.heartbeat())).toBe('E_LEDGER_OWNERSHIP_LOST');
+    const after = readLease(databasePath);
+    expect(after.owner_id).toBe('owner-intruder');
+    expect(after.fencing_token).toBe(9_000);
+    expect(after.expires_at_ms).toBeGreaterThan(before.expires_at_ms);
+  }, 60_000);
+
+  test('a committed sweep renewal is publishable by the following heartbeat', async () => {
+    const databasePath = newPath('sweep-then-heartbeat');
+    const time = sweepingClock(1_000_000, 2_000);
+    const store = await seedSweep(databasePath, time);
+
+    time.setAdvancing(true);
+    unwrap(await store.runRecovery({ recoveredAt: BASE }));
+    time.setAdvancing(false);
+
+    // The renewal is durable, so an ordinary heartbeat must renew from it rather than fail.
+    expect(code(await store.heartbeat())).toBe('OK');
+    expect(readLease(databasePath).owner_id).toBe('owner-sweep');
+  }, 60_000);
 });

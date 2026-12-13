@@ -332,6 +332,14 @@ path. The rules and their reasoning are in
   for fast records and too late for slow ones, and lease expiry is measured in time.
   Renewal is a liveness aid: it rolls back with the transaction and never replaces the
   pre-commit fence.
+- A sweep renewal is published to process-local ownership bookkeeping **only after the
+  transaction commits**. Publishing on the statement's success would let a rolled-back
+  renewal outlive the transaction that produced it.
+- Membership is decided by the **row**, not by process-local expiry. A handle joins an
+  existing lease only when the row still names the same owner, process key, and fencing
+  token, and the lease is live. Local bookkeeping can lag a sweep renewal, so filtering on
+  it produced false generations: a second handle acquired a new lease and its later close
+  released the one a healthy owner was using.
 - Ownership is acquired **before** migrations, in the transaction that creates the
   bootstrap tables, so two processes cannot initialise concurrently.
 - Every write transaction is fenced at start and again immediately before `COMMIT`.
