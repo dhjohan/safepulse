@@ -422,19 +422,54 @@ and must:
 
 ## Versioning
 
-`LEDGER_SCHEMA_VERSION` is `4`; `DISPATCH_PROTOCOL_VERSION` remains `1`.
+`LEDGER_SCHEMA_VERSION` is `5`; `DISPATCH_PROTOCOL_VERSION` remains `1`.
 
 Version 2 rebuilds `retry_authorizations` without foreign keys to `intents`, adds
 immutability triggers, and adds `failed_safe_tombstones`. It is forward-only and
 preserves every existing row and consumption marker exactly; it was tested by
 upgrading a database built with migration version 1 alone. Version 3 adds
 `retained_record_tombstones` and `retained_key_constraints`; it too is forward-only.
+Version 4 adds the `ledger_ownership` singleton. Version 5 adds `process_key` to it.
+
+### Version 5: process identity
+
+Version 5 exists because an owner identifier is not an ownership guarantee: two processes
+configured with the same owner name would both satisfy an idempotent acquisition, which is
+the exact condition the lease exists to prevent. Acquisition, renewal, fencing, and
+release therefore compare both `owner_id` and `process_key`.
+
+The migration is additive and preserves the row exactly. `owner_id`, the fencing token,
+and every timestamp survive unchanged, and an existing row receives `process_key = NULL`.
+It is deliberately **not** a table rebuild: rebuilding would have to fabricate a process
+identity or clear a live lease, and neither is a migration's decision.
+
+A live lease therefore remains live across the upgrade. A process that opens the database
+afterwards is still refused with `E_LEDGER_OWNERSHIP_HELD`; an expired or released lease
+is acquired normally, incrementing the token exactly once. Upgrading is never a takeover.
+
+The compatibility step runs before bootstrap, in its own `BEGIN IMMEDIATE` transaction,
+because bootstrap and acquisition both write `process_key`. Doing so is safe precisely
+because it transfers nothing: it cannot grant ownership, and a lock timeout or failure
+leaves the lease and the version marker untouched.
+
+Version 4 was merged with one shape and never edited afterwards. Editing a merged
+migration in place would make one version number name two different schemas, which also
+removes the protection described below: an older build cannot recognise a newer database
+whose version it claims to support.
+
+Because of that, a version-4 database that predates the column is **upgraded**, not
+refused, and a version-4 database created by the transient pre-release shape that already
+had the column is upgraded without a collision. A database whose ownership table lacks a
+required column outright is refused with `E_LEDGER_UNSUPPORTED_SCHEMA` rather than
+guessed at.
 
 - A change to the dispatch ordering, the claim lifecycle, or the retention eligibility rules requires a new dispatch protocol version.
 - A change to the stored schema requires a forward-only, transactional migration and a new schema version.
 - No destructive migration ships without its own reviewed plan.
 
-An engine that opens a database with an unknown or newer schema version must fail with `E_LEDGER_UNSUPPORTED_SCHEMA` and must not attempt a repair.
+An engine that opens a database with an unknown or newer schema version must fail with `E_LEDGER_UNSUPPORTED_SCHEMA` and must not attempt a repair. This check runs
+**before** any write, including before the version-5 compatibility step: a build must not
+modify a database it does not understand.
 
 ## Required test coverage
 
