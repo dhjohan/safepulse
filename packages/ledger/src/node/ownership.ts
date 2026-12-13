@@ -77,6 +77,39 @@ function isHeldByAnyone(row: OwnershipRow, nowMs: number): boolean {
   return row.owner_id !== null && row.expires_at_ms > nowMs;
 }
 
+/**
+ * The lease as the row currently describes it.
+ *
+ * `expiresAtMs` is read rather than reconstructed because the row, not the caller, is the
+ * authority on when this lease ends. A caller-computed `now + ttl` is what an acquisition
+ * *will* write, and treating it as the current expiry makes an expired entry look live.
+ */
+export interface OwnershipState {
+  readonly lease: OwnershipLease;
+  readonly expiresAtMs: number;
+}
+
+/**
+ * Reads the current lease and its real expiry, or null when no row exists.
+ *
+ * Callers use this after acquisition and after renewal so that process-local bookkeeping
+ * tracks the database instead of guessing at it.
+ */
+export function readOwnership(db: Database.Database): OwnershipState | null {
+  const row = readRow(db);
+  if (row === null) {
+    return null;
+  }
+  return {
+    lease: {
+      ownerId: row.owner_id ?? '',
+      processKey: row.process_key ?? '',
+      fencingToken: row.fencing_token,
+    },
+    expiresAtMs: row.expires_at_ms,
+  };
+}
+
 export interface OwnershipClaim {
   readonly ownerId: string;
   readonly processKey: string;

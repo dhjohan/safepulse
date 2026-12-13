@@ -16,7 +16,7 @@
  *   error never escapes the adapter.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -101,17 +101,22 @@ import {
   type OwnershipOptions,
 } from '../ownership-types.js';
 import {
-  addHolder,
+  canonicalDatabasePath,
   describeMember,
   findLiveEntry,
+  joinEntry,
   processKey,
+  processOwnerId,
   recordAcquisition,
   removeHolder,
+  renewEntry,
+  type HolderSlot,
   type MemberDescriptor,
 } from './ownership-registry.js';
 import {
   acquireOwnership,
   bootstrapOwnership,
+  readOwnership,
   releaseOwnership,
   renewOwnership,
   verifyOwnership,
@@ -360,7 +365,16 @@ class SqliteLedgerCore {
   private readonly readOnly: boolean;
   /** Only the owning connection renews and releases the lease. */
   private readonly isLeaseHolder: boolean;
-  /** Registry key inputs, so close can decrement the right entry. */
+  /**
+   * This handle's claim on one generation of the registry entry, or null for a member or
+   * read-only store.
+   *
+   * Held directly rather than re-derived at close from the database path and owner id,
+   * because a slot carries the generation: a handle from a superseded generation must be
+   * inert, and a path-keyed lookup would hand it the live entry instead.
+   */
+  private readonly slot: HolderSlot | null;
+  /** Canonical identity, for descriptors handed to worker isolates. */
   private readonly databasePath: string;
 
   constructor(
@@ -372,7 +386,11 @@ class SqliteLedgerCore {
       readonly nowMs: () => number;
     } | null,
     readOnly = false,
-    options?: { readonly isLeaseHolder?: boolean; readonly databasePath?: string },
+    options?: {
+      readonly isLeaseHolder?: boolean;
+      readonly databasePath?: string;
+      readonly slot?: HolderSlot | null;
+    },
   ) {
     this.db = db;
     this.lease = ownership?.lease ?? null;
@@ -381,6 +399,7 @@ class SqliteLedgerCore {
     this.nowMs = ownership?.nowMs ?? Date.now;
     this.readOnly = readOnly;
     this.isLeaseHolder = options?.isLeaseHolder ?? true;
+    this.slot = options?.slot ?? null;
     this.databasePath = options?.databasePath ?? '';
     // A member connection is subordinate to an owner that already swept the database.
     // Without this it would either refuse every write (gate closed) or, worse, run its
@@ -388,20 +407,60 @@ class SqliteLedgerCore {
     this.recoveryCompleted = !this.isLeaseHolder;
   }
 
-  /** Renews the lease now. Public so a host can drive it from its own cadence. */
+  /**
+   * Renews the lease now.
+   *
+   * Public so a host can drive it from its own cadence. The ledger takes no timer: it
+   * would have to be cancelled, would keep the process alive, and would fire during a
+   * sweep that should be fencing itself.
+   *
+   * A handle that cannot renew fails rather than reporting a success it cannot mean, so a
+   * host cannot mistake a read-only store or a worker member for a live owner.
+   */
   heartbeat(): LedgerResult<void> {
-    if (this.lease === null || this.closed || !this.isLeaseHolder) {
-      return ok(undefined);
+    if (this.closed) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_IO',
+          message: 'the ledger store is closed',
+          details: { reason: 'CLOSED' },
+        }),
+      );
     }
-    const renewed = renewOwnership(this.db, this.lease, {
-      ttlMs: this.ttlMs,
-      nowMs: this.nowMs(),
-    });
+    if (this.lease === null || this.readOnly) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_IO',
+          message: 'this store holds no lease and cannot renew one',
+          details: { reason: 'READ_ONLY' },
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
+    if (!this.isLeaseHolder) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_IO',
+          message: 'a member connection cannot renew the owner lease',
+          details: { reason: 'NOT_LEASE_HOLDER' },
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
+    const nowMs = this.nowMs();
+    const renewed = renewOwnership(this.db, this.lease, { ttlMs: this.ttlMs, nowMs });
     if (!renewed.ok) {
       this.ownershipLost = true;
       this.recoveryCompleted = false;
+      return renewed;
     }
-    return renewed;
+    // Renewal succeeded, so the process-local entry must learn the new deadline. Without
+    // it the registry keeps the old expiry and this process's own next open treats its
+    // still-live lease as expired and reacquires - bumping the token for no reason.
+    if (this.slot !== null) {
+      renewEntry(this.slot, this.lease, nowMs + this.ttlMs);
+    }
+    return ok(undefined);
   }
 
   /* ---------------------------------------------------------------- *
@@ -2243,12 +2302,18 @@ class SqliteLedgerCore {
     // registry decides: only the last close in the process releases, and only after
     // every member has gone. A stale close cannot evict a successor either, because
     // release is scoped to owner, process key, and fencing token.
-    if (this.lease !== null && !this.readOnly) {
-      if (this.isLeaseHolder) {
-        const outcome = removeHolder(this.databasePath, this.lease.ownerId);
-        if (outcome.releaseNow) {
-          releaseOwnership(this.db, this.lease);
-        }
+    if (this.lease !== null && this.slot !== null && this.isLeaseHolder) {
+      // A lease belongs to the process, not to one handle. Releasing on every close
+      // evicted the owner that other handles in the same process were still using, so the
+      // registry decides: only the last close in the process releases.
+      //
+      // The slot carries the generation, so a handle from a superseded generation
+      // decrements nothing and releases nothing - its lease is already gone. A stale close
+      // cannot evict a successor either, because release is scoped to owner, process key,
+      // and fencing token.
+      const outcome = removeHolder(this.slot);
+      if (outcome.releaseNow) {
+        releaseOwnership(this.db, this.lease);
       }
     }
     try {
@@ -2583,6 +2648,7 @@ function adaptLedgerStore(core: SqliteLedgerCore): LedgerStore {
     inspectIntegrity: () => Promise.resolve(core.inspectIntegrity()),
     describe: () => Promise.resolve(core.describe()),
     describeMember: () => Promise.resolve(core.describeMember()),
+    heartbeat: () => Promise.resolve(core.heartbeat()),
     close: () => Promise.resolve(core.close()),
   };
 }
@@ -2594,23 +2660,11 @@ function resolveOwnership(options: Partial<OwnershipOptions> | undefined): Owner
   const ttlMs = options?.ttlMs ?? DEFAULT_OWNERSHIP_TTL_MS;
   const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   return {
-    ownerId: options?.ownerId ?? randomIdentifier('owner'),
+    ownerId: options?.ownerId ?? processOwnerId(),
     ttlMs,
     heartbeatIntervalMs,
     nowMs: options?.nowMs ?? Date.now,
   };
-}
-
-/**
- * A random identifier.
- *
- * `processKey` must be unique per process, so it is generated fresh each time the
- * module resolves ownership rather than being shared. Correctness rests on the fencing
- * token and the process key together; neither depends on caller-supplied values being
- * well behaved.
- */
-function randomIdentifier(prefix: string): string {
-  return `${prefix}-${randomBytes(16).toString('hex')}`;
 }
 
 /**
@@ -2719,15 +2773,19 @@ export function openLedgerStore(
     return failure(upgraded.error);
   }
 
+  // Identity is canonicalised before it is used as a registry key. Two spellings of one
+  // file would otherwise be two entries, and two entries are two reference counts for one
+  // database - so closing one releases a lease the other still uses.
+  const canonicalPath = canonicalDatabasePath(options.databasePath);
+
   // One process, one owner per database. A second open joins the live entry rather than
   // acquiring again, which keeps the fencing token stable and makes the first close a
   // reference-count decrement instead of a release.
-  const live = findLiveEntry(
-    options.databasePath,
-    ownership.ownerId,
-    ownership.nowMs(),
-    ownership.nowMs() + ownership.ttlMs,
-  );
+  //
+  // The candidate is only a candidate until the row agrees, because bootstrap may have
+  // reacquired a lease this open had already lost: the entry is judged by the row, not by
+  // an expiry this process computed for itself.
+  const joining = findLiveEntry(canonicalPath, ownership.ownerId, ownership.nowMs());
 
   const bootstrapped = bootstrapOwnership(
     db,
@@ -2746,40 +2804,61 @@ export function openLedgerStore(
     return failure(bootstrapped.error);
   }
 
+  // The row is the authority, not this process's own bookkeeping. Bootstrap may have
+  // reacquired a lease this open's entry had already lost, so the entry is only joined
+  // when the row still names the same generation.
+  const current = readOwnership(db);
+  if (current === null) {
+    closeQuietly(db);
+    return failure(
+      createLedgerError({
+        code: 'E_LEDGER_UNSUPPORTED_SCHEMA',
+        message: 'the ledger has no ownership record after bootstrap',
+        agentActions: ['await-human-resolution'],
+      }),
+    );
+  }
+
+  const joined =
+    joining !== null &&
+    current.lease.fencingToken === joining.lease.fencingToken &&
+    current.lease.processKey === joining.lease.processKey &&
+    current.expiresAtMs > ownership.nowMs();
+
+  // The slot is created before any further fallible step so that cleanup has something to
+  // undo: bootstrap has already written a lease, and an open that fails afterwards must
+  // put it back.
+  const slot = joined
+    ? joinEntry(joining)
+    : recordAcquisition(canonicalPath, current.lease, current.expiresAtMs);
+
   const migrated = migrate(db, appliedAt);
   if (!migrated.ok) {
-    releaseOwnership(db, bootstrapped.value);
-    closeQuietly(db);
+    abandonStartup(db, slot, current.lease);
     return failure(migrated.error);
   }
 
   const schema = assertOwnershipSchema(db);
   if (!schema.ok) {
-    releaseOwnership(db, bootstrapped.value);
-    closeQuietly(db);
+    abandonStartup(db, slot, current.lease);
     return failure(schema.error);
   }
 
-  const lease =
-    live !== null
-      ? ok({ ownerId: live.ownerId, processKey: live.processKey, fencingToken: live.fencingToken })
-      : acquireOwnership(db, {
-          ownerId: ownership.ownerId,
-          processKey: processKey(),
-          ttlMs: ownership.ttlMs,
-          nowMs: ownership.nowMs(),
-        });
+  const lease = acquireOwnership(db, {
+    ownerId: ownership.ownerId,
+    processKey: processKey(),
+    ttlMs: ownership.ttlMs,
+    nowMs: ownership.nowMs(),
+  });
   if (!lease.ok) {
-    releaseOwnership(db, bootstrapped.value);
-    closeQuietly(db);
+    abandonStartup(db, slot, current.lease);
     return failure(lease.error);
   }
 
-  if (live !== null) {
-    addHolder(live);
-  } else {
-    recordAcquisition(options.databasePath, lease.value);
-  }
+  // Acquisition is idempotent for a lease this process already holds, so the re-read agrees
+  // with the row. Syncing the slot regardless keeps the registry's copy of the lease from
+  // being the stale one if that ever changes.
+  renewEntry(slot, lease.value, current.expiresAtMs);
 
   return ok(
     adaptLedgerStore(
@@ -2788,13 +2867,29 @@ export function openLedgerStore(
         {
           lease: lease.value,
           ttlMs: ownership.ttlMs,
+          heartbeatIntervalMs: ownership.heartbeatIntervalMs,
           nowMs: ownership.nowMs,
         },
         false,
-        { databasePath: options.databasePath },
+        { databasePath: canonicalPath, slot },
       ),
     ),
   );
+}
+
+/**
+ * Undoes an open that failed after bootstrap had already written a lease.
+ *
+ * Releases only a lease this open owns. Releasing unconditionally was the defect: an open
+ * that joined an existing handle would evict the live owner from its own database, which is
+ * why `removeHolder` is consulted instead of the bootstrap lease being released directly.
+ */
+function abandonStartup(db: Database.Database, slot: HolderSlot, lease: OwnershipLease): void {
+  const outcome = removeHolder(slot);
+  if (outcome.releaseNow) {
+    releaseOwnership(db, lease);
+  }
+  closeQuietly(db);
 }
 
 /**
@@ -2914,7 +3009,9 @@ export function openMemberLedgerStore(
         false,
         {
           isLeaseHolder: false,
-          databasePath: descriptor.databasePath,
+          // Canonical, so a member and the holder that created it agree on the database
+          // they are both talking about.
+          databasePath: canonicalDatabasePath(descriptor.databasePath),
         },
       ),
     ),

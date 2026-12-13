@@ -127,6 +127,24 @@ export interface LedgerEngineDescriptor {
 
 /** A complete store, used by the daemon that owns the trust boundary. */
 export interface LedgerStore extends AgentLedgerPort, OperatorLedgerPort, LedgerEngineDescriptor {
+  /**
+   * Renews the lease, and reports whether renewal succeeded.
+   *
+   * A lease expires whether or not the owner is doing anything, so an idle host loses
+   * ownership at the TTL without a way to renew it: ordinary operations do not renew,
+   * and only long recovery and retention sweeps do. This is the host's hook for driving
+   * that renewal on its own cadence.
+   *
+   * The ledger deliberately owns no timer here. A timer would have to be cancelled,
+   * would keep the process alive, and would fire during a sweep the sweep itself should
+   * be fencing. Scheduling belongs to the host that knows when it is idle.
+   *
+   * A handle that cannot renew -
+   * a member connection or one opened read-only - fails loudly rather than returning
+   * success it cannot mean.
+   */
+  heartbeat(): Promise<LedgerResult<void>>;
+
   /** Closes the store. Recovery and retention must not run afterwards. */
   close(): Promise<LedgerResult<void>>;
 
