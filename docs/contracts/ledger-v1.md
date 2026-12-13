@@ -314,6 +314,12 @@ path. The rules and their reasoning are in
 
 - `ledger_ownership` is a singleton row with a `fencing_token` that never resets, even
   across a graceful release.
+- Ownership has **two** identities: `owner_id` (logical, for diagnostics) and
+  `process_key` (process instance). Idempotent acquisition requires both, so two
+  processes sharing a configured owner name are still two owners.
+- Only the acquiring connection may renew or release. A **member** connection shares the
+  identity and verifies the fence, but never renews, never releases, and never runs
+  recovery — closing a member must not evict the owner that started it.
 - Ownership is acquired **before** migrations, in the transaction that creates the
   bootstrap tables, so two processes cannot initialise concurrently.
 - Every write transaction is fenced at start and again immediately before `COMMIT`.
@@ -322,12 +328,19 @@ path. The rules and their reasoning are in
 - `openLedgerStoreReadOnly` performs no writes at all: it does not create the file, does
   not migrate, and does not touch the lease.
 
-Because one process owns a database, multi-process **mutation** contention is no longer
-a reachable topology, and the process-race suite that proved cross-connection claim
-atomicity was retired with an explanation rather than deleted. The unique index on
-`natural_key_claims` remains as defence in depth against a bug in ownership itself.
-Contention between many callers is now exercised at the daemon layer, where it is
-actually reachable.
+Multi-process **mutation** contention is no longer reachable, but the storage invariants
+still need concurrent connections to exercise them: the claim index, the record version,
+and grant consumption are the second line of defence against a defect in ownership
+itself. Those are tested with `node:worker_threads` **member** connections, which produce
+genuinely concurrent SQLite activity under one owner without an unowned bypass.
+
+Three suites now answer three different questions:
+
+| Suite                  | Question                                                       |
+| :--------------------- | :------------------------------------------------------------- |
+| process ownership race | can two **processes** own one database?                        |
+| connection contention  | can concurrent **connections** violate a storage invariant?    |
+| daemon suite           | does the daemon serialize many **callers** and separate roles? |
 
 ## Storage failures
 
