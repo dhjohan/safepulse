@@ -212,6 +212,12 @@ importers:
 
   packages/core: {}
 
+  packages/daemon:
+    dependencies:
+      '@safepulse/schema':
+        specifier: workspace:*
+        version: link:../schema
+
   packages/fingerprint:
     devDependencies:
       '@safepulse/schema':
