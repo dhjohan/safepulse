@@ -9,7 +9,9 @@
 export {
   openLedgerStore,
   openLedgerStoreReadOnly,
+  openMemberLedgerStore,
   type OpenLedgerStoreOptions,
 } from './node/sqlite-store.js';
+export type { MemberDescriptor } from './node/ownership-registry.js';
 export { LEDGER_MIGRATIONS, SUPPORTED_SCHEMA_VERSION } from './node/migrations.js';
 export type { LedgerMigration } from './node/migrations.js';

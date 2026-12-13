@@ -129,6 +129,15 @@ export interface LedgerEngineDescriptor {
 export interface LedgerStore extends AgentLedgerPort, OperatorLedgerPort, LedgerEngineDescriptor {
   /** Closes the store. Recovery and retention must not run afterwards. */
   close(): Promise<LedgerResult<void>>;
+
+  /**
+   * Produces a descriptor a worker isolate can use to open a member connection.
+   *
+   * Available only on a handle that holds the lease, so "become a member" requires
+   * already being the owner. Members verify the fence but never renew, release, or
+   * recover.
+   */
+  describeMember(): Promise<LedgerResult<import('./node/ownership-registry.js').MemberDescriptor>>;
 }
 
 /** Narrowing helper for result inspection in tests and callers. */

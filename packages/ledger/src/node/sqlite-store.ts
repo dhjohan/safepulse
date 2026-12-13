@@ -93,6 +93,15 @@ import {
   type OwnershipOptions,
 } from '../ownership-types.js';
 import {
+  addHolder,
+  describeMember,
+  findLiveEntry,
+  processKey,
+  recordAcquisition,
+  removeHolder,
+  type MemberDescriptor,
+} from './ownership-registry.js';
+import {
   acquireOwnership,
   bootstrapOwnership,
   releaseOwnership,
@@ -104,12 +113,6 @@ import { runInImmediateTransaction } from './transaction.js';
 const NANOS_PER_DAY = 86_400_000_000_000n;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 const MAX_INTEGRITY_PROBLEMS = 32;
-
-/** Records per ownership renewal during a long recovery sweep. */
-const RECOVERY_CHECKPOINT_INTERVAL = 64;
-
-/** Records per ownership renewal during a retention sweep. */
-const RETENTION_CHECKPOINT_INTERVAL = 64;
 
 interface IntentRow {
   readonly intent_id: string;
@@ -342,36 +345,42 @@ class SqliteLedgerCore {
   /** The lease this store holds, or null for a read-only store. */
   private readonly lease: OwnershipLease | null;
   private readonly ttlMs: number;
+  private readonly heartbeatIntervalMs: number;
   private readonly nowMs: () => number;
   /** Set once ownership is lost; no further write is attempted. */
   private ownershipLost = false;
   private readonly readOnly: boolean;
   /** Only the owning connection renews and releases the lease. */
   private readonly isLeaseHolder: boolean;
+  /** Registry key inputs, so close can decrement the right entry. */
+  private readonly databasePath: string;
 
   constructor(
     db: Database.Database,
     ownership: {
       readonly lease: OwnershipLease;
       readonly ttlMs: number;
+      readonly heartbeatIntervalMs?: number;
       readonly nowMs: () => number;
     } | null,
     readOnly = false,
-    options?: { readonly isLeaseHolder?: boolean },
+    options?: { readonly isLeaseHolder?: boolean; readonly databasePath?: string },
   ) {
     this.db = db;
     this.lease = ownership?.lease ?? null;
     this.ttlMs = ownership?.ttlMs ?? DEFAULT_OWNERSHIP_TTL_MS;
+    this.heartbeatIntervalMs = ownership?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.nowMs = ownership?.nowMs ?? Date.now;
     this.readOnly = readOnly;
     this.isLeaseHolder = options?.isLeaseHolder ?? true;
+    this.databasePath = options?.databasePath ?? '';
     // A member connection is subordinate to an owner that already swept the database.
     // Without this it would either refuse every write (gate closed) or, worse, run its
     // own recovery and promote the owner's live work.
     this.recoveryCompleted = !this.isLeaseHolder;
   }
 
-  /** Renews the lease. Public so a host can drive it from its own cadence. */
+  /** Renews the lease now. Public so a host can drive it from its own cadence. */
   heartbeat(): LedgerResult<void> {
     if (this.lease === null || this.closed || !this.isLeaseHolder) {
       return ok(undefined);
@@ -454,19 +463,25 @@ class SqliteLedgerCore {
    * a liveness aid only: it rolls back with the transaction and never replaces the
    * pre-commit check.
    */
-  private checkpointRenewal(): LedgerResult<void> {
+  private renewOwnershipIfDue(deadline: { nextAtMs: number }): LedgerResult<void> {
     if (this.lease === null || !this.isLeaseHolder) {
       return ok(undefined);
     }
-    const renewed = renewOwnership(this.db, this.lease, {
-      ttlMs: this.ttlMs,
-      nowMs: this.nowMs(),
-    });
+    const now = this.nowMs();
+    if (now < deadline.nextAtMs) {
+      return ok(undefined);
+    }
+    const renewed = renewOwnership(this.db, this.lease, { ttlMs: this.ttlMs, nowMs: now });
     if (!renewed.ok) {
       this.ownershipLost = true;
       this.recoveryCompleted = false;
+      return renewed;
     }
-    return renewed;
+    // Deadline-driven rather than count-driven: a record count is an arbitrary unit that
+    // is too eager for fast records and too late for slow ones. Elapsed lease time is
+    // what actually expires.
+    deadline.nextAtMs = now + this.heartbeatIntervalMs;
+    return ok(undefined);
   }
 
   /** Returns a bounded error when this store no longer owns the database. */
@@ -1604,18 +1619,15 @@ class SqliteLedgerCore {
         const total = this.count('intents');
         const recoveredIntentIds: Identifier[] = [];
 
-        let processed = 0;
+        const renewalDeadline = { nextAtMs: this.nowMs() + this.heartbeatIntervalMs };
         for (const row of rows) {
-          // A sweep over many records can outlive the lease. Renew from inside the
-          // transaction so a healthy long recovery is not failed by the pre-commit
-          // fence; the renewal rolls back with the transaction and is never a
-          // substitute for that fence.
-          processed += 1;
-          if (processed % RECOVERY_CHECKPOINT_INTERVAL === 0) {
-            const renewed = this.checkpointRenewal();
-            if (!renewed.ok) {
-              return renewed;
-            }
+          // A sweep over many records can outlive the lease. Renew by elapsed time, not
+          // by record count: a count is too eager for fast records and too late for slow
+          // ones, and lease expiry is measured in time. The renewal rolls back with the
+          // transaction and never substitutes for the pre-commit fence.
+          const renewed = this.renewOwnershipIfDue(renewalDeadline);
+          if (!renewed.ok) {
+            return renewed;
           }
           const current = this.parseRow(row);
           if (!current.ok) {
@@ -1724,14 +1736,11 @@ class SqliteLedgerCore {
         .all(policy.batchSize * 4) as IntentRow[];
 
       const compactedIntentIds: Identifier[] = [];
-      let considered = 0;
+      const renewalDeadline = { nextAtMs: this.nowMs() + this.heartbeatIntervalMs };
       for (const row of rows) {
-        considered += 1;
-        if (considered % RETENTION_CHECKPOINT_INTERVAL === 0) {
-          const renewed = this.checkpointRenewal();
-          if (!renewed.ok) {
-            return renewed;
-          }
+        const renewed = this.renewOwnershipIfDue(renewalDeadline);
+        if (!renewed.ok) {
+          return renewed;
         }
         const updatedKey = parseTimestampOrderingKey(row.updated_at);
         const eligible = updatedKey !== null && updatedKey <= cutoff;
@@ -2189,6 +2198,21 @@ class SqliteLedgerCore {
     return row?.total ?? 0;
   }
 
+  /** Builds the descriptor a worker isolate needs. Fails unless this handle owns. */
+  describeMember(): LedgerResult<MemberDescriptor> {
+    if (this.lease === null || !this.isLeaseHolder) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_OWNERSHIP_HELD',
+          message: 'only the owning handle can describe a member connection',
+          details: { reason: 'NOT_OWNER' },
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
+    return ok(describeMember(this.databasePath, this.lease, this.ttlMs));
+  }
+
   describe(): LedgerResult<LedgerEngineInfo> {
     return this.guard(() => {
       const row = this.db.prepare('SELECT sqlite_version() AS version').get() as
@@ -2206,10 +2230,18 @@ class SqliteLedgerCore {
     if (this.closed) {
       return ok(undefined);
     }
-    // Release before closing the handle, and only if this lease still owns the row:
-    // a stale close must never evict a successor.
-    if (this.lease !== null && !this.readOnly && this.isLeaseHolder) {
-      releaseOwnership(this.db, this.lease);
+    // A lease belongs to the process, not to one handle. Releasing on every close
+    // evicted the owner that other handles in the same process were still using, so the
+    // registry decides: only the last close in the process releases, and only after
+    // every member has gone. A stale close cannot evict a successor either, because
+    // release is scoped to owner, process key, and fencing token.
+    if (this.lease !== null && !this.readOnly) {
+      if (this.isLeaseHolder) {
+        const outcome = removeHolder(this.databasePath, this.lease.ownerId);
+        if (outcome.releaseNow) {
+          releaseOwnership(this.db, this.lease);
+        }
+      }
     }
     try {
       this.db.close();
@@ -2369,6 +2401,7 @@ function adaptLedgerStore(core: SqliteLedgerCore): LedgerStore {
     runRetention: (policy) => Promise.resolve(core.runRetention(policy)),
     inspectIntegrity: () => Promise.resolve(core.inspectIntegrity()),
     describe: () => Promise.resolve(core.describe()),
+    describeMember: () => Promise.resolve(core.describeMember()),
     close: () => Promise.resolve(core.close()),
   };
 }
@@ -2381,8 +2414,6 @@ function resolveOwnership(options: Partial<OwnershipOptions> | undefined): Owner
   const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   return {
     ownerId: options?.ownerId ?? randomIdentifier('owner'),
-    processKey: options?.processKey ?? randomIdentifier('process'),
-    isLeaseHolder: options?.isLeaseHolder ?? true,
     ttlMs,
     heartbeatIntervalMs,
     nowMs: options?.nowMs ?? Date.now,
@@ -2480,11 +2511,21 @@ export function openLedgerStore(
   }
 
   // Bootstrap and acquisition happen together, before any other migration.
+  // One process, one owner per database. A second open joins the live entry rather than
+  // acquiring again, which keeps the fencing token stable and makes the first close a
+  // reference-count decrement instead of a release.
+  const live = findLiveEntry(
+    options.databasePath,
+    ownership.ownerId,
+    ownership.nowMs(),
+    ownership.nowMs() + ownership.ttlMs,
+  );
+
   const bootstrapped = bootstrapOwnership(
     db,
     {
       ownerId: ownership.ownerId,
-      processKey: ownership.processKey,
+      processKey: processKey(),
       ttlMs: ownership.ttlMs,
       nowMs: ownership.nowMs(),
     },
@@ -2504,16 +2545,25 @@ export function openLedgerStore(
     return failure(migrated.error);
   }
 
-  const lease = acquireOwnership(db, {
-    ownerId: ownership.ownerId,
-    processKey: ownership.processKey,
-    ttlMs: ownership.ttlMs,
-    nowMs: ownership.nowMs(),
-  });
+  const lease =
+    live !== null
+      ? ok({ ownerId: live.ownerId, processKey: live.processKey, fencingToken: live.fencingToken })
+      : acquireOwnership(db, {
+          ownerId: ownership.ownerId,
+          processKey: processKey(),
+          ttlMs: ownership.ttlMs,
+          nowMs: ownership.nowMs(),
+        });
   if (!lease.ok) {
     releaseOwnership(db, bootstrapped.value);
     closeQuietly(db);
     return failure(lease.error);
+  }
+
+  if (live !== null) {
+    addHolder(live);
+  } else {
+    recordAcquisition(options.databasePath, lease.value);
   }
 
   return ok(
@@ -2526,7 +2576,7 @@ export function openLedgerStore(
           nowMs: ownership.nowMs,
         },
         false,
-        { isLeaseHolder: ownership.isLeaseHolder ?? true },
+        { databasePath: options.databasePath },
       ),
     ),
   );
@@ -2590,6 +2640,79 @@ export function openLedgerStoreReadOnly(
     );
   }
   return ok(adaptLedgerStore(new SqliteLedgerCore(db, null, true)));
+}
+
+/**
+ * Opens a **member** connection for a worker isolate.
+ *
+ * Members cannot be requested with a boolean. A caller needs a `MemberDescriptor`, which
+ * only a live holder produces, so "declare yourself subordinate" is not an option the
+ * API offers.
+ *
+ * A member shares the owner's identity and verifies the fence on every write, but it
+ * never renews, never releases, and never runs recovery: those are the owner's job, and
+ * a member sweep would promote the owner's live work to `UNKNOWN_OUTCOME`.
+ */
+export function openMemberLedgerStore(
+  descriptor: MemberDescriptor,
+  options?: { readonly nowMs?: () => number },
+): LedgerResult<LedgerStore> {
+  let db: Database.Database;
+  try {
+    db = new Database(descriptor.databasePath);
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  const pragmas = applyDurabilityPragmas(db);
+  if (!pragmas.ok) {
+    closeQuietly(db);
+    return failure(pragmas.error);
+  }
+
+  // Membership is proven by the lease, not by process memory. A worker isolate has its
+  // own module registry, so an in-process lookup would refuse a legitimate member and
+  // accept nothing at all. Verifying the lease is also the stronger check: a descriptor
+  // for an expired or superseded lease is refused wherever it is presented.
+  // The clock is injectable because the lease was issued against the holder's clock.
+  // A member judging expiry with a different clock would refuse a healthy lease in
+  // tests and, in production, could disagree with the owner about the same instant.
+  const nowMs = options?.nowMs ?? Date.now;
+  const live = verifyOwnership(db, descriptor.lease, nowMs());
+  if (!live.ok) {
+    closeQuietly(db);
+    return failure(live.error);
+  }
+  return ok(
+    adaptLedgerStore(
+      new SqliteLedgerCore(
+        db,
+        {
+          lease: descriptor.lease,
+          ttlMs: descriptor.ttlMs,
+          nowMs,
+        },
+        false,
+        {
+          isLeaseHolder: false,
+          databasePath: descriptor.databasePath,
+        },
+      ),
+    ),
+  );
+}
+
+/**
+ * Produces the descriptor a worker isolate needs.
+ *
+ * Deliberately a store method rather than a free function: it is available only on a
+ * handle that actually holds the lease.
+ */
+export function describeMemberFor(
+  databasePath: string,
+  lease: OwnershipLease,
+  ttlMs: number,
+): MemberDescriptor {
+  return describeMember(databasePath, lease, ttlMs);
 }
 
 /** Ports re-exported for adapters that accept a store as one of them. */

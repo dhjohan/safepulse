@@ -33,30 +33,12 @@ export interface OwnershipLease {
 export interface OwnershipOptions {
   /** Stable logical owner identity. Defaults to a random per-process value. */
   readonly ownerId: string;
-  /**
-   * Process-instance identity. Defaults to a fresh random value per process.
-   *
-   * Overriding this is only meaningful in tests that must simulate two connections of
-   * one process; two real processes must never share it.
-   */
-  readonly processKey: string;
   /** Lease lifetime in milliseconds. */
   readonly ttlMs: number;
   /** Renewal cadence in milliseconds. Must be at most one third of `ttlMs`. */
   readonly heartbeatIntervalMs: number;
   /** Injected so tests can drive expiry without waiting. */
   readonly nowMs: () => number;
-  /**
-   * Whether this connection holds and releases the lease.
-   *
-   * `false` opens a **member** connection: it shares the owner's identity, verifies the
-   * fence on every write, but never renews or releases. Without this distinction a
-   * worker closing would evict the owner that started it, which was observed as
-   * `E_LEDGER_OWNERSHIP_LOST` in every sibling that was still working.
-   *
-   * Only the owning connection may renew or release.
-   */
-  readonly isLeaseHolder?: boolean;
 }
 
 /** Default lease lifetime: tolerant of a slow migration, short enough to recover. */
