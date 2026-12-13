@@ -33,10 +33,22 @@ export type EngineErrorMapper = (error: unknown) => LedgerError;
  * `work` returns a `LedgerResult` rather than throwing, so a domain failure is a
  * rollback with the caller's own error preserved, not a caught exception.
  */
+export interface TransactionOptions {
+  /**
+   * Runs after the body succeeded and before `COMMIT`, inside the write lock.
+   *
+   * This is where ownership is re-checked: `BEGIN IMMEDIATE` guarantees no successor
+   * can change the lease between this hook and the commit, so a writer that lost its
+   * lease cannot land a write after being fenced out.
+   */
+  readonly beforeCommit?: () => LedgerError | null;
+}
+
 export function runInImmediateTransaction<T>(
   executor: TransactionExecutor,
   work: () => LedgerResult<T>,
   mapError: EngineErrorMapper,
+  options?: TransactionOptions,
 ): LedgerResult<T> {
   try {
     executor.exec('BEGIN IMMEDIATE');
@@ -55,6 +67,20 @@ export function runInImmediateTransaction<T>(
   if (!result.ok) {
     rollbackQuietly(executor);
     return result;
+  }
+
+  if (options?.beforeCommit !== undefined) {
+    let fence: LedgerError | null;
+    try {
+      fence = options.beforeCommit();
+    } catch (error) {
+      rollbackQuietly(executor);
+      return { ok: false, error: mapError(error) };
+    }
+    if (fence !== null) {
+      rollbackQuietly(executor);
+      return { ok: false, error: fence };
+    }
   }
 
   try {

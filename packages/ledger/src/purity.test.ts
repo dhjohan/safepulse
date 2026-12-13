@@ -32,6 +32,17 @@ interface GraphScan {
   readonly problems: readonly string[];
 }
 
+/**
+ * Removes comments before scanning for forbidden behaviour.
+ *
+ * Without this the guard is unusable: prose such as "this process" fails a rule about
+ * `process` access. The same fix was applied to the schema and fingerprint guards and
+ * never brought back here.
+ */
+function stripComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/^\s*\/\/.*$/gmu, '');
+}
+
 function resolveRelative(fromFile: string, specifier: string): string | null {
   if (!specifier.startsWith('.')) {
     return null;
@@ -77,7 +88,7 @@ function scanRootGraph(): GraphScan {
     }
 
     for (const [pattern, description] of FORBIDDEN_SOURCE_PATTERNS) {
-      if (pattern.test(text)) {
+      if (pattern.test(stripComments(text))) {
         problems.push(`${label} uses ${description}`);
       }
     }

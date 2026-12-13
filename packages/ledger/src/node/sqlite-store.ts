@@ -16,7 +16,7 @@
  *   error never escapes the adapter.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -85,6 +85,20 @@ import type {
   UnknownOutcomeCommandRequest,
 } from '../types.js';
 import { LEDGER_MIGRATIONS, SUPPORTED_SCHEMA_VERSION } from './migrations.js';
+import {
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+  DEFAULT_OWNERSHIP_TTL_MS,
+  isValidHeartbeatCadence,
+  type OwnershipLease,
+  type OwnershipOptions,
+} from '../ownership-types.js';
+import {
+  acquireOwnership,
+  bootstrapOwnership,
+  releaseOwnership,
+  renewOwnership,
+  verifyOwnership,
+} from './ownership.js';
 import { runInImmediateTransaction } from './transaction.js';
 
 const NANOS_PER_DAY = 86_400_000_000_000n;
@@ -223,6 +237,11 @@ export interface OpenLedgerStoreOptions {
    * path would be worse than one that refuses. Tests use a temporary directory.
    */
   readonly databasePath: string;
+  /**
+   * Lease settings. Omitted means a per-process default owner identifier with the
+   * default TTL and heartbeat; the lease is still acquired and enforced either way.
+   */
+  readonly ownership?: Partial<OwnershipOptions> | undefined;
 }
 
 /**
@@ -314,9 +333,44 @@ class SqliteLedgerCore {
    * successfully; reads stay available so an operator can inspect before deciding.
    */
   private recoveryCompleted = false;
+  /** The lease this store holds, or null for a read-only store. */
+  private readonly lease: OwnershipLease | null;
+  private readonly ttlMs: number;
+  private readonly nowMs: () => number;
+  /** Set once ownership is lost; no further write is attempted. */
+  private ownershipLost = false;
+  private readonly readOnly: boolean;
 
-  constructor(db: Database.Database) {
+  constructor(
+    db: Database.Database,
+    ownership: {
+      readonly lease: OwnershipLease;
+      readonly ttlMs: number;
+      readonly nowMs: () => number;
+    } | null,
+    readOnly = false,
+  ) {
     this.db = db;
+    this.lease = ownership?.lease ?? null;
+    this.ttlMs = ownership?.ttlMs ?? DEFAULT_OWNERSHIP_TTL_MS;
+    this.nowMs = ownership?.nowMs ?? Date.now;
+    this.readOnly = readOnly;
+  }
+
+  /** Renews the lease. Public so a host can drive it from its own cadence. */
+  heartbeat(): LedgerResult<void> {
+    if (this.lease === null || this.closed) {
+      return ok(undefined);
+    }
+    const renewed = renewOwnership(this.db, this.lease, {
+      ttlMs: this.ttlMs,
+      nowMs: this.nowMs(),
+    });
+    if (!renewed.ok) {
+      this.ownershipLost = true;
+      this.recoveryCompleted = false;
+    }
+    return renewed;
   }
 
   /* ---------------------------------------------------------------- *
@@ -339,6 +393,24 @@ class SqliteLedgerCore {
         createLedgerError({ code: 'E_LEDGER_IO', message: 'the ledger store is closed' }),
       );
     }
+    if (this.readOnly) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_IO',
+          message: 'this store was opened read-only and cannot accept writes',
+          details: { reason: 'READ_ONLY' },
+        }),
+      );
+    }
+    if (this.ownershipLost) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_OWNERSHIP_LOST',
+          message: 'this process no longer owns the ledger',
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
     if (!this.recoveryCompleted && options?.allowedBeforeRecovery !== true) {
       return failure(
         createLedgerError({
@@ -348,7 +420,30 @@ class SqliteLedgerCore {
         }),
       );
     }
-    return runInImmediateTransaction(this.db, work, mapEngineError);
+    // Fenced at start and again before commit: a transaction can outlive its lease,
+    // and `BEGIN IMMEDIATE` is what makes the pre-commit check sufficient rather
+    // than merely optimistic.
+    const startFence = this.fence();
+    if (startFence !== null) {
+      return failure(startFence);
+    }
+    return runInImmediateTransaction(this.db, work, mapEngineError, {
+      beforeCommit: () => this.fence(),
+    });
+  }
+
+  /** Returns a bounded error when this store no longer owns the database. */
+  private fence(): LedgerError | null {
+    if (this.lease === null) {
+      return null;
+    }
+    const verified = verifyOwnership(this.db, this.lease, this.nowMs());
+    if (!verified.ok) {
+      this.ownershipLost = true;
+      this.recoveryCompleted = false;
+      return verified.error;
+    }
+    return null;
   }
 
   /**
@@ -2044,6 +2139,11 @@ class SqliteLedgerCore {
     if (this.closed) {
       return ok(undefined);
     }
+    // Release before closing the handle, and only if this lease still owns the row:
+    // a stale close must never evict a successor.
+    if (this.lease !== null && !this.readOnly) {
+      releaseOwnership(this.db, this.lease);
+    }
     try {
       this.db.close();
       this.closed = true;
@@ -2208,10 +2308,54 @@ function adaptLedgerStore(core: SqliteLedgerCore): LedgerStore {
 
 const MEMORY_PATH = ':memory:';
 
+/** Resolves caller-supplied ownership options against the defaults. */
+function resolveOwnership(options: Partial<OwnershipOptions> | undefined): OwnershipOptions {
+  const ttlMs = options?.ttlMs ?? DEFAULT_OWNERSHIP_TTL_MS;
+  const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  return {
+    ownerId: options?.ownerId ?? randomOwnerId(),
+    ttlMs,
+    heartbeatIntervalMs,
+    nowMs: options?.nowMs ?? Date.now,
+  };
+}
+
+/** A per-process identifier. Correctness rests on the fencing token, not on this. */
+function randomOwnerId(): string {
+  return `owner-${randomBytes(16).toString('hex')}`;
+}
+
 /**
- * Opens a ledger database, applies durability pragmas, and migrates it.
+ * Creates the bootstrap tables an uninitialised database needs before ownership can
+ * be arbitrated, and the ownership row itself.
+ */
+function createBootstrapTables(db: Database.Database): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS schema_migrations (
+       version INTEGER PRIMARY KEY,
+       applied_at TEXT NOT NULL
+     )`,
+  );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS ledger_ownership (
+       id INTEGER PRIMARY KEY CHECK (id = 1),
+       owner_id TEXT,
+       fencing_token INTEGER NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
+       acquired_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (acquired_at_ms >= 0),
+       heartbeat_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (heartbeat_at_ms >= 0),
+       expires_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (expires_at_ms >= 0)
+     )`,
+  );
+  db.exec('INSERT OR IGNORE INTO ledger_ownership (id) VALUES (1)');
+}
+
+/**
+ * Opens a ledger database for writing and claims exclusive ownership.
  *
- * `appliedAt` is supplied by the caller so this module never reads a clock.
+ * Order is load-bearing: ownership is acquired **before** migrations, inside the
+ * transaction that creates the bootstrap tables. A fresh database has no ownership
+ * row to arbitrate with, so "migrate then acquire" would let two processes migrate
+ * concurrently.
  */
 export function openLedgerStore(
   options: OpenLedgerStoreOptions,
@@ -2224,6 +2368,17 @@ export function openLedgerStore(
         message: 'an in-memory database cannot satisfy the ledger durability contract',
         details: { reason: 'UNSUPPORTED_IN_MEMORY' },
         agentActions: ['await-human-resolution'],
+      }),
+    );
+  }
+
+  const ownership = resolveOwnership(options.ownership);
+  if (!isValidHeartbeatCadence(ownership.ttlMs, ownership.heartbeatIntervalMs)) {
+    return failure(
+      createLedgerError({
+        code: 'E_SCHEMA_VALIDATION',
+        message: 'heartbeat interval must be at most one third of the lease lifetime',
+        details: { ttlMs: String(ownership.ttlMs) },
       }),
     );
   }
@@ -2246,12 +2401,107 @@ export function openLedgerStore(
     closeQuietly(db);
     return failure(pragmas.error);
   }
+
+  // Bootstrap and acquisition happen together, before any other migration.
+  const bootstrapped = bootstrapOwnership(
+    db,
+    { ownerId: ownership.ownerId, ttlMs: ownership.ttlMs, nowMs: ownership.nowMs() },
+    () => {
+      createBootstrapTables(db);
+    },
+  );
+  if (!bootstrapped.ok) {
+    closeQuietly(db);
+    return failure(bootstrapped.error);
+  }
+
   const migrated = migrate(db, appliedAt);
   if (!migrated.ok) {
+    releaseOwnership(db, bootstrapped.value);
     closeQuietly(db);
     return failure(migrated.error);
   }
-  return ok(adaptLedgerStore(new SqliteLedgerCore(db)));
+
+  const lease = acquireOwnership(db, {
+    ownerId: ownership.ownerId,
+    ttlMs: ownership.ttlMs,
+    nowMs: ownership.nowMs(),
+  });
+  if (!lease.ok) {
+    releaseOwnership(db, bootstrapped.value);
+    closeQuietly(db);
+    return failure(lease.error);
+  }
+
+  return ok(
+    adaptLedgerStore(
+      new SqliteLedgerCore(db, {
+        lease: lease.value,
+        ttlMs: ownership.ttlMs,
+        nowMs: ownership.nowMs,
+      }),
+    ),
+  );
+}
+
+/**
+ * Opens a ledger database for reading only.
+ *
+ * Performs no writes of any kind: it does not create the file or its directory, does
+ * not migrate, does not change persistent pragmas, and does not touch the lease. A
+ * reader that silently mutated the database would defeat the point of a read-only
+ * path, and a reader that migrated could race the owner.
+ */
+export function openLedgerStoreReadOnly(
+  options: OpenLedgerStoreOptions,
+): LedgerResult<LedgerStore> {
+  if (options.databasePath === MEMORY_PATH) {
+    return failure(
+      createLedgerError({
+        code: 'E_LEDGER_IO',
+        message: 'an in-memory database cannot satisfy the ledger durability contract',
+        details: { reason: 'UNSUPPORTED_IN_MEMORY' },
+        agentActions: ['await-human-resolution'],
+      }),
+    );
+  }
+  let db: Database.Database;
+  try {
+    db = new Database(options.databasePath, { readonly: true, fileMustExist: true });
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  let version: number;
+  try {
+    const row = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as
+      { version: number | null } | undefined;
+    version = row?.version ?? 0;
+  } catch (error) {
+    closeQuietly(db);
+    return failure(mapEngineError(error));
+  }
+  if (version === 0) {
+    closeQuietly(db);
+    return failure(
+      createLedgerError({
+        code: 'E_LEDGER_NOT_FOUND',
+        message: 'the ledger database has no schema to read',
+        details: { databasePath: 'redacted' },
+      }),
+    );
+  }
+  if (version > SUPPORTED_SCHEMA_VERSION) {
+    closeQuietly(db);
+    return failure(
+      createLedgerError({
+        code: 'E_LEDGER_UNSUPPORTED_SCHEMA',
+        message: 'the ledger database was written by a newer schema version',
+        details: { found: String(version), supported: String(SUPPORTED_SCHEMA_VERSION) },
+        agentActions: ['await-human-resolution'],
+      }),
+    );
+  }
+  return ok(adaptLedgerStore(new SqliteLedgerCore(db, null, true)));
 }
 
 /** Ports re-exported for adapters that accept a store as one of them. */

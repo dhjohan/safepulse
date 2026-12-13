@@ -190,6 +190,30 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
          ON retained_key_constraints (tombstone_intent_id)`,
     ],
   },
+  {
+    version: 4,
+    statements: [
+      // Exactly one owner per database, with a fencing token that never resets.
+      //
+      // The row is a singleton and is never deleted: a graceful release clears
+      // `owner_id` and expires the lease, but the fencing token keeps its value. If
+      // the row were deleted, the next acquisition would restart at token 1, and an
+      // owner identifier that recurred - a restored snapshot, a recycled container
+      // name - could let a stale writer match a fresh lease.
+      // Idempotent: bootstrap creates these tables before migrations run, because a
+      // fresh database has no ownership row to arbitrate with. This migration must
+      // therefore accept that they already exist.
+      `CREATE TABLE IF NOT EXISTS ledger_ownership (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         owner_id TEXT,
+         fencing_token INTEGER NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
+         acquired_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (acquired_at_ms >= 0),
+         heartbeat_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (heartbeat_at_ms >= 0),
+         expires_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (expires_at_ms >= 0)
+       )`,
+      `INSERT OR IGNORE INTO ledger_ownership (id) VALUES (1)`,
+    ],
+  },
 ];
 
 /** Highest migration version this build understands. */

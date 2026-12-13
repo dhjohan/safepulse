@@ -56,6 +56,14 @@ export {
 export { claimDispositionFor } from './claims.js';
 
 export {
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+  DEFAULT_OWNERSHIP_TTL_MS,
+  isValidHeartbeatCadence,
+  type OwnershipLease,
+  type OwnershipOptions,
+} from './ownership-types.js';
+
+export {
   isRecordVersion,
   type CollisionBlocker,
   type CollisionDecision,
