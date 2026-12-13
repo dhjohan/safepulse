@@ -206,6 +206,7 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
       `CREATE TABLE IF NOT EXISTS ledger_ownership (
          id INTEGER PRIMARY KEY CHECK (id = 1),
          owner_id TEXT,
+         process_key TEXT,
          fencing_token INTEGER NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
          acquired_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (acquired_at_ms >= 0),
          heartbeat_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (heartbeat_at_ms >= 0),

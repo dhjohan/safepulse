@@ -1,16 +1,21 @@
 /**
  * Ownership lease storage.
  *
- * The only module that reads or writes `ledger_ownership`. Every rule here is
- * load-bearing, and each one exists because a simpler version was unsafe:
+ * Two identities matter, and conflating them was a defect:
  *
- * - the row is never deleted, so `fencing_token` never restarts at 1;
- * - acquisition happens in the same transaction that creates the bootstrap tables,
- *   because a fresh database has no ownership row to arbitrate with;
- * - renewal only succeeds while the token still matches and the lease has not
- *   expired, so a stalled owner cannot extend a lease a successor already took;
- * - release only clears the row it still owns, so a stale close cannot evict a
- *   successor.
+ * - `ownerId` names the **logical** owner. A deployment may pass a stable value, and
+ *   that is useful for diagnostics.
+ * - `processKey` names the **process instance**. It is generated per process and never
+ *   reused, so two processes that happen to share an `ownerId` are still refused.
+ *
+ * Treating a matching `ownerId` as sufficient for idempotent acquisition let two real
+ * processes become owners simultaneously, which is the exact condition ownership exists
+ * to prevent. Every acquire, renew, fence, and release therefore compares both.
+ *
+ * A second rule is about lifecycle rather than identity: only the connection that
+ * **acquired** the lease may renew or release it. Additional same-process connections
+ * verify the fence but never release, because a worker closing must not evict the
+ * owner that is still running.
  *
  * Node-only module. Reachable from `@safepulse/ledger/node` only.
  */
@@ -22,6 +27,7 @@ import type { OwnershipLease } from '../ownership-types.js';
 
 interface OwnershipRow {
   readonly owner_id: string | null;
+  readonly process_key: string | null;
   readonly fencing_token: number;
   readonly expires_at_ms: number;
 }
@@ -45,20 +51,48 @@ function ownershipLost(): LedgerError {
 
 function readRow(db: Database.Database): OwnershipRow | null {
   const row = db
-    .prepare('SELECT owner_id, fencing_token, expires_at_ms FROM ledger_ownership WHERE id = 1')
+    .prepare(
+      `SELECT owner_id, process_key, fencing_token, expires_at_ms
+       FROM ledger_ownership WHERE id = 1`,
+    )
     .get() as OwnershipRow | undefined;
   return row ?? null;
 }
 
+/** True when the row describes this exact process holding an unexpired lease. */
+function isThisProcess(
+  row: OwnershipRow,
+  lease: { ownerId: string; processKey: string },
+  nowMs: number,
+): boolean {
+  return (
+    row.owner_id === lease.ownerId &&
+    row.process_key === lease.processKey &&
+    row.expires_at_ms > nowMs
+  );
+}
+
+/** True when some unexpired lease is held, by this process or another. */
+function isHeldByAnyone(row: OwnershipRow, nowMs: number): boolean {
+  return row.owner_id !== null && row.expires_at_ms > nowMs;
+}
+
+export interface OwnershipClaim {
+  readonly ownerId: string;
+  readonly processKey: string;
+  readonly ttlMs: number;
+  readonly nowMs: number;
+}
+
 /**
- * Creates the ownership table and claims the lease in one transaction.
+ * Creates the bootstrap tables and claims the lease in one transaction.
  *
- * Used before migrations run, because a database that has never been opened has no
- * ownership row yet and two processes must not race the initialisation.
+ * Used before migrations run: a database that has never been opened has no ownership
+ * row, so two processes must not race initialisation.
  */
 export function bootstrapOwnership(
   db: Database.Database,
-  options: { readonly ownerId: string; readonly ttlMs: number; readonly nowMs: number },
+  claim: OwnershipClaim,
   createTables: () => void,
 ): LedgerResult<OwnershipLease> {
   try {
@@ -80,23 +114,37 @@ export function bootstrapOwnership(
         }),
       };
     }
-    const holder = existing.owner_id;
-    const active = holder !== null && existing.expires_at_ms > options.nowMs;
-    if (active && holder !== options.ownerId) {
+    if (isThisProcess(existing, claim, claim.nowMs)) {
+      db.exec('COMMIT');
+      return ok({
+        ownerId: claim.ownerId,
+        processKey: claim.processKey,
+        fencingToken: existing.fencing_token,
+      });
+    }
+    if (isHeldByAnyone(existing, claim.nowMs)) {
       db.exec('ROLLBACK');
-      return { ok: false, error: ownershipHeld(holder, existing.expires_at_ms) };
+      return {
+        ok: false,
+        error: ownershipHeld(existing.owner_id ?? '', existing.expires_at_ms),
+      };
     }
-    const token = active ? existing.fencing_token : existing.fencing_token + 1;
-    if (!active) {
-      db.prepare(
-        `UPDATE ledger_ownership
-         SET owner_id = ?, fencing_token = ?, acquired_at_ms = ?, heartbeat_at_ms = ?,
-             expires_at_ms = ?
-         WHERE id = 1`,
-      ).run(options.ownerId, token, options.nowMs, options.nowMs, options.nowMs + options.ttlMs);
-    }
+    const token = existing.fencing_token + 1;
+    db.prepare(
+      `UPDATE ledger_ownership
+       SET owner_id = ?, process_key = ?, fencing_token = ?, acquired_at_ms = ?,
+           heartbeat_at_ms = ?, expires_at_ms = ?
+       WHERE id = 1`,
+    ).run(
+      claim.ownerId,
+      claim.processKey,
+      token,
+      claim.nowMs,
+      claim.nowMs,
+      claim.nowMs + claim.ttlMs,
+    );
     db.exec('COMMIT');
-    return ok({ ownerId: options.ownerId, fencingToken: token });
+    return ok({ ownerId: claim.ownerId, processKey: claim.processKey, fencingToken: token });
   } catch (error) {
     try {
       db.exec('ROLLBACK');
@@ -110,13 +158,12 @@ export function bootstrapOwnership(
 /**
  * Claims an already-migrated database.
  *
- * Idempotent for the current owner: re-acquiring with the same owner identifier and
- * an unexpired lease returns the existing token without incrementing it, so a
- * re-open by the same process cannot invalidate its own outstanding work.
+ * Idempotent only for the same logical owner **and** the same process instance. A
+ * different process presenting the same `ownerId` is a second owner, not a re-open.
  */
 export function acquireOwnership(
   db: Database.Database,
-  options: { readonly ownerId: string; readonly ttlMs: number; readonly nowMs: number },
+  claim: OwnershipClaim,
 ): LedgerResult<OwnershipLease> {
   try {
     const existing = readRow(db);
@@ -130,33 +177,41 @@ export function acquireOwnership(
         }),
       };
     }
-    const holder = existing.owner_id;
-    const active = holder !== null && existing.expires_at_ms > options.nowMs;
-    if (active && holder === options.ownerId) {
-      return ok({ ownerId: options.ownerId, fencingToken: existing.fencing_token });
+    if (isThisProcess(existing, claim, claim.nowMs)) {
+      return ok({
+        ownerId: claim.ownerId,
+        processKey: claim.processKey,
+        fencingToken: existing.fencing_token,
+      });
     }
-    if (active) {
-      return { ok: false, error: ownershipHeld(holder, existing.expires_at_ms) };
+    if (isHeldByAnyone(existing, claim.nowMs)) {
+      return { ok: false, error: ownershipHeld(existing.owner_id ?? '', existing.expires_at_ms) };
     }
     const token = existing.fencing_token + 1;
     db.prepare(
       `UPDATE ledger_ownership
-       SET owner_id = ?, fencing_token = ?, acquired_at_ms = ?, heartbeat_at_ms = ?,
-           expires_at_ms = ?
+       SET owner_id = ?, process_key = ?, fencing_token = ?, acquired_at_ms = ?,
+           heartbeat_at_ms = ?, expires_at_ms = ?
        WHERE id = 1`,
-    ).run(options.ownerId, token, options.nowMs, options.nowMs, options.nowMs + options.ttlMs);
-    return ok({ ownerId: options.ownerId, fencingToken: token });
+    ).run(
+      claim.ownerId,
+      claim.processKey,
+      token,
+      claim.nowMs,
+      claim.nowMs,
+      claim.nowMs + claim.ttlMs,
+    );
+    return ok({ ownerId: claim.ownerId, processKey: claim.processKey, fencingToken: token });
   } catch (error) {
     return { ok: false, error: mapOwnershipError(error) };
   }
 }
 
 /**
- * True when this lease still owns the database and has not expired.
+ * Verifies that this exact process still holds an unexpired lease.
  *
- * Called at transaction start and again immediately before commit. The second check
- * is what makes the fence real: `BEGIN IMMEDIATE` holds the write lock, so no
- * successor can change the row in between.
+ * Called at transaction start and again immediately before commit, which is what makes
+ * the fence real rather than optimistic.
  */
 export function verifyOwnership(
   db: Database.Database,
@@ -165,11 +220,7 @@ export function verifyOwnership(
 ): LedgerResult<void> {
   try {
     const row = readRow(db);
-    if (
-      row?.owner_id !== lease.ownerId ||
-      row.fencing_token !== lease.fencingToken ||
-      row.expires_at_ms <= nowMs
-    ) {
+    if (row?.fencing_token !== lease.fencingToken || !isThisProcess(row, lease, nowMs)) {
       return { ok: false, error: ownershipLost() };
     }
     return ok(undefined);
@@ -178,7 +229,7 @@ export function verifyOwnership(
   }
 }
 
-/** Extends the lease, but only while this token still owns it. */
+/** Extends the lease, but only while this process and token still own it. */
 export function renewOwnership(
   db: Database.Database,
   lease: OwnershipLease,
@@ -189,12 +240,14 @@ export function renewOwnership(
       .prepare(
         `UPDATE ledger_ownership
          SET heartbeat_at_ms = ?, expires_at_ms = ?
-         WHERE id = 1 AND owner_id = ? AND fencing_token = ? AND expires_at_ms > ?`,
+         WHERE id = 1 AND owner_id = ? AND process_key = ? AND fencing_token = ?
+           AND expires_at_ms > ?`,
       )
       .run(
         options.nowMs,
         options.nowMs + options.ttlMs,
         lease.ownerId,
+        lease.processKey,
         lease.fencingToken,
         options.nowMs,
       ).changes;
@@ -210,16 +263,16 @@ export function renewOwnership(
 /**
  * Releases the lease without deleting the row or resetting the token.
  *
- * Only affects the row this lease still owns, so a stale close cannot evict a
- * successor. Idempotent: releasing twice, or releasing after a takeover, is a no-op.
+ * Scoped to this process instance, so a worker thread closing cannot evict the owner
+ * that started it, and a stale close cannot evict a successor.
  */
 export function releaseOwnership(db: Database.Database, lease: OwnershipLease): LedgerResult<void> {
   try {
     db.prepare(
       `UPDATE ledger_ownership
-       SET owner_id = NULL, expires_at_ms = 0
-       WHERE id = 1 AND owner_id = ? AND fencing_token = ?`,
-    ).run(lease.ownerId, lease.fencingToken);
+       SET owner_id = NULL, process_key = NULL, expires_at_ms = 0
+       WHERE id = 1 AND owner_id = ? AND process_key = ? AND fencing_token = ?`,
+    ).run(lease.ownerId, lease.processKey, lease.fencingToken);
     return ok(undefined);
   } catch (error) {
     return { ok: false, error: mapOwnershipError(error) };

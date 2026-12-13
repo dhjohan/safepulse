@@ -105,6 +105,12 @@ const NANOS_PER_DAY = 86_400_000_000_000n;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 const MAX_INTEGRITY_PROBLEMS = 32;
 
+/** Records per ownership renewal during a long recovery sweep. */
+const RECOVERY_CHECKPOINT_INTERVAL = 64;
+
+/** Records per ownership renewal during a retention sweep. */
+const RETENTION_CHECKPOINT_INTERVAL = 64;
+
 interface IntentRow {
   readonly intent_id: string;
   readonly record_json: string;
@@ -340,6 +346,8 @@ class SqliteLedgerCore {
   /** Set once ownership is lost; no further write is attempted. */
   private ownershipLost = false;
   private readonly readOnly: boolean;
+  /** Only the owning connection renews and releases the lease. */
+  private readonly isLeaseHolder: boolean;
 
   constructor(
     db: Database.Database,
@@ -349,17 +357,23 @@ class SqliteLedgerCore {
       readonly nowMs: () => number;
     } | null,
     readOnly = false,
+    options?: { readonly isLeaseHolder?: boolean },
   ) {
     this.db = db;
     this.lease = ownership?.lease ?? null;
     this.ttlMs = ownership?.ttlMs ?? DEFAULT_OWNERSHIP_TTL_MS;
     this.nowMs = ownership?.nowMs ?? Date.now;
     this.readOnly = readOnly;
+    this.isLeaseHolder = options?.isLeaseHolder ?? true;
+    // A member connection is subordinate to an owner that already swept the database.
+    // Without this it would either refuse every write (gate closed) or, worse, run its
+    // own recovery and promote the owner's live work.
+    this.recoveryCompleted = !this.isLeaseHolder;
   }
 
   /** Renews the lease. Public so a host can drive it from its own cadence. */
   heartbeat(): LedgerResult<void> {
-    if (this.lease === null || this.closed) {
+    if (this.lease === null || this.closed || !this.isLeaseHolder) {
       return ok(undefined);
     }
     const renewed = renewOwnership(this.db, this.lease, {
@@ -430,6 +444,29 @@ class SqliteLedgerCore {
     return runInImmediateTransaction(this.db, work, mapEngineError, {
       beforeCommit: () => this.fence(),
     });
+  }
+
+  /**
+   * Renews the lease from inside a long transaction.
+   *
+   * A recovery or retention sweep over many records can outlive its lease. Without this
+   * the sweep fails the pre-commit fence despite being perfectly healthy. The renewal is
+   * a liveness aid only: it rolls back with the transaction and never replaces the
+   * pre-commit check.
+   */
+  private checkpointRenewal(): LedgerResult<void> {
+    if (this.lease === null || !this.isLeaseHolder) {
+      return ok(undefined);
+    }
+    const renewed = renewOwnership(this.db, this.lease, {
+      ttlMs: this.ttlMs,
+      nowMs: this.nowMs(),
+    });
+    if (!renewed.ok) {
+      this.ownershipLost = true;
+      this.recoveryCompleted = false;
+    }
+    return renewed;
   }
 
   /** Returns a bounded error when this store no longer owns the database. */
@@ -1527,6 +1564,16 @@ class SqliteLedgerCore {
    * only caller that passes `allowedBeforeRecovery`.
    */
   runRecovery(request: RecoveryRequest): LedgerResult<RecoveryReport> {
+    if (!this.isLeaseHolder) {
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_OWNERSHIP_HELD',
+          message: 'only the owning connection may run recovery',
+          details: { reason: 'NOT_OWNER' },
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
     const result = this.inTransaction<RecoveryReport>(
       () => {
         const preflight = this.inspectIntegritySnapshot();
@@ -1557,7 +1604,19 @@ class SqliteLedgerCore {
         const total = this.count('intents');
         const recoveredIntentIds: Identifier[] = [];
 
+        let processed = 0;
         for (const row of rows) {
+          // A sweep over many records can outlive the lease. Renew from inside the
+          // transaction so a healthy long recovery is not failed by the pre-commit
+          // fence; the renewal rolls back with the transaction and is never a
+          // substitute for that fence.
+          processed += 1;
+          if (processed % RECOVERY_CHECKPOINT_INTERVAL === 0) {
+            const renewed = this.checkpointRenewal();
+            if (!renewed.ok) {
+              return renewed;
+            }
+          }
           const current = this.parseRow(row);
           if (!current.ok) {
             return current;
@@ -1665,7 +1724,15 @@ class SqliteLedgerCore {
         .all(policy.batchSize * 4) as IntentRow[];
 
       const compactedIntentIds: Identifier[] = [];
+      let considered = 0;
       for (const row of rows) {
+        considered += 1;
+        if (considered % RETENTION_CHECKPOINT_INTERVAL === 0) {
+          const renewed = this.checkpointRenewal();
+          if (!renewed.ok) {
+            return renewed;
+          }
+        }
         const updatedKey = parseTimestampOrderingKey(row.updated_at);
         const eligible = updatedKey !== null && updatedKey <= cutoff;
         if (!eligible) {
@@ -2141,7 +2208,7 @@ class SqliteLedgerCore {
     }
     // Release before closing the handle, and only if this lease still owns the row:
     // a stale close must never evict a successor.
-    if (this.lease !== null && !this.readOnly) {
+    if (this.lease !== null && !this.readOnly && this.isLeaseHolder) {
       releaseOwnership(this.db, this.lease);
     }
     try {
@@ -2313,16 +2380,25 @@ function resolveOwnership(options: Partial<OwnershipOptions> | undefined): Owner
   const ttlMs = options?.ttlMs ?? DEFAULT_OWNERSHIP_TTL_MS;
   const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   return {
-    ownerId: options?.ownerId ?? randomOwnerId(),
+    ownerId: options?.ownerId ?? randomIdentifier('owner'),
+    processKey: options?.processKey ?? randomIdentifier('process'),
+    isLeaseHolder: options?.isLeaseHolder ?? true,
     ttlMs,
     heartbeatIntervalMs,
     nowMs: options?.nowMs ?? Date.now,
   };
 }
 
-/** A per-process identifier. Correctness rests on the fencing token, not on this. */
-function randomOwnerId(): string {
-  return `owner-${randomBytes(16).toString('hex')}`;
+/**
+ * A random identifier.
+ *
+ * `processKey` must be unique per process, so it is generated fresh each time the
+ * module resolves ownership rather than being shared. Correctness rests on the fencing
+ * token and the process key together; neither depends on caller-supplied values being
+ * well behaved.
+ */
+function randomIdentifier(prefix: string): string {
+  return `${prefix}-${randomBytes(16).toString('hex')}`;
 }
 
 /**
@@ -2340,6 +2416,7 @@ function createBootstrapTables(db: Database.Database): void {
     `CREATE TABLE IF NOT EXISTS ledger_ownership (
        id INTEGER PRIMARY KEY CHECK (id = 1),
        owner_id TEXT,
+       process_key TEXT,
        fencing_token INTEGER NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
        acquired_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (acquired_at_ms >= 0),
        heartbeat_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (heartbeat_at_ms >= 0),
@@ -2405,7 +2482,12 @@ export function openLedgerStore(
   // Bootstrap and acquisition happen together, before any other migration.
   const bootstrapped = bootstrapOwnership(
     db,
-    { ownerId: ownership.ownerId, ttlMs: ownership.ttlMs, nowMs: ownership.nowMs() },
+    {
+      ownerId: ownership.ownerId,
+      processKey: ownership.processKey,
+      ttlMs: ownership.ttlMs,
+      nowMs: ownership.nowMs(),
+    },
     () => {
       createBootstrapTables(db);
     },
@@ -2424,6 +2506,7 @@ export function openLedgerStore(
 
   const lease = acquireOwnership(db, {
     ownerId: ownership.ownerId,
+    processKey: ownership.processKey,
     ttlMs: ownership.ttlMs,
     nowMs: ownership.nowMs(),
   });
@@ -2435,11 +2518,16 @@ export function openLedgerStore(
 
   return ok(
     adaptLedgerStore(
-      new SqliteLedgerCore(db, {
-        lease: lease.value,
-        ttlMs: ownership.ttlMs,
-        nowMs: ownership.nowMs,
-      }),
+      new SqliteLedgerCore(
+        db,
+        {
+          lease: lease.value,
+          ttlMs: ownership.ttlMs,
+          nowMs: ownership.nowMs,
+        },
+        false,
+        { isLeaseHolder: ownership.isLeaseHolder ?? true },
+      ),
     ),
   );
 }
