@@ -26,6 +26,12 @@ import {
 import type { LedgerResult, LedgerStore, OwnershipOptions } from '@safepulse/ledger';
 import type { IntentRecord } from '@safepulse/schema';
 
+import {
+  createLegacyDatabase,
+  readSchemaState,
+  seedLegacyLease,
+} from '../support/legacy-schema.js';
+
 const BASE = '2020-01-01T00:00:00Z';
 const DIGEST = 'a'.repeat(64);
 const KEY = 'github:acme/widgets:ownership';
@@ -466,42 +472,203 @@ describe('member connections require a holder', () => {
   });
 });
 
-describe('schema drift in the ownership table', () => {
-  test('a v4 database without process_key is refused, not misread', () => {
-    const databasePath = newPath('schema-drift');
+describe('schema version 5 upgrade', () => {
+  test('a version-4 database gains process identity and stays usable', async () => {
+    const databasePath = newPath('v5-released');
+    createLegacyDatabase(databasePath, 4);
 
-    // Reproduces a database created by the earlier pre-alpha v4 shape: the version is
-    // satisfied, so no migration will ever add the missing column.
-    const legacy = new Database(databasePath);
-    legacy.exec(
-      `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`,
+    const time = clock();
+    const store = openWritable(databasePath, 'owner-v5', time);
+
+    const state = readSchemaState(databasePath);
+    expect(state.version).toBe(5);
+    expect(state.columns).toContain('process_key');
+
+    // The upgrade must leave a working database, not merely a correct-looking schema.
+    unwrap(await store.runRecovery({ recoveredAt: BASE }));
+    expect(
+      unwrap(await store.prepareIntent({ candidate: candidate('intent-after-upgrade') }))
+        .recordVersion,
+    ).toBe(1);
+  });
+
+  test('a live legacy lease survives the upgrade and still blocks a successor', () => {
+    const databasePath = newPath('v5-live-lease');
+    const expiresAtMs = 1_000_000 + 60_000;
+    createLegacyDatabase(databasePath, 4);
+    seedLegacyLease(databasePath, {
+      ownerId: 'legacy-owner',
+      fencingToken: 7,
+      expiresAtMs,
+    });
+
+    const time = clock();
+    const refused = openLedgerStore(
+      { databasePath, ownership: ownership('owner-newcomer', time) },
+      BASE,
     );
-    legacy.exec(
-      `CREATE TABLE ledger_ownership (
-         id INTEGER PRIMARY KEY CHECK (id = 1),
-         owner_id TEXT,
-         fencing_token INTEGER NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
-         acquired_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (acquired_at_ms >= 0),
-         heartbeat_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (heartbeat_at_ms >= 0),
-         expires_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (expires_at_ms >= 0)
-       )`,
-    );
-    legacy.exec('INSERT INTO ledger_ownership (id) VALUES (1)');
-    for (const version of [1, 2, 3, 4]) {
-      legacy
-        .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
-        .run(version, BASE);
+
+    // Converting a live lease into an acquired one would be a takeover disguised as a
+    // migration. The newcomer must be refused, and the lease must be untouched.
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.error.code).toBe('E_LEDGER_OWNERSHIP_HELD');
     }
-    legacy.close();
+    const state = readSchemaState(databasePath);
+    expect(state.ownerId).toBe('legacy-owner');
+    expect(state.fencingToken).toBe(7);
+  });
 
-    const opened = openLedgerStore({ databasePath, ownership: { ownerId: 'owner-drift' } }, BASE);
+  test('an expired legacy lease transfers with exactly one token increment', async () => {
+    const databasePath = newPath('v5-expired-lease');
+    createLegacyDatabase(databasePath, 4);
+    seedLegacyLease(databasePath, {
+      ownerId: 'legacy-owner',
+      fencingToken: 7,
+      expiresAtMs: 1_000_000 - 1,
+    });
 
-    // Silently accepting this would drop the process identity that prevents two
-    // processes sharing an owner id from both becoming owners.
+    const time = clock();
+    const store = openWritable(databasePath, 'owner-successor', time);
+
+    const state = readSchemaState(databasePath);
+    expect(state.fencingToken).toBe(8);
+    expect(state.ownerId).toBe('owner-successor');
+    expect(unwrap(await store.describe())).toBeDefined();
+  });
+
+  test('a version-4 table that already has process_key upgrades without a collision', () => {
+    const databasePath = newPath('v5-intermediate');
+    createLegacyDatabase(databasePath, 4);
+    // Reproduces the build that edited version 4 in place rather than adding version 5.
+    const db = new Database(databasePath);
+    db.exec('ALTER TABLE ledger_ownership ADD COLUMN process_key TEXT');
+    db.close();
+
+    const time = clock();
+    openWritable(databasePath, 'owner-intermediate', time);
+
+    const state = readSchemaState(databasePath);
+    expect(state.version).toBe(5);
+    expect(state.columns.filter((column) => column === 'process_key')).toHaveLength(1);
+  });
+
+  test('reopening a version-5 database changes nothing', async () => {
+    const databasePath = newPath('v5-idempotent');
+    const time = clock();
+    const first = openWritable(databasePath, 'owner-repeat', time);
+    unwrap(await first.close());
+
+    const before = readSchemaState(databasePath);
+    const second = openWritable(databasePath, 'owner-repeat', time);
+    unwrap(await second.close());
+    const after = readSchemaState(databasePath);
+
+    // The schema must be untouched: a migration that re-runs is one that can corrupt.
+    expect(after.version).toBe(before.version);
+    expect(after.columns).toEqual(before.columns);
+
+    // The token is the opposite case. Closing releases the lease, so the next open is a
+    // new acquisition and advances the token by one. It must never reset to 1: that is
+    // the property that keeps a stale writer from matching a fresh lease.
+    expect(after.fencingToken).toBe(before.fencingToken + 1);
+    expect(after.fencingToken).toBeGreaterThan(1);
+  });
+
+  test('a newer schema version is refused before anything is written', () => {
+    const databasePath = newPath('v5-newer');
+    createLegacyDatabase(databasePath, 4);
+    const db = new Database(databasePath);
+    db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(6, BASE);
+    db.close();
+
+    const time = clock();
+    const opened = openLedgerStore(
+      { databasePath, ownership: ownership('owner-newer', time) },
+      BASE,
+    );
+
     expect(opened.ok).toBe(false);
     if (!opened.ok) {
       expect(opened.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
-      expect(opened.error.details['reason']).toBe('MISSING_OWNERSHIP_COLUMN');
+      expect(opened.error.details['found']).toBe('6');
     }
+    expect(readSchemaState(databasePath).version).toBe(6);
+  });
+
+  test('an ownership table this build cannot upgrade is refused, not guessed at', () => {
+    const databasePath = newPath('v5-malformed');
+    const db = new Database(databasePath);
+    db.exec(
+      `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`,
+    );
+    db.exec(
+      `CREATE TABLE ledger_ownership (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         owner_id TEXT,
+         expires_at_ms INTEGER NOT NULL DEFAULT 0
+       )`,
+    );
+    db.exec('INSERT INTO ledger_ownership (id) VALUES (1)');
+    for (const version of [1, 2, 3, 4]) {
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
+        version,
+        BASE,
+      );
+    }
+    db.close();
+
+    const time = clock();
+    const opened = openLedgerStore(
+      { databasePath, ownership: ownership('owner-malformed', time) },
+      BASE,
+    );
+
+    // No fencing token and no lease timestamps: there is no additive fix, and inventing
+    // one would fabricate ownership state.
+    expect(opened.ok).toBe(false);
+    if (!opened.ok) {
+      expect(opened.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
+      expect(opened.error.details['reason']).toBe('UNKNOWN_OWNERSHIP_SHAPE');
+    }
+  });
+
+  test('a fresh database and an upgraded one converge on the same schema', () => {
+    const freshPath = newPath('v5-fresh');
+    const upgradedPath = newPath('v5-upgraded');
+    createLegacyDatabase(upgradedPath, 4);
+
+    const time = clock();
+    openWritable(freshPath, 'owner-fresh', time);
+    openWritable(upgradedPath, 'owner-upgraded', time);
+
+    const fresh = readSchemaState(freshPath);
+    const upgraded = readSchemaState(upgradedPath);
+
+    // Bootstrap writes the current ownership shape directly, while an older database
+    // reaches it through version 5. Two code paths, one schema: if they can drift, the
+    // path that is exercised least is the one that breaks, and it breaks on upgrade.
+    expect(fresh.version).toBe(upgraded.version);
+    expect(fresh.columns).toEqual(upgraded.columns);
+  });
+
+  test('read-only opening never migrates a version-4 database', () => {
+    const databasePath = newPath('v5-read-only');
+    createLegacyDatabase(databasePath, 4);
+
+    const time = clock();
+    const readOnly = unwrap(
+      openLedgerStoreReadOnly({
+        databasePath,
+        ownership: ownership('owner-ro', time),
+      }),
+    );
+    // Registered for teardown: an unclosed handle keeps a Windows file lock.
+    stores.push(readOnly);
+
+    const state = readSchemaState(databasePath);
+    expect(state.version).toBe(4);
+    expect(state.columns).not.toContain('process_key');
+    expect(readOnly).toBeDefined();
   });
 });

@@ -1237,7 +1237,7 @@ describe('recovery gate', () => {
   test('reads stay available before recovery so an operator can inspect', async () => {
     const store = openStoreRaw();
     expect(unwrap(await store.inspectIntegrity()).ok).toBe(true);
-    expect(unwrap(await store.describe()).schemaVersion).toBe(4);
+    expect(unwrap(await store.describe()).schemaVersion).toBe(5);
     expect(unwrapCode(await store.getIntent({ intentId: 'intent-ledger-0502' }))).toBe(
       'E_LEDGER_NOT_FOUND',
     );

@@ -1,7 +1,7 @@
 # ADR 0004 — Exclusive ownership of a ledger database
 
 - **Status:** accepted
-- **Date:** applies to ledger storage schema version 4
+- **Date:** applies to ledger storage schema versions 4 and 5
 - **Context:** `docs/contracts/daemon-v1.md`, `docs/deferred-findings.md` D-7
 
 ## Context
@@ -37,7 +37,44 @@ daemon.
 There is no production unowned write path. The store cannot be opened for writing
 without acquiring ownership, and every write transaction is fenced against the lease.
 
-### 2. Ownership is acquired before migrations
+### 2a. Schema changes are versioned, never edited in place
+
+Process identity arrived in schema version 5, not as an edit to version 4. The shortcut
+is tempting — version 4 had existed for hours, nothing was released — and it is wrong for
+a reason that has nothing to do with users: a version number is what an older build uses
+to decide whether it understands a database.
+
+That protection only works if one version means one shape. An edited version 4 lets a
+version-4-only build open a database containing a column it has never heard of, and it
+records no evidence that anything changed. Both directions were measured against a real
+build of the previous commit:
+
+| Database                         | Opened by the version-4-only build |
+| :------------------------------- | :--------------------------------- |
+| version 4, `process_key` present | **yes** — the hole                 |
+| version 5, `process_key` present | no — `E_LEDGER_UNSUPPORTED_SCHEMA` |
+
+Version 5 is therefore the boundary, and it carries a second consequence worth stating:
+the upgrade must preserve the lease, not merely the schema.
+
+### 2b. The upgrade runs before acquisition and transfers nothing
+
+Bootstrap and acquisition write `process_key`, so a version-4 table without the column
+must gain it first. The compatibility step runs in its own `BEGIN IMMEDIATE` transaction
+before ownership is acquired, and it is safe there because of what it does _not_ do:
+
+- it adds a nullable column, so the row keeps `owner_id`, the token, and every timestamp;
+- it cannot grant, extend, or transfer a lease;
+- if it fails or times out, the lease and the version marker are unchanged.
+
+The consequence is the one that matters: a live legacy lease stays live, and a newcomer is
+still refused. Upgrading is not a takeover. An expired or released lease is then acquired
+normally and the token increments exactly once.
+
+The newer-schema check runs before this step, not only inside the migration loop. A build
+must not write to a database it does not understand, and the compatibility step does write.
+
+### 2c. Ownership is acquired before migrations
 
 A fresh database has no ownership table, so "migrate, then acquire" races during
 initialisation itself. The bootstrap order is:
@@ -52,6 +89,10 @@ initialisation itself. The bootstrap order is:
 Two processes therefore cannot migrate or initialise concurrently. Only bootstrap and
 acquisition may receive bounded startup retries. A mutating ledger operation is never
 retried.
+
+A process that loses the upgrade race is refused with `E_LEDGER_OWNERSHIP_HELD`, or with
+`E_LEDGER_BUSY` when it exhausts its busy budget first. Both mean "you are not the owner";
+neither permits a write. The invariant is one owner, not one error code.
 
 ### 3. The lease is a persistent row, and the fencing token never resets
 
