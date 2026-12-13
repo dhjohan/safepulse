@@ -52,17 +52,37 @@ With nothing outstanding, it may enter `STOPPING` directly.
 A shutdown timeout returns `E_DAEMON_DISPATCHES_OUTSTANDING` and remains in its draining state.
 It never closes on the assumption that unsettled work did not happen.
 
-### 4. Settlement remains available while degraded and stopping
+### 4. Settlement is admitted by the coordinator and refused by the fence
 
-`commitDispatchedIntent` and `markUnknownOutcome` remain available for recorded outstanding
-dispatches during `QUIESCING`, `DEGRADED`, and `STOPPING`.
+`commitDispatchedIntent` and `markUnknownOutcome` remain **admissible** for recorded outstanding
+dispatches during `QUIESCING`, `DEGRADED`, and `STOPPING`. In `DEGRADED` the ledger refuses them
+anyway: the coordinator does not own the lease, so it cannot promise a write it does not have, and
+`E_LEDGER_OWNERSHIP_LOST` passes through unchanged.
 
-The admission check is by `(intentId, recordVersion)`, not just by operation name. Settlement for
-unrelated work is refused.
+This is not a contradiction, and it is not something to fix by relaxing the fence. The original
+contract text claimed settlement "stays available" while degraded, which the fence makes
+impossible and which, if taken literally, would invite weakening the fence to keep the sentence
+true. The chain that actually holds is:
 
-This is the only way to finish an already-authorized external attempt. Refusing settlement does
-not make the upstream mutation disappear; it only prevents the coordinator from learning its
-outcome.
+1. the caller attempts settlement, either before or after the loss is discovered;
+2. the store refuses with `E_LEDGER_OWNERSHIP_LOST` and the outstanding entry survives;
+3. an operator reacquires, integrity is verified, and recovery promotes the record from
+   `DISPATCHED` to `UNKNOWN_OUTCOME`;
+4. `COMMITTED` is then no longer a legal transition - `UNKNOWN_OUTCOME` admits only
+   `RECONCILED_COMMIT`, `RECONCILED_ABSENT`, and `NEEDS_HUMAN_RESOLUTION` - so the caller's path
+   is reconciliation or explicit human resolution, never a retry.
+
+The corollary that follows from it: **`QUIESCING` is drainable; `DEGRADED` is not.** In quiescence
+the coordinator still holds the fence, so draining can actually finish. In degradation it cannot,
+so the outstanding entry cannot settle until reacquisition and recovery - and even then it settles
+as reconciliation, not as a commit.
+
+Admission is by `(intentId, requestId)`, not just by operation name, and the ledger's **current**
+state and version decide legality - never a version remembered at dispatch time, because recovery
+advances the version and is exactly the event degraded mode outlives.
+
+Identity-keyed outstanding entries, checked against the row, are what stops an allowed operation
+name from smuggling in new work.
 
 ### 5. Reacquisition is operator-triggered and always recovers
 

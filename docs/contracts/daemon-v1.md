@@ -113,15 +113,38 @@ Ownership loss sets health to `DEGRADED` immediately and stops new writes, regar
 current lifecycle. A heartbeat that loses the lease is the same event as a write that discovers
 it: either one degrades the coordinator. There is no automatic restart.
 
-Reads stay available: an operator must be able to inspect an intent before deciding to recover.
-**Settlement stays available too.** The caller that had a mutation in flight when the lease was
-lost can still reach `commitDispatchedIntent` and `markUnknownOutcome`, for the same reason
-quiescence permits them: an unknown outcome cannot be made safe by refusing to record it, and a
-dispatch that cannot be settled cannot be reclaimed.
+Reads stay available: an operator must be able to inspect an intent before deciding to
+recover.
 
-`DEGRADED` and `QUIESCING` therefore have the same rule for ledger operations: refuse new work,
-finish old work. Their _causes_ differ, and so does what the operator may do next. Quiescence
-can be resumed; degradation requires reacquisition and recovery.
+**Settlement is admitted by the coordinator and refused by the fence.** The coordinator still
+admits `commitDispatchedIntent` and `markUnknownOutcome` for a recorded outstanding dispatch,
+and passes the caller's outcome through unchanged - it is never translated into success, into
+`FAILED_SAFE`, or into a retry authorisation. It does not, however, grant write access the
+store no longer grants. A lost fence fails the settlement with `E_LEDGER_OWNERSHIP_LOST`, which
+is the correct and only safe answer: writing to a database another process now owns is the
+exact fencing violation the ownership model exists to prevent. A daemon that promised settlement
+while degraded would have to weaken that fence to keep its word.
+
+The honest chain for a dispatch that was in flight when the lease was lost:
+
+1. the caller attempts settlement, either before or after the loss is discovered;
+2. the store refuses with `E_LEDGER_OWNERSHIP_LOST`, and the outstanding entry survives;
+3. an operator reacquires, integrity is verified, and recovery promotes the record from
+   `DISPATCHED` to `UNKNOWN_OUTCOME`;
+4. `COMMITTED` is then no longer a legal transition - `UNKNOWN_OUTCOME` admits only
+   `RECONCILED_COMMIT`, `RECONCILED_ABSENT`, and `NEEDS_HUMAN_RESOLUTION` - so the caller's
+   path is reconciliation or explicit human resolution, never a retry.
+
+`E_LEDGER_OWNERSHIP_LOST` passes through unchanged. It is never remapped to
+`E_DAEMON_OUTCOME_UNKNOWN` or `E_DAEMON_NOT_READY`: those codes describe different faults and
+would send an operator to a different remediation.
+
+`DEGRADED` therefore differs from `QUIESCING` in a way that matters. In quiescence the fence
+still admits settlement, so draining can actually finish. In degradation the fence does not, so
+the outstanding entry cannot settle until reacquisition and recovery complete - and even then
+it settles as reconciliation, not as a commit. `QUIESCING` is drainable; `DEGRADED` is not.
+That is not a relaxation of the caller's obligations: an unsettled dispatch stays outstanding,
+and the coordinator never declares it finished on the caller's behalf.
 
 A quiescence in flight during degradation **completes before reacquisition begins**. The
 operator sees `E_DAEMON_DISPATCHES_OUTSTANDING` until the in-flight work settles, which is the
@@ -296,32 +319,39 @@ An operator operation attempted on the agent listener returns
 The matrix is normative. If prose and this table disagree, this table wins - prose explains,
 the table admits.
 
-| Operation                      | READY + HEALTHY | QUIESCING + HEALTHY | DEGRADED, any active lifecycle    | STOPPING, any health | Notes                       |
-| :----------------------------- | :-------------- | :------------------ | :-------------------------------- | :------------------- | :-------------------------- |
-| `prepareIntent`                | yes             | no                  | no                                | no                   | new work                    |
-| `recordDispatchStart`          | yes             | no                  | no                                | no                   | starts an outstanding entry |
-| `commitDispatchedIntent`       | yes             | yes                 | yes                               | yes                  | settlement                  |
-| `markUnknownOutcome`           | yes             | yes                 | yes                               | yes                  | settlement                  |
-| `markFailedSafe`               | yes             | no                  | no                                | no                   | not an outstanding dispatch |
-| `getIntent`, `listClaims`      | yes             | yes                 | yes                               | no                   | reads stay available        |
-| `inspectIntegrity`, `describe` | yes             | yes                 | yes                               | no                   | operator reads              |
-| `evaluateIntentCollision`      | yes             | no                  | no                                | no                   | depends on new work         |
-| `recordInconclusiveProbe`      | yes             | no                  | no                                | no                   | probe of new work           |
-| `reconcileCommit`              | yes             | no                  | no                                | no                   | reconciliation is new work  |
-| `reconcileAbsent`              | yes             | no                  | no                                | no                   | reconciliation is new work  |
-| `applyTargetEvidence`          | yes             | no                  | no                                | no                   | evidence for new work       |
-| `requestHumanResolution`       | yes             | no                  | no                                | no                   | operator new work           |
-| `resolveHuman`                 | yes             | no                  | no                                | no                   | operator new work           |
-| `registerRetryAuthorization`   | yes             | no                  | no                                | no                   | operator new work           |
-| `createSupersedingIntent`      | yes             | no                  | no                                | no                   | operator new work           |
-| `runRetention`                 | yes             | no                  | no                                | no                   | maintenance                 |
-| `runRecovery`                  | no              | after drain         | through `reacquire` only          | no                   | never while `READY`         |
-| `quiesce`                      | yes             | no-op               | no-op only if already `QUIESCING` | no                   | idempotent                  |
-| `resume`                       | yes             | yes                 | no                                | no                   | no recovery performed       |
-| `shutdown`                     | yes             | yes                 | yes                               | no-op                | drains, then closes         |
-| `reacquire`                    | no              | no                  | after settle                      | no                   | explicit operator action    |
-| `status`                       | yes             | yes                 | yes                               | yes                  | never refuses a status read |
-| `heartbeat`                    | timer           | timer               | stopped                           | stopped              | daemon-owned cadence        |
+| Operation                      | READY + HEALTHY | QUIESCING + HEALTHY | DEGRADED, any active lifecycle | STOPPING, any health | Notes                            |
+| :----------------------------- | :-------------- | :------------------ | :----------------------------- | :------------------- | :------------------------------- |
+| `prepareIntent`                | yes             | no                  | no                             | no                   | new work                         |
+| `recordDispatchStart`          | yes             | no                  | no                             | no                   | starts an outstanding entry      |
+| `commitDispatchedIntent`       | yes             | yes                 | admitted, fence refuses*       | yes                  | settlement; see degradation note |
+| `markUnknownOutcome`           | yes             | yes                 | admitted, fence refuses*       | yes                  | settlement; see degradation note |
+| `markFailedSafe`               | yes             | no                  | no                             | no                   | not an outstanding dispatch      |
+| `getIntent`, `listClaims`      | yes             | yes                 | yes                            | no                   | reads stay available             |
+| `inspectIntegrity`, `describe` | yes             | yes                 | yes                            | no                   | operator reads                   |
+| `evaluateIntentCollision`      | yes             | no                  | no                             | no                   | depends on new work              |
+| `recordInconclusiveProbe`      | yes             | no                  | no                             | no                   | probe of new work                |
+| `reconcileCommit`              | yes             | no                  | no                             | no                   | reconciliation is new work       |
+| `reconcileAbsent`              | yes             | no                  | no                             | no                   | reconciliation is new work       |
+| `applyTargetEvidence`          | yes             | no                  | no                             | no                   | evidence for new work            |
+| `requestHumanResolution`       | yes             | no                  | no                             | no                   | operator new work                |
+| `resolveHuman`                 | yes             | no                  | no                             | no                   | operator new work                |
+| `registerRetryAuthorization`   | yes             | no                  | no                             | no                   | operator new work                |
+| `createSupersedingIntent`      | yes             | no                  | no                             | no                   | operator new work                |
+| `runRetention`                 | yes             | no                  | no                             | no                   | maintenance                      |
+| `runRecovery`                  | no              | after drain         | through `reacquire` only       | no                   | never while `READY`              |
+| `quiesce`                      | yes             | no-op               | yes                            | no                   | idempotent                       |
+| `resume`                       | yes             | yes                 | no                             | no                   | no recovery performed            |
+| `shutdown`                     | yes             | yes                 | yes                            | no-op                | drains, then closes              |
+| `reacquire`                    | no              | no                  | after settle                   | no                   | explicit operator action         |
+| `status`                       | yes             | yes                 | yes                            | yes                  | never refuses a status read      |
+| `heartbeat`                    | timer           | timer               | stopped                        | stopped              | daemon-owned cadence             |
+
+**`*` In `DEGRADED` the coordinator admits settlement and the ledger then refuses it.** This is
+the deliberate shape, not a contradiction: the coordinator does not own the lease, so it cannot
+promise a write it does not have. `E_LEDGER_OWNERSHIP_LOST` passes through unchanged. See
+[Degradation and reacquisition](#degradation-and-reacquisition) for the full chain. `STOPPING` is
+the opposite case: the coordinator still holds the fence unless health is degraded, which is why
+the two columns are separated.
 
 Three deliberate asymmetries:
 
@@ -333,12 +363,15 @@ Three deliberate asymmetries:
    simply refused. Otherwise a stopped caller could never learn whether its work landed.
 3. **`quiesce` is idempotent but `reacquire` is not.** Asking twice to quiesce is a no-op;
    asking twice to reacquire would start a second attempt while the first is in flight.
+   Quiesce is admitted in every lifecycle because it only ever stops new work, which is always
+   safe to ask for.
 
 The settlement rows are further restricted by identity, not just by operation name:
-`commitDispatchedIntent` and `markUnknownOutcome` are admitted while draining or degraded only
-for an `(intentId, recordVersion)` currently in the outstanding set. A settlement for anything
-else is refused with `E_DAEMON_NOT_READY`. Calling an allowed operation for unrelated work is
-still new work.
+`commitDispatchedIntent` and `markUnknownOutcome` are admitted only for an `(intentId,
+requestId)` currently in the outstanding set, and the settlement is checked against the
+ledger's **current** state and version, never against a version remembered at dispatch time.
+A settlement for anything else is refused with `E_DAEMON_NOT_READY`. Calling an allowed
+operation for unrelated work is still new work.
 
 `status` is the exception to the lifecycle table: it is available in every lifecycle and health
 combination, including `STOPPED`, and returns lifecycle, health, and outstanding count without
@@ -376,6 +409,46 @@ Shutdown has the same shape. A `shutdown` that times out with outstanding work r
 `E_DAEMON_DISPATCHES_OUTSTANDING` and stays in its draining state. It does not close on the
 assumption that outstanding work did not happen, because the outstanding work is the whole
 reason to shut down carefully.
+
+## Required tests for this contract
+
+E2 must establish, at minimum, the following. Each is written against the merged ledger, not
+against an in-memory stand-in.
+
+**Quiescence**
+
+1. An outstanding dispatch does not block `QUIESCING → READY`; a missing one does.
+2. `QUIESCING` admits `commitDispatchedIntent` and `markUnknownOutcome` for a recorded entry and
+   refuses them for anything else, with `E_DAEMON_NOT_READY`.
+3. `markFailedSafe`, `recordDispatchStart`, and every other mutating operation is refused, with
+   the ledger untouched.
+4. Settlement of the last outstanding dispatch permits `RECOVERING`.
+5. Quiescence against an intent that never had a dispatch start is refused with the same code.
+
+**Degradation**
+
+6. Losing the lease mid-quiescence yields `QUIESCING + DEGRADED`, not a state that forgets the
+   outstanding work.
+7. While degraded, settlement is attempted and fails with `E_LEDGER_OWNERSHIP_LOST`, which
+   arrives unchanged - never as `E_DAEMON_OUTCOME_UNKNOWN` or `E_DAEMON_NOT_READY`.
+8. The outstanding entry survives that failure and all retries.
+9. After reacquisition, recovery promotes the pinned record to `UNKNOWN_OUTCOME`, and
+   `commitDispatchedIntent` is refused with a state error - never silently accepted.
+10. `quiesce` is admitted while degraded and stops new work; `resume` is not.
+
+**Outstanding set**
+
+11. Entries are keyed by `(intentId, requestId)`; a duplicate `requestId` is refused.
+12. Admission uses the ledger's current state, not a cached version: construct a case where
+    recovery advances the version and prove settlement is still evaluated correctly.
+13. The outstanding count survives partial failure - an ambiguous settlement leaves the entry in
+    place and a later quiescence waits for it.
+
+**Shutdown**
+
+14. `shutdown` with outstanding work drains through quiescence to `STOPPING` then `STOPPED`.
+15. `shutdown` timing out leaves the coordinator quiescing and changes nothing on disk.
+16. `shutdown` with no outstanding work enters `STOPPING` directly.
 
 ## Limits on the daemon's own claims
 
@@ -443,13 +516,26 @@ Daemon version 1 does not:
 ## Outstanding dispatches
 
 An **outstanding dispatch** is an intent for which the daemon has recorded a dispatch start
-and for which it has not yet recorded a settlement. It is keyed by `(intentId, recordVersion)`,
-never by intent alone: a superseding intent may reuse the identifier's history, and two
-generations of one intent cannot both be outstanding.
+and for which it has not yet recorded a settlement. Its entry carries:
 
-Recording a dispatch start creates an entry. `commitDispatchedIntent` and `markUnknownOutcome`
-remove it, on success only. A failed or ambiguous settlement leaves the entry in place: the
-dispatch is still outstanding, and a later quiescence must still wait for it.
+- `intentId`
+- the dispatch's `requestId`, assigned by the caller and unique per dispatch attempt
+- the `recordVersion` the dispatch start consumed, retained for diagnostics only
+
+It is keyed by `(intentId, requestId)`, never by intent alone: a superseding intent may reuse
+the identifier's history, and two generations of one intent cannot both be outstanding.
+
+**The coordinator never trusts its own record of the version.** Versions move between dispatch
+start and settlement - recovery in particular advances them, which is exactly the event degraded
+mode outlives. Every admission of `commitDispatchedIntent` or `markUnknownOutcome` therefore
+re-reads the record and decides on its **current** state and version. An entry matching only the
+remembered version is not evidence that settlement is legal. The ledger remains the authority on
+both; the outstanding set is only a count of work in flight.
+
+Recording a dispatch start creates an entry, keyed on the `requestId` the caller supplied.
+`commitDispatchedIntent` and `markUnknownOutcome` remove the matching entry, on success only. A
+failed or ambiguous settlement leaves the entry in place: the dispatch is still outstanding, and
+a later quiescence must still wait for it.
 
 The count is derived from these entries rather than maintained as a counter. A counter drifts
 when an operation fails partway; a set of outstanding records cannot drift below the work
@@ -459,10 +545,15 @@ The set is coordinator-local, not a second durable dispatch journal. It starts e
 startup, and startup recovery promotes unfinished ledger records instead of pretending the old
 coordinator's in-memory set survived. This version deliberately makes no exactly-once IPC claim.
 
+Because recovery advances `recordVersion`, an entry surviving reacquisition still matches: the
+key is `requestId`, which recovery does not change, and the version is re-read before the
+settlement is admitted. This is why keying on the start-time version would be sufficient only
+until the first recovery, and a permanent defect rather than a subtle one.
+
 Quiescence waits for this set to empty. `shutdown` waits for it to empty. Reacquisition waits
 for it to empty. `DEGRADED` does not empty it: the caller that lost the lease still owes a
-settlement, and the coordinator's job is to let them finish, not to declare the work settled on
-their behalf.
+settlement, and the coordinator's job is to let them finish - or, when the fence refuses, to
+keep the entry until reacquisition and recovery have had their say.
 
 ## What "never automatically restart" means
 
