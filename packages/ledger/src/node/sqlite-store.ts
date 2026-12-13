@@ -84,7 +84,15 @@ import type {
   TargetEvidenceCommandRequest,
   UnknownOutcomeCommandRequest,
 } from '../types.js';
-import { LEDGER_MIGRATIONS, SUPPORTED_SCHEMA_VERSION } from './migrations.js';
+import {
+  ensureProcessKeyColumn,
+  inspectOwnershipSchema,
+  LEDGER_MIGRATIONS,
+  ownershipColumns,
+  PROCESS_KEY_MIGRATION_VERSION,
+  SUPPORTED_SCHEMA_VERSION,
+  type OwnershipSchemaShape,
+} from './migrations.js';
 import {
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   DEFAULT_OWNERSHIP_TTL_MS,
@@ -2269,43 +2277,149 @@ function closeQuietly(db: Database.Database): void {
 }
 
 /**
- * Verifies the ownership table can express both ownership identities.
+ * Bounded failure for an ownership table this build cannot reason about.
  *
- * Migration v4 was merged and then extended in place while the ledger was pre-alpha, so
- * a database created by the earlier shape records `version = 4` but has no `process_key`
- * column. Migrations are forward-only and v5 never existed, so such a database would
- * otherwise reach the first ownership query and fail there with an opaque engine error.
- *
- * Refusing it here converts that into a bounded, actionable failure. The alternative -
- * silently accepting it - would drop the process identity that keeps two processes
- * sharing one `owner_id` from both becoming owners.
+ * Guessing at an unrecognised shape is worse than refusing: a table missing `owner_id`
+ * or the fencing token cannot be upgraded additively, and a table with an extra unknown
+ * column may encode a newer contract.
  */
-function assertOwnershipSchema(db: Database.Database): LedgerResult<void> {
-  let columns: string[];
+function malformedOwnershipError(columns: readonly string[]): LedgerError {
+  return createLedgerError({
+    code: 'E_LEDGER_UNSUPPORTED_SCHEMA',
+    message: 'the ledger ownership table is not one this build understands',
+    details: { reason: 'UNKNOWN_OWNERSHIP_SHAPE', columns: columns.join(',') },
+    agentActions: ['await-human-resolution'],
+  });
+}
+
+/**
+ * Refuses a database written by a newer build before anything is written to it.
+ *
+ * This runs ahead of the compatibility step and of bootstrap, not only inside `migrate`.
+ * Ordering is the whole point: the compatibility step adds a column and records a
+ * version, so a newer-database check that ran afterwards would have already modified a
+ * database it must not touch.
+ */
+function assertSupportedSchemaVersion(db: Database.Database): LedgerResult<void> {
+  let highest: number;
   try {
-    const rows = db.prepare('PRAGMA table_info(ledger_ownership)').all() as {
-      name: string;
-    }[];
-    columns = rows.map((row) => row.name);
+    const table = db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`)
+      .get() as { name: string } | undefined;
+    if (table === undefined) {
+      return ok(undefined);
+    }
+    const rows = db.prepare('SELECT version FROM schema_migrations').all() as { version: number }[];
+    highest = rows.reduce((max, row) => Math.max(max, row.version), 0);
   } catch (error) {
     return failure(mapEngineError(error));
   }
-  // A fresh database has no ownership table yet; bootstrap creates it correctly.
-  if (columns.length === 0) {
-    return ok(undefined);
-  }
-  if (!columns.includes('process_key')) {
+  if (highest > SUPPORTED_SCHEMA_VERSION) {
     return failure(
       createLedgerError({
         code: 'E_LEDGER_UNSUPPORTED_SCHEMA',
-        message:
-          'the ledger database predates process-scoped ownership and cannot arbitrate ownership safely',
-        details: { reason: 'MISSING_OWNERSHIP_COLUMN', column: 'process_key' },
+        message: 'the ledger database was written by a newer schema version',
+        details: { found: highest, supported: SUPPORTED_SCHEMA_VERSION },
         agentActions: ['await-human-resolution'],
       }),
     );
   }
   return ok(undefined);
+}
+
+/**
+ * Upgrades a pre-process-identity ownership table **before** bootstrap writes to it.
+ *
+ * Bootstrap and acquisition both write `process_key`, so a version-4 table without the
+ * column must gain it first. The alternative - editing version 4 in place - was the
+ * defect this replaces: it made schema version 4 name two different shapes, and it left
+ * no way for an older build to recognise a newer database.
+ *
+ * This runs in its own `BEGIN IMMEDIATE` transaction, before ownership is acquired, and
+ * that is safe precisely because it transfers nothing: it adds a nullable column, keeps
+ * `owner_id` and the fencing token exactly as they are, and so a live lease still blocks
+ * a newcomer. A lock timeout or failure here changes no ownership state at all.
+ */
+function upgradeLegacyOwnershipSchema(
+  db: Database.Database,
+  appliedAt: string,
+): LedgerResult<void> {
+  let shape: OwnershipSchemaShape;
+  try {
+    shape = inspectOwnershipSchema(db);
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  if (shape === 'ABSENT' || shape === 'CURRENT') {
+    return ok(undefined);
+  }
+  if (shape === 'MALFORMED') {
+    return failure(malformedOwnershipError(ownershipColumns(db)));
+  }
+
+  try {
+    db.exec('BEGIN IMMEDIATE');
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  try {
+    // Re-inspect under the write lock: a concurrent opener may have completed this same
+    // upgrade while this connection waited, in which case there is nothing left to do.
+    if (inspectOwnershipSchema(db) === 'MALFORMED') {
+      db.exec('ROLLBACK');
+      return failure(malformedOwnershipError(ownershipColumns(db)));
+    }
+    ensureProcessKeyColumn(db);
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS schema_migrations (
+         version INTEGER PRIMARY KEY,
+         applied_at TEXT NOT NULL
+       )`,
+    );
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
+      PROCESS_KEY_MIGRATION_VERSION,
+      appliedAt,
+    );
+    db.exec('COMMIT');
+    return ok(undefined);
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Intentionally ignored: the upgrade failure is the reported one.
+    }
+    return failure(mapEngineError(error));
+  }
+}
+
+/**
+ * Postcondition: after migration the ownership table must express both identities.
+ *
+ * Defense in depth rather than the mechanism. Migration is what produces the shape; this
+ * refuses to hand back a writable store if that did not happen, so a future migration
+ * defect fails closed at open instead of as a confusing error on the first write.
+ */
+function assertOwnershipSchema(db: Database.Database): LedgerResult<void> {
+  let shape: OwnershipSchemaShape;
+  try {
+    shape = inspectOwnershipSchema(db);
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  if (shape === 'CURRENT') {
+    return ok(undefined);
+  }
+  if (shape === 'MALFORMED') {
+    return failure(malformedOwnershipError(ownershipColumns(db)));
+  }
+  return failure(
+    createLedgerError({
+      code: 'E_LEDGER_INVARIANT',
+      message: 'the ownership table was not migrated to process-scoped identity',
+      details: { reason: 'OWNERSHIP_NOT_MIGRATED', shape },
+      agentActions: ['await-human-resolution'],
+    }),
+  );
 }
 
 /** Applies pending migrations and refuses an unknown newer schema. */
@@ -2352,6 +2466,7 @@ function migrate(db: Database.Database, appliedAt: string): LedgerResult<void> {
       for (const statement of migration.statements) {
         db.exec(statement);
       }
+      migration.apply?.(db);
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
         migration.version,
         appliedAt,
@@ -2550,14 +2665,22 @@ export function openLedgerStore(
     return failure(pragmas.error);
   }
 
-  // Bootstrap and acquisition happen together, before any other migration.
-  // Refused before anything is written: bootstrap and acquisition both write
-  // `process_key`, so a drifted table would otherwise surface as an opaque engine error
-  // on the first statement rather than as a bounded schema failure.
-  const schema = assertOwnershipSchema(db);
-  if (!schema.ok) {
+  // Compatibility before bootstrap. Bootstrap and acquisition both write `process_key`,
+  // so a version-4 table that predates the column must gain it first; otherwise the very
+  // first statement fails as an opaque engine error. This is a no-op for a fresh
+  // database (bootstrap creates the current shape) and for an already-current one.
+  // Version check first: the compatibility step below writes, and must never run against
+  // a database written by a build this one does not understand.
+  const supported = assertSupportedSchemaVersion(db);
+  if (!supported.ok) {
     closeQuietly(db);
-    return failure(schema.error);
+    return failure(supported.error);
+  }
+
+  const upgraded = upgradeLegacyOwnershipSchema(db, appliedAt);
+  if (!upgraded.ok) {
+    closeQuietly(db);
+    return failure(upgraded.error);
   }
 
   // One process, one owner per database. A second open joins the live entry rather than
@@ -2592,6 +2715,13 @@ export function openLedgerStore(
     releaseOwnership(db, bootstrapped.value);
     closeQuietly(db);
     return failure(migrated.error);
+  }
+
+  const schema = assertOwnershipSchema(db);
+  if (!schema.ok) {
+    releaseOwnership(db, bootstrapped.value);
+    closeQuietly(db);
+    return failure(schema.error);
   }
 
   const lease =

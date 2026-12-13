@@ -1,17 +1,92 @@
 /**
  * Forward-only ledger migrations.
  *
- * Each migration is a versioned list of statements applied inside one
- * transaction. There is no down-migration and no destructive change: an engine
- * that finds an unknown newer version must refuse to open rather than repair.
+ * Each migration is a versioned step applied inside one transaction. There is no
+ * down-migration and no destructive change: an engine that finds an unknown newer
+ * version must refuse to open rather than repair.
+ *
+ * A migration is normally a list of SQL statements. A migration that must inspect the
+ * schema it is about to change uses `apply` instead, because SQLite has no
+ * `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` and expressing "add only if absent" in SQL
+ * alone would mean either in-place edits to a shipped migration or a table rebuild that
+ * discards the live ownership row.
  *
  * Node-only module. It is reachable from `@safepulse/ledger/node` and never from
  * the pure root export.
  */
 
+import type Database from 'better-sqlite3';
+
 export interface LedgerMigration {
   readonly version: number;
   readonly statements: readonly string[];
+  /**
+   * Schema-aware alternative to `statements`, run inside the same transaction and only
+   * for a version this database has not recorded yet.
+   */
+  readonly apply?: (db: Database.Database) => void;
+}
+
+/** Shape of `ledger_ownership` as found on disk, before any write. */
+export type OwnershipSchemaShape =
+  /** No ownership table: a fresh database, which bootstrap creates. */
+  | 'ABSENT'
+  /** Predates process identity: has `owner_id` but no `process_key`. */
+  | 'LEGACY'
+  /** Expressible ownership identities are present. */
+  | 'CURRENT'
+  /** Recognisably an ownership table, but not one this build understands. */
+  | 'MALFORMED';
+
+/** Version that introduces process-scoped ownership. */
+export const PROCESS_KEY_MIGRATION_VERSION = 5;
+
+const OWNERSHIP_REQUIRED_COLUMNS = [
+  'id',
+  'owner_id',
+  'fencing_token',
+  'acquired_at_ms',
+  'heartbeat_at_ms',
+  'expires_at_ms',
+] as const;
+
+/** Reads the column names of `ledger_ownership`, or an empty list if it is absent. */
+export function ownershipColumns(db: Database.Database): string[] {
+  const rows = db.prepare('PRAGMA table_info(ledger_ownership)').all() as { name: string }[];
+  return rows.map((row) => row.name);
+}
+
+/**
+ * Classifies the ownership table without writing to it.
+ *
+ * Used twice: before bootstrap, to decide whether a compatibility step is required, and
+ * after migration, as a postcondition. Both callers need the same judgement, so it lives
+ * in one place rather than being re-derived at each site.
+ */
+export function inspectOwnershipSchema(db: Database.Database): OwnershipSchemaShape {
+  const columns = ownershipColumns(db);
+  if (columns.length === 0) {
+    return 'ABSENT';
+  }
+  const missing = OWNERSHIP_REQUIRED_COLUMNS.filter((column) => !columns.includes(column));
+  if (missing.length > 0) {
+    return 'MALFORMED';
+  }
+  return columns.includes('process_key') ? 'CURRENT' : 'LEGACY';
+}
+
+/**
+ * Adds `process_key` when the ownership table predates it.
+ *
+ * Additive and nullable, so it preserves the row exactly: `owner_id`, the fencing token,
+ * and every timestamp survive, and a live lease still blocks a newcomer. It must never
+ * clear or reconstruct the row.
+ */
+export function ensureProcessKeyColumn(db: Database.Database): void {
+  const columns = ownershipColumns(db);
+  if (columns.length > 0 && !columns.includes('process_key')) {
+    db.exec('ALTER TABLE ledger_ownership ADD COLUMN process_key TEXT');
+  }
 }
 
 /**
@@ -203,10 +278,12 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
       // Idempotent: bootstrap creates these tables before migrations run, because a
       // fresh database has no ownership row to arbitrate with. This migration must
       // therefore accept that they already exist.
+      //
+      // Frozen. This is the shape that was merged and applied to real databases, so it
+      // is never edited again. Process identity arrives in version 5.
       `CREATE TABLE IF NOT EXISTS ledger_ownership (
          id INTEGER PRIMARY KEY CHECK (id = 1),
          owner_id TEXT,
-         process_key TEXT,
          fencing_token INTEGER NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
          acquired_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (acquired_at_ms >= 0),
          heartbeat_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (heartbeat_at_ms >= 0),
@@ -214,6 +291,21 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
        )`,
       `INSERT OR IGNORE INTO ledger_ownership (id) VALUES (1)`,
     ],
+  },
+  {
+    version: PROCESS_KEY_MIGRATION_VERSION,
+    statements: [],
+    // Process identity. `owner_id` alone is not an ownership guarantee: two processes
+    // configured with the same owner name would both match an idempotent acquisition,
+    // which is the exact condition the lease exists to prevent.
+    //
+    // The column is added only when absent, so three starting shapes converge here:
+    // a version-4 database that predates the column, a version-4 database that already
+    // has it from the pre-alpha build that edited version 4 in place, and a fresh
+    // database whose bootstrap table already includes it.
+    apply: (db) => {
+      ensureProcessKeyColumn(db);
+    },
   },
 ];
 
