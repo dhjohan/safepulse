@@ -13,6 +13,11 @@
  * - the crash tests assert on **reachable on-disk states**, because the compatibility
  *   transaction is internal and adding a test-only branch to production code to `exit()`
  *   from inside it would weaken the very code under test.
+ *
+ * Scope, stated plainly so nobody infers more: these tests prove the system recovers from
+ * the states a crash leaves behind. They do **not** kill a process inside
+ * `openLedgerStore`. Genuine abrupt-termination coverage of that window depends on
+ * injectable fault points, which is tracked with the other unproven commit faults.
  */
 
 import Database from 'better-sqlite3';
@@ -73,10 +78,14 @@ describe('concurrent upgrade of one legacy database', () => {
     expect(owners).toHaveLength(1);
     expect(refused).toHaveLength(workers - 1);
 
-    // A loser is either told the lease is held, or told the database was busy. Both mean
-    // "you are not the owner", which is the property that matters. Pinning this to a
-    // single code made the test flaky rather than strict: under load a losing upgrade can
-    // exhaust its busy budget before it ever reads the lease.
+    // A loser is either told the lease is held, or told the database was busy. Both are
+    // bounded startup refusals that return no usable owner handle. Pinning a single code
+    // made the test flaky rather than strict: under load a losing upgrade can exhaust its
+    // busy budget before it ever reads the lease.
+    //
+    // An error code is not evidence of absence. `E_LEDGER_BUSY` says no store was handed
+    // back; it does not say no ownership row was touched. What proves that is the state
+    // assertions below — one owner, token exactly 1 — not the error itself.
     for (const event of refused) {
       expect(['E_LEDGER_OWNERSHIP_HELD', 'E_LEDGER_BUSY']).toContain(event['code']);
     }
