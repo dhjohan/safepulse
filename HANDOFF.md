@@ -1,31 +1,95 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-13
-**Main:** `6ef726e` (PR #17) plus this change
-**Active branch:** `feat/ledger-recovery-hardening`
+**Last updated:** 2026-12-13 (amendments only — see "Current state" below)
+**Main:** `1e800d5` (PR #28)
+**Active branch:** none
+
+> **Current state.** Sections above "Current state" were written up to PR #17 and kept
+> as the historical log they are. Read this section first; do not treat the stale
+> "Next steps" and "Stop gate" text further down as current. They describe a ledger that
+> was unbuilt at the time. The ledger now exists, and its storage, ownership, migration,
+> and crash-window core is merged and green.
 
 ## Status snapshot
 
-| Area                                                   | State                     |
-| :----------------------------------------------------- | :------------------------ |
-| Repository hardening                                   | Done and merged           |
-| Public governance                                      | Done and merged           |
-| Node/TypeScript vertical slice                         | Done and merged           |
-| Intent schema and state machine                        | Done and merged in PR #6  |
-| Deterministic fingerprinting and redaction             | Done and merged in PR #7  |
-| Project status documentation                           | Done and merged in PR #8  |
-| Intent collision and reconciliation safety remediation | Done and merged in PR #9  |
-| Fingerprint redaction hardening                        | Done and merged in PR #11 |
-| Fingerprint normalization hardening                    | Done and merged in PR #12 |
-| Mutation classification and request corpus             | Done and merged in PR #13 |
-| Ledger storage contract                                | Done and merged in PR #15 |
-| Ledger SQLite storage core                             | Done and merged in PR #16 |
-| Ledger integrity and retention fixes                   | Done and merged in PR #17 |
-| Ledger crash-window and recovery hardening             | Done in PR #18            |
-| Ledger retention tombstones                            | Not started               |
-| CLI/MCP/HTTP interceptors                              | Not started               |
-| Reconcilers                                            | Not started               |
-| Sandbox anti-bypass profiles                           | Not started               |
+| Area                                                        | State                     |
+| :---------------------------------------------------------- | :------------------------ |
+| Repository hardening                                        | Done and merged           |
+| Public governance                                           | Done and merged           |
+| Node/TypeScript vertical slice                              | Done and merged           |
+| Intent schema and state machine                             | Done and merged in PR #6  |
+| Deterministic fingerprinting and redaction                  | Done and merged in PR #7  |
+| Project status documentation                                | Done and merged in PR #8  |
+| Intent collision and reconciliation safety remediation      | Done and merged in PR #9  |
+| Fingerprint redaction hardening                             | Done and merged in PR #11 |
+| Fingerprint normalization hardening                         | Done and merged in PR #12 |
+| Mutation classification and request corpus                  | Done and merged in PR #13 |
+| Ledger storage contract                                     | Done and merged in PR #15 |
+| Ledger SQLite storage core                                  | Done and merged in PR #16 |
+| Ledger integrity and retention fixes                        | Done and merged in PR #17 |
+| Ledger crash-window and recovery hardening                  | Done in PR #18            |
+| _Rows below: PR #17-era log, superseded by "Current state"_ | _See above_               |
+| CLI/MCP/HTTP interceptors                                   | Not started               |
+| Reconcilers                                                 | Not started               |
+| Sandbox anti-bypass profiles                                | Not started               |
+| Daemon coordinator (E2)                                     | Not started               |
+
+## Current state
+
+### Merged and green
+
+| Area                                              | Status                    |
+| :------------------------------------------------ | :------------------------ |
+| Repository hardening and governance               | Merged                    |
+| Intent schema and state machine                   | Merged                    |
+| Fingerprint, redaction, normalization, corpus     | Merged                    |
+| Ledger storage contract, SQLite core              | Merged (PRs #15–#16)      |
+| Integrity, retention, tombstones, migrations v2–3 | Merged (PRs #17, #21–#23) |
+| Crash windows, contention, recovery               | Merged (PRs #18–#20)      |
+| Exclusive ownership, process identity, schema v5  | Merged (PRs #24–#28)      |
+| Daemon contract and ADRs 0004/0005                | Merged (PR #24), unbuilt  |
+
+Test counts on `main` at `1e800d5`: **322 unit, 109 integration, 33 recovery**.
+
+### What does not exist yet
+
+`@safepulse/daemon`. No coordinator, no lifecycle states, no IPC, no listeners, no
+credentials, no dispatch, no reconcilers, no interception. `docs/contracts/daemon-v1.md`
+specifies these; nothing implements them.
+
+### Ownership: the D-7 deferral is closed
+
+D-7 ("recovery assumes a single owner, nothing enforces it") is **closed** and moved to
+the Closed table in `docs/deferred-findings.md`. Enforcement lives at the storage
+boundary rather than only in the daemon, which was the stated fix:
+
+- `BEGIN IMMEDIATE` acquisition before migrations;
+- fencing at transaction start, at long-sweep checkpoints, and before commit;
+- process identity (`process_key`, schema version 5) so two processes sharing an
+  `ownerId` are still two owners;
+- member connections that can neither renew, release, nor recover;
+- cross-process contention suite plus a two-process refusal test.
+
+Remaining open deferrals are D-1 through D-4, D-6, and D-8. None blocks the daemon.
+
+### Next step, and the gate on it
+
+The next step is **E2 — daemon coordinator lifecycle**, and it is _not_ started. It
+requires explicit approval of the scope, recorded in `docs/contracts/daemon-v1.md`:
+
+> **In scope:** `@safepulse/daemon` (pure root + `/node`); lifecycle states
+> `CREATED → ACQUIRING → RECOVERING → READY`, `QUIESCING`, `DEGRADED`, `STOPPING`,
+> `STOPPED`; outstanding-dispatch tracking; quiescence that admits
+> `commitDispatchedIntent` and `markUnknownOutcome` for already-outstanding intents
+> while refusing new work; ownership loss → `DEGRADED` with operator-only
+> reacquisition; a failing quiescence-deadlock test written first.
+>
+> **Out of scope:** IPC transport, listeners, credentials, dispatch,
+> reconcilers, interception, service installation, and retention at startup.
+
+The E2 ADRs (`0004-exclusive-ownership`, `0005-local-ipc-boundary`) were written by this
+project and not externally reviewed. E2 is the first PR where they meet implementation,
+so expect to revise them.
 
 ## What is done
 
@@ -430,9 +494,10 @@ Do not weaken checks to make CI green.
 
 ## Stop gate
 
-The repository is in a clean stopping state after PR #13. The request-semantics
-phase is complete and the only remaining defects are the documented
-classification limitations.
+The repository is in a clean stopping state after PR #28. The ledger's storage,
+ownership, migration, and recovery core is complete and green; the only remaining
+defects are the documented open deferrals.
 
-Do not begin the ledger daemon or any later implementation step without explicit
-user approval.
+Do not begin the daemon coordinator (E2) or any later implementation step without
+explicit user approval. E3 (IPC transport) and E4 (crash matrix through IPC) follow,
+and each needs its own approval.
