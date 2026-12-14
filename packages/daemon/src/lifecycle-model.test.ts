@@ -21,6 +21,7 @@ import {
   projectStatus,
   transition,
   type CoordinatorState,
+  type DaemonAction,
   type DaemonEvent,
 } from './lifecycle-model.js';
 import type { CoordinatorContext } from './lifecycle-types.js';
@@ -109,7 +110,8 @@ describe('admission matrix', () => {
     expect(undecided, `undecided cells: ${undecided.join(', ')}`).toEqual([]);
     // 5 lifecycles x 6 startup phases x 2 healths x 2 outstanding-target x 2 drained.
     expect(allContexts().length).toBe(240);
-    expect(allContexts().length * DAEMON_ACTIONS.length).toBe(6240);
+    // 27 actions, including `close`.
+    expect(allContexts().length * DAEMON_ACTIONS.length).toBe(6480);
   });
 
   test('every refused cell names a known code', () => {
@@ -125,21 +127,23 @@ describe('admission matrix', () => {
     }
   });
 
-  test('CREATED admits only start and status', () => {
+  test('CREATED admits start, status, and close', () => {
     for (const action of DAEMON_ACTIONS) {
-      expect(admit(action, context({ lifecycle: 'CREATED' })).admissible).toBe(
-        action === 'start' || action === 'status',
+      expect(admit(action, context({ lifecycle: 'CREATED' })).admissible, action).toBe(
+        action === 'start' || action === 'status' || action === 'close',
       );
     }
   });
 
-  test('STOPPED admits only status', () => {
+  test('STOPPED admits status and close', () => {
     for (const action of DAEMON_ACTIONS) {
-      expect(admit(action, context({ lifecycle: 'STOPPED' })).admissible).toBe(action === 'status');
+      expect(admit(action, context({ lifecycle: 'STOPPED' })).admissible, action).toBe(
+        action === 'status' || action === 'close',
+      );
     }
   });
 
-  test('STOPPING admits settlement and status, and nothing else', () => {
+  test('STOPPING admits settlement, status, close, and nothing else', () => {
     for (const action of DAEMON_ACTIONS) {
       const decision = admit(
         action,
@@ -147,6 +151,7 @@ describe('admission matrix', () => {
       );
       const allowed =
         action === 'status' ||
+        action === 'close' ||
         action === 'commitDispatchedIntent' ||
         action === 'markUnknownOutcome';
       expect(decision.admissible, action).toBe(allowed);
@@ -158,6 +163,7 @@ describe('admission matrix', () => {
 
     expect(admitted).toEqual([
       'applyTargetEvidence',
+      'close',
       'createSupersedingIntent',
       'describe',
       'evaluateIntentCollision',
@@ -189,6 +195,7 @@ describe('admission matrix', () => {
     );
 
     expect(admitted).toEqual([
+      'close',
       'commitDispatchedIntent',
       'describe',
       'getIntent',
@@ -210,23 +217,26 @@ describe('admission matrix', () => {
   });
 
   test('new work is refused while degraded, before it reaches the store', () => {
+    // `status` and `close` are available in every state by design: a host must always be
+    // able to inspect and tear down, and refusing teardown is how a store is leaked.
+    const alwaysAvailable = new Set<DaemonAction>([
+      'status',
+      'close',
+      'start',
+      'reacquire',
+      'quiesce',
+      'shutdown',
+    ]);
+    const readOnly = new Set<DaemonAction>([
+      'getIntent',
+      'listClaims',
+      'inspectIntegrity',
+      'describe',
+    ]);
+
     for (const action of DAEMON_ACTIONS) {
       const degraded = context({ lifecycle: 'READY', health: 'DEGRADED' });
-      if (
-        action === 'start' ||
-        action === 'reacquire' ||
-        action === 'quiesce' ||
-        action === 'shutdown' ||
-        action === 'status'
-      ) {
-        continue;
-      }
-      if (
-        action === 'getIntent' ||
-        action === 'listClaims' ||
-        action === 'inspectIntegrity' ||
-        action === 'describe'
-      ) {
+      if (alwaysAvailable.has(action) || readOnly.has(action)) {
         continue;
       }
       expect(admit(action, degraded).admissible, action).toBe(false);
@@ -262,9 +272,10 @@ describe('admission matrix', () => {
     ).toBe(true);
   });
 
-  test('reacquisition requires degraded and a completed drain', () => {
+  test('reacquisition requires degraded, and not a completed drain', () => {
+    // Not gated on a drain: a degraded coordinator cannot drain, so the gate was a wedge.
     expect(admit('reacquire', context({ health: 'DEGRADED', drained: false })).admissible).toBe(
-      false,
+      true,
     );
     expect(admit('reacquire', context({ health: 'DEGRADED', drained: true })).admissible).toBe(
       true,
@@ -411,7 +422,7 @@ describe('transitions', () => {
       { kind: 'start-requested' },
       { kind: 'open-succeeded', schemaVersion: 5 },
       { kind: 'integrity-checked' },
-      { kind: 'recovery-completed' },
+      { kind: 'recovery-completed-with', recoveredIntentIds: [] },
       { kind: 'listeners-bound' },
       { kind: 'heartbeat-started' },
     ];
@@ -439,7 +450,7 @@ describe('transitions', () => {
       { kind: 'start-requested' },
       { kind: 'open-succeeded', schemaVersion: 5 },
       { kind: 'integrity-checked' },
-      { kind: 'recovery-completed' },
+      { kind: 'recovery-completed-with', recoveredIntentIds: [] },
     ]);
 
     expect(partial.status.lifecycle).toBe('CREATED');
@@ -447,19 +458,20 @@ describe('transitions', () => {
     expect(partial.status.health).toBe('DEGRADED');
   });
 
-  test('a failed startup closes what it opened and returns to CREATED', () => {
+  test('a failed startup returns to CREATED with nothing running', () => {
     const started: CoordinatorState = transition(
       { status: initialStatus(), outstanding: 0 },
       { kind: 'start-requested' },
     ).state;
 
-    const failed = transition(started, { kind: 'open-failed' });
+    const failed = transition(started, { kind: 'attempt-failed', phase: 'ACQUIRING' });
 
     expect(failed.state.status.lifecycle).toBe('CREATED');
     expect(failed.state.status.startup).toBe('IDLE');
     expect(failed.state.status.health).toBe('DEGRADED');
-    // The store was opened, so closing it is the only correct cleanup.
-    expect(failed.effects).toEqual([{ effect: 'close-store' }]);
+    // `attempt-failed` is generic across all five phases, so it does not emit close-store;
+    // that belongs to the wrapper, and emitting it here would close twice.
+    expect(failed.effects).toEqual([]);
   });
 
   test('a failed reacquisition restores its origin and stays degraded', () => {
@@ -478,14 +490,13 @@ describe('transitions', () => {
       { kind: 'reacquire-requested' },
     ).state;
 
-    const failed = transition(reacquiring, { kind: 'open-failed' });
+    const failed = transition(reacquiring, { kind: 'attempt-failed', phase: 'ACQUIRING' });
 
     // The exact previous lifecycle, not merely "not READY": a drain in progress is still a
     // drain, and a caller checking `lifecycle === QUIESCING` must still be right.
     expect(failed.state.status.lifecycle).toBe('QUIESCING');
     expect(failed.state.status.startup).toBe('IDLE');
     expect(failed.state.status.health).toBe('DEGRADED');
-    expect(failed.effects).toContainEqual({ effect: 'close-store' });
   });
 
   test('shutdown drains through QUIESCING before STOPPING', () => {
