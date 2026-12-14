@@ -24,6 +24,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@safepulse/ledger": "workspace:*",
     "@safepulse/schema": "workspace:*"
   }
 }
