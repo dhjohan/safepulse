@@ -10,13 +10,16 @@
 export type DaemonLifecycle = 'CREATED' | 'READY' | 'QUIESCING' | 'STOPPING' | 'STOPPED';
 
 /**
- * Phases of one startup or reacquisition attempt.
+ * Phases of one startup or reacquisition attempt, in the order they must occur.
  *
- * Not lifecycle values. They share one failure path and admit nothing but completing or
- * failing, so giving them transitions of their own would invent half-started states with
- * no safe meaning.
+ * Not lifecycle values: each admits only its successor event, so there is one failure path
+ * and no half-started state. `VERIFYING`, `BINDING`, and `HEARTBEATING` are not optimistic
+ * labels for a single `RECOVERING` step - readiness requires all five, and reaching
+ * `READY` after recovery alone would publish a coordinator that has not bound a listener
+ * or confirmed a heartbeat.
  */
-export type DaemonStartupPhase = 'IDLE' | 'ACQUIRING' | 'RECOVERING';
+export type DaemonStartupPhase =
+  'IDLE' | 'ACQUIRING' | 'VERIFYING' | 'RECOVERING' | 'BINDING' | 'HEARTBEATING';
 
 /** Lease health: whether this process currently owns the database. */
 export type LeaseHealth = 'HEALTHY' | 'DEGRADED';
@@ -36,6 +39,10 @@ export interface DaemonStatus {
   readonly outstandingCount: number;
   /** Schema version of the store this coordinator owns, once opened. */
   readonly schemaVersion: number | null;
+  /** True when a shutdown was requested and draining is in progress for it. */
+  readonly shutdownRequested: boolean;
+  /** Lifecycle this attempt will return to if it fails. */
+  readonly origin: DaemonLifecycle | null;
 }
 
 /**
@@ -50,7 +57,7 @@ export interface CoordinatorContext {
   readonly health: LeaseHealth;
   /** True when the dispatch named by a settlement is currently outstanding. */
   readonly outstandingTarget: boolean;
-  /** True when quiescence has drained and recovery is therefore permitted. */
+  /** True when no dispatch is outstanding, so recovery and stopping are permitted. */
   readonly drained: boolean;
 }
 

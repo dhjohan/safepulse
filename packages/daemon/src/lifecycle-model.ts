@@ -95,10 +95,22 @@ function isReadOnly(action: DaemonAction): boolean {
  * 5. Recovery needs a completed drain; reacquisition needs a completed drain and degraded.
  */
 export function admit(action: DaemonAction, context: CoordinatorContext): AdmissionDecision {
-  const { lifecycle, health } = context;
+  const { lifecycle, health, startup } = context;
 
   if (lifecycle === 'STOPPED') {
     return action === 'status' ? admitted : NOT_READY;
+  }
+
+  // An attempt in flight admits nothing but the two coordinating operations. Without this,
+  // a second `start` or `reacquire` during acquisition, or a `runRecovery` mid-verify,
+  // would race the store the attempt is still opening.
+  if (startup !== 'IDLE') {
+    if (action === 'status' || action === 'shutdown') {
+      return admitted;
+    }
+    return action === 'start' || action === 'reacquire'
+      ? refused('E_DAEMON_ALREADY_RUNNING')
+      : NOT_READY;
   }
 
   if (lifecycle === 'CREATED') {
@@ -148,8 +160,10 @@ export function admit(action: DaemonAction, context: CoordinatorContext): Admiss
 
   if (action === 'runRecovery') {
     // Recovery promotes live work to UNKNOWN_OUTCOME, so it is indistinguishable from a
-    // crash while dispatch is possible. It is admitted only after a completed drain.
-    if (lifecycle === 'QUIESCING' && context.drained) {
+    // crash while dispatch is possible. It is admitted only after a completed drain, and
+    // only with a live lease: healing a degraded coordinator would bypass the operator
+    // reacquisition that is the only permitted route back to service.
+    if (lifecycle === 'QUIESCING' && health === 'HEALTHY' && context.drained) {
       return admitted;
     }
     return NOT_READY;
@@ -229,7 +243,8 @@ export type DaemonEvent =
   | { readonly kind: 'shutdown-requested' }
   | { readonly kind: 'shutdown-completed' }
   | { readonly kind: 'dispatch-recorded' }
-  | { readonly kind: 'dispatch-settled' };
+  | { readonly kind: 'dispatch-settled' }
+  | { readonly kind: 'store-closed' };
 
 /** Every event, for exhaustive testing. */
 export const DAEMON_EVENTS: readonly DaemonEvent[] = [
@@ -253,13 +268,20 @@ export const DAEMON_EVENTS: readonly DaemonEvent[] = [
   { kind: 'shutdown-completed' },
   { kind: 'dispatch-recorded' },
   { kind: 'dispatch-settled' },
+  { kind: 'store-closed' },
 ];
 
 /** Everything the coordinator carries that a transition may change. */
 export interface CoordinatorState {
   readonly status: DaemonStatus;
+  /**
+   * The single source of truth for work in flight.
+   *
+   * `outstandingCount` in the status is a *projection* of this, never a parallel counter.
+   * PR #34 kept both, and they drifted: nothing enforced agreement, and a test had to
+   * construct a state where they already disagreed.
+   */
   readonly outstanding: number;
-  readonly drainResolved: boolean;
 }
 
 export function initialStatus(): DaemonStatus {
@@ -269,7 +291,19 @@ export function initialStatus(): DaemonStatus {
     health: 'DEGRADED',
     outstandingCount: 0,
     schemaVersion: null,
+    shutdownRequested: false,
+    origin: null,
   };
+}
+
+/** Derived: no dispatch outstanding, which is the only drain that counts. */
+export function isDrained(state: CoordinatorState): boolean {
+  return state.outstanding === 0;
+}
+
+/** Projects coordinator state into a status, so the count cannot drift from the set. */
+export function projectStatus(state: CoordinatorState): DaemonStatus {
+  return { ...state.status, outstandingCount: state.outstanding };
 }
 
 /**
@@ -284,13 +318,91 @@ export function transition(
   event: DaemonEvent,
 ): { readonly state: CoordinatorState; readonly effects: readonly CoordinatorEffect[] } {
   const { status } = state;
-  const next = (patch: Partial<DaemonStatus> & Partial<Omit<CoordinatorState, 'status'>>) => ({
+  const next = (patch: Partial<DaemonStatus> & { outstanding?: number }): CoordinatorState => ({
     status: { ...status, ...patch },
     outstanding: patch.outstanding ?? state.outstanding,
-    drainResolved: patch.drainResolved ?? state.drainResolved,
   });
 
   const noChange = { state, effects: [] as readonly CoordinatorEffect[] };
+
+  /**
+   * Startup is a chain, not a set of independent facts. Each event is accepted only from the
+   * phase it completes, which is what makes `READY` mean "opened, verified, recovered,
+   * bound, and heartbeating" rather than "some of those happened".
+   */
+  const attempt = (): {
+    readonly state: CoordinatorState;
+    readonly effects: readonly CoordinatorEffect[];
+  } | null => {
+    switch (event.kind) {
+      case 'open-succeeded':
+        if (status.startup !== 'ACQUIRING') {
+          return noChange;
+        }
+        return {
+          state: next({ startup: 'VERIFYING', schemaVersion: event.schemaVersion }),
+          effects: [],
+        };
+
+      case 'open-failed':
+        // Startup returns to CREATED. Reacquisition returns to its origin, still degraded:
+        // the operator asked to heal, and the honest answer is "still broken", never "ready".
+        return {
+          state: next({
+            startup: 'IDLE',
+            lifecycle: status.origin ?? 'CREATED',
+          }),
+          effects: [{ effect: 'close-store' }],
+        };
+
+      case 'integrity-checked':
+        if (status.startup !== 'VERIFYING') {
+          return noChange;
+        }
+        return { state: next({ startup: 'RECOVERING' }), effects: [] };
+
+      case 'integrity-failed':
+        return {
+          state: next({ startup: 'IDLE', lifecycle: status.origin ?? 'CREATED' }),
+          effects: [{ effect: 'close-store' }],
+        };
+
+      case 'recovery-completed':
+        if (status.startup !== 'RECOVERING') {
+          return noChange;
+        }
+        // Health is deliberately NOT set here. It is set by the terminal event of the
+        // attempt, because readiness is the claim, not a phase inside it.
+        return { state: next({ startup: 'BINDING' }), effects: [] };
+
+      case 'listeners-bound':
+        if (status.startup !== 'BINDING') {
+          return noChange;
+        }
+        return { state: next({ startup: 'HEARTBEATING' }), effects: [] };
+
+      case 'heartbeat-started':
+        if (status.startup !== 'HEARTBEATING') {
+          return noChange;
+        }
+        return {
+          // The only transition that reaches READY + HEALTHY, and only after all five
+          // phases.
+          state: next({ startup: 'IDLE', lifecycle: 'READY', health: 'HEALTHY', origin: null }),
+          effects: [],
+        };
+
+      default:
+        return null;
+    }
+  };
+
+  if (status.startup !== 'IDLE') {
+    const attemptResult = attempt();
+    if (attemptResult !== null) {
+      return attemptResult;
+    }
+  }
 
   switch (event.kind) {
     case 'start-requested':
@@ -298,54 +410,9 @@ export function transition(
         return noChange;
       }
       return {
-        state: next({ lifecycle: 'CREATED', startup: 'ACQUIRING' }),
+        state: next({ startup: 'ACQUIRING', origin: 'CREATED' }),
         effects: [{ effect: 'open-store' }],
       };
-
-    case 'open-succeeded':
-      if (status.startup !== 'ACQUIRING') {
-        return noChange;
-      }
-      return {
-        state: next({ startup: 'RECOVERING', schemaVersion: event.schemaVersion }),
-        effects: [],
-      };
-
-    case 'open-failed':
-      // A failed startup returns to CREATED. A failed reacquisition keeps the previous
-      // lifecycle and stays degraded: the operator asked to heal, and the honest state is
-      // "still broken", never "ready".
-      if (status.startup === 'ACQUIRING') {
-        return { state: next({ startup: 'IDLE', lifecycle: 'CREATED' }), effects: [] };
-      }
-      return { state: next({ startup: 'IDLE' }), effects: [] };
-
-    case 'integrity-checked':
-      return { state: next({ startup: 'RECOVERING' }), effects: [] };
-
-    case 'integrity-failed':
-      return {
-        state: next({
-          startup: 'IDLE',
-          lifecycle: status.lifecycle === 'READY' ? 'READY' : 'CREATED',
-        }),
-        effects: [{ effect: 'close-store' }],
-      };
-
-    case 'recovery-completed':
-      if (status.startup !== 'RECOVERING') {
-        return noChange;
-      }
-      return {
-        state: next({ startup: 'IDLE', lifecycle: 'READY', health: 'HEALTHY' }),
-        effects: [{ effect: 'start-heartbeat' }],
-      };
-
-    case 'listeners-bound':
-    case 'heartbeat-started':
-      // Startup order is enforced by the caller's sequencing; reaching READY is the only
-      // transition that admits work.
-      return noChange;
 
     case 'lease-lost':
       // Health only. Never touches lifecycle, so a drain survives the loss of the lease it
@@ -361,41 +428,39 @@ export function transition(
       return noChange;
 
     case 'quiesce-requested':
+      // Drops a completed drain: a new drain starts from scratch, and any work recorded
+      // during it has to be waited for again.
       if (status.lifecycle === 'QUIESCING') {
         return noChange;
       }
       if (status.lifecycle !== 'READY') {
         return noChange;
       }
-      return { state: next({ lifecycle: 'QUIESCING', drainResolved: false }), effects: [] };
-
-    case 'quiesce-resolved':
-      if (status.lifecycle !== 'QUIESCING') {
-        return noChange;
-      }
-      return { state: next({ lifecycle: 'READY', drainResolved: true }), effects: [] };
+      return { state: next({ lifecycle: 'QUIESCING' }), effects: [] };
 
     case 'quiesce-timed-out':
-      // Remains quiescing and changes nothing, so a caller can retry rather than lose the
-      // drain by accident.
+      // Changes nothing, so a caller can retry rather than lose the drain by accident.
       return noChange;
 
     case 'drain-completed':
-      return { state: next({ drainResolved: true }), effects: [] };
+      // NO-OP by design. There is no `drainResolved` flag to set, because a drain is a
+      // property of the outstanding set rather than a remembered answer.
+      return noChange;
 
     case 'resume-requested':
-      if (status.lifecycle !== 'QUIESCING' || status.health === 'DEGRADED') {
+      if (status.lifecycle !== 'QUIESCING' || status.health === 'DEGRADED' || !isDrained(state)) {
         return noChange;
       }
       return { state: next({ lifecycle: 'READY' }), effects: [] };
 
     case 'reacquire-requested':
-      // Reacquisition is a fresh startup attempt: the old store is closed, a new one opened.
-      if (status.health !== 'DEGRADED' || !state.drainResolved) {
+      // Operator-only, and only after the drain settles: reacquiring over outstanding work
+      // would promote the very dispatches the operator is still trying to finish.
+      if (status.health !== 'DEGRADED' || !isDrained(state)) {
         return noChange;
       }
       return {
-        state: next({ startup: 'ACQUIRING' }),
+        state: next({ startup: 'ACQUIRING', origin: status.lifecycle }),
         effects: [{ effect: 'close-store' }, { effect: 'open-store' }],
       };
 
@@ -403,17 +468,34 @@ export function transition(
       if (status.lifecycle === 'STOPPING' || status.lifecycle === 'STOPPED') {
         return noChange;
       }
-      // Draining happens before stopping, so this transitions through QUIESCING.
-      return { state: next({ lifecycle: 'QUIESCING', drainResolved: false }), effects: [] };
+      // Shutdown is a drain for a different purpose: the coordinator refuses new work and
+      // waits, then stops. Whether it stops through quiescence or directly is decided by
+      // `shutdown-completed` against the outstanding set.
+      return {
+        state: next({ lifecycle: 'QUIESCING', shutdownRequested: true }),
+        effects: [{ effect: 'stop-heartbeat' }],
+      };
 
     case 'shutdown-completed':
-      if (status.lifecycle === 'QUIESCING') {
-        return {
-          state: next({ lifecycle: 'STOPPING' }),
-          effects: [{ effect: 'stop-heartbeat' }],
-        };
+      // Completing requires an empty outstanding set. In #34 this checked only the
+      // lifecycle, so a shutdown could finish over a dispatch still in flight.
+      if (status.lifecycle !== 'QUIESCING' || !isDrained(state)) {
+        return noChange;
       }
-      return noChange;
+      return {
+        state: next({ lifecycle: 'STOPPING' }),
+        effects: [{ effect: 'close-store' }],
+      };
+
+    case 'store-closed':
+      if (status.lifecycle !== 'STOPPING') {
+        return noChange;
+      }
+      // STOPPED is absorbing: no event moves it back to service.
+      return {
+        state: next({ lifecycle: 'STOPPED', startup: 'IDLE', health: 'DEGRADED' }),
+        effects: [],
+      };
 
     case 'dispatch-recorded':
       return {

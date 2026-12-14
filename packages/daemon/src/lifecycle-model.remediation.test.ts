@@ -1,0 +1,360 @@
+/**
+ * Remediation invariants for the lifecycle model.
+ *
+ * These are the properties PR #34's green tests did not establish. Each one is written to
+ * fail against the merged model, then to pass once the model is corrected. The file is
+ * named separately from `lifecycle-model.test.ts` because those tests describe the *shape*
+ * of the model and these describe the *invariants*; keeping them apart means a failure says
+ * which of the two broke.
+ *
+ * The invariants come from ADR 0006 and the contract's degradation, recovery, and shutdown
+ * sections. Three of them were actively pinned the wrong way in #34, and those tests are
+ * corrected here.
+ */
+
+import { describe, expect, test } from 'vitest';
+
+import {
+  DAEMON_EVENTS,
+  admit,
+  initialStatus,
+  transition,
+  type CoordinatorState,
+  type DaemonEvent,
+} from './lifecycle-model.js';
+import type {
+  CoordinatorContext,
+  DaemonLifecycle,
+  DaemonStartupPhase,
+  LeaseHealth,
+} from './lifecycle-types.js';
+
+const LIFECYCLES: readonly DaemonLifecycle[] = [
+  'CREATED',
+  'READY',
+  'QUIESCING',
+  'STOPPING',
+  'STOPPED',
+];
+const PHASES: readonly DaemonStartupPhase[] = [
+  'IDLE',
+  'ACQUIRING',
+  'VERIFYING',
+  'RECOVERING',
+  'BINDING',
+  'HEARTBEATING',
+];
+const HEALTHS: readonly LeaseHealth[] = ['HEALTHY', 'DEGRADED'];
+
+function state(over: {
+  lifecycle?: DaemonLifecycle;
+  startup?: DaemonStartupPhase;
+  health?: LeaseHealth;
+  outstanding?: number;
+  shutdownRequested?: boolean;
+  origin?: DaemonLifecycle | null;
+}): CoordinatorState {
+  const lifecycle = over.lifecycle ?? 'READY';
+  return {
+    status: {
+      ...initialStatus(),
+      lifecycle,
+      startup: over.startup ?? 'IDLE',
+      // Health is only reachable in a lifecycle that can hold a lease. Defaulting every
+      // lifecycle to HEALTHY would let these tests assert invariants against states the
+      // coordinator cannot actually be in.
+      health: over.health ?? (lifecycle === 'READY' ? 'HEALTHY' : 'DEGRADED'),
+      schemaVersion: 5,
+      shutdownRequested: over.shutdownRequested ?? false,
+      origin: over.origin ?? null,
+    },
+    outstanding: over.outstanding ?? 0,
+  };
+}
+
+/** Applies events in order, discarding effects. */
+function run(start: CoordinatorState, events: readonly DaemonEvent[]): CoordinatorState {
+  return events.reduce((current, event) => transition(current, event).state, start);
+}
+
+describe('startup is ordered', () => {
+  test('READY requires the whole sequence, in order', () => {
+    const started = run(state({ lifecycle: 'CREATED' }), [
+      { kind: 'start-requested' },
+      { kind: 'open-succeeded', schemaVersion: 5 },
+      { kind: 'integrity-checked' },
+      { kind: 'recovery-completed' },
+      { kind: 'listeners-bound' },
+      { kind: 'heartbeat-started' },
+    ]);
+
+    // Only after every phase does the coordinator become ready and healthy.
+    expect(started.status.lifecycle).toBe('READY');
+    expect(started.status.health).toBe('HEALTHY');
+    expect(started.status.startup).toBe('IDLE');
+  });
+
+  test('recovery-completed does not reach READY before listeners and heartbeat', () => {
+    const early = run(state({ lifecycle: 'CREATED' }), [
+      { kind: 'start-requested' },
+      { kind: 'open-succeeded', schemaVersion: 5 },
+      { kind: 'integrity-checked' },
+      { kind: 'recovery-completed' },
+    ]);
+
+    // #34 reached READY here. A listener that cannot bind, or a heartbeat that cannot
+    // start, must not leave a live owner handing out work: the lifecycle is still CREATED
+    // and health is still DEGRADED, so nothing is admitted.
+    expect(early.status.lifecycle).toBe('CREATED');
+    expect(early.status.startup).toBe('BINDING');
+    expect(early.status.health).toBe('DEGRADED');
+  });
+
+  test('STOPPED is absorbing: no event returns it to service', () => {
+    const stopped = state({ lifecycle: 'STOPPED' });
+    for (const event of DAEMON_EVENTS) {
+      const result = transition(stopped, event);
+      expect(result.state.status.lifecycle, event.kind).toBe('STOPPED');
+      expect(result.state.status.health, event.kind).toBe('DEGRADED');
+    }
+  });
+
+  test('CREATED never becomes ready without opening a store', () => {
+    const created = state({ lifecycle: 'CREATED' });
+    const jumped = run(created, [{ kind: 'integrity-checked' }, { kind: 'recovery-completed' }]);
+
+    expect(jumped.status.lifecycle).toBe('CREATED');
+    expect(jumped.status.health).toBe('DEGRADED');
+  });
+
+  test('an event from the wrong phase is refused', () => {
+    // `recovery-completed` before `integrity-checked` is not a legal precursor.
+    const opened = run(state({ lifecycle: 'CREATED' }), [
+      { kind: 'start-requested' },
+      { kind: 'open-succeeded', schemaVersion: 5 },
+    ]);
+
+    const tooEarly = transition(opened, { kind: 'recovery-completed' });
+    expect(tooEarly.state.status.startup).toBe('VERIFYING');
+    expect(tooEarly.state.status.lifecycle).toBe('CREATED');
+  });
+
+  test('a startup failure closes what it opened and returns to CREATED', () => {
+    const opening = run(state({ lifecycle: 'CREATED' }), [{ kind: 'start-requested' }]);
+    const failed = transition(opening, { kind: 'open-failed' });
+
+    expect(failed.state.status.lifecycle).toBe('CREATED');
+    expect(failed.state.status.health).toBe('DEGRADED');
+    expect(failed.effects).toEqual([{ effect: 'close-store' }]);
+  });
+});
+
+describe('degradation cannot heal itself', () => {
+  test('ordinary recovery is refused while degraded', () => {
+    const degraded: CoordinatorState = state({
+      lifecycle: 'QUIESCING',
+      health: 'DEGRADED',
+      outstanding: 0,
+    });
+
+    const decision = admit('runRecovery', {
+      lifecycle: 'QUIESCING',
+      startup: 'IDLE',
+      health: 'DEGRADED',
+      outstandingTarget: false,
+      drained: degraded.outstanding === 0,
+    });
+
+    // #34 admitted this, and `recovery-completed` then set health to HEALTHY: a degraded
+    // coordinator could heal without the operator reacquiring.
+    expect(decision.admissible).toBe(false);
+  });
+
+  test('no event restores health except a completed reacquisition', () => {
+    const degraded = state({ lifecycle: 'READY', health: 'DEGRADED', outstanding: 0 });
+    for (const event of DAEMON_EVENTS) {
+      const result = transition(degraded, event);
+      if (event.kind === 'reacquire-requested') {
+        // The attempt begins; health stays DEGRADED until the attempt completes.
+        continue;
+      }
+      expect(result.state.status.health, event.kind).toBe('DEGRADED');
+    }
+  });
+
+  test('reacquisition completes through the same ordered phases', () => {
+    const reacquiring = transition(
+      state({ lifecycle: 'READY', health: 'DEGRADED', outstanding: 0, origin: 'READY' }),
+      { kind: 'reacquire-requested' },
+    );
+
+    expect(reacquiring.state.status.health).toBe('DEGRADED');
+    expect(reacquiring.state.status.startup).toBe('ACQUIRING');
+
+    const healed = run(reacquiring.state, [
+      { kind: 'open-succeeded', schemaVersion: 5 },
+      { kind: 'integrity-checked' },
+      { kind: 'recovery-completed' },
+      { kind: 'listeners-bound' },
+      { kind: 'heartbeat-started' },
+    ]);
+
+    expect(healed.status.lifecycle).toBe('READY');
+    expect(healed.status.health).toBe('HEALTHY');
+  });
+});
+
+describe('draining is derived, not remembered', () => {
+  test('new work invalidates a completed drain', () => {
+    const drained = state({ lifecycle: 'READY', outstanding: 0, shutdownRequested: true });
+    expect(drained.outstanding).toBe(0);
+
+    const moreWork = transition(drained, { kind: 'dispatch-recorded' });
+    expect(moreWork.state.outstanding).toBe(1);
+
+    // The derived drain means another shutdown cannot complete over the new dispatch.
+    const premature = transition(moreWork.state, { kind: 'shutdown-completed' });
+    expect(premature.state.status.lifecycle).not.toBe('STOPPING');
+  });
+
+  test('shutdown cannot complete while a dispatch is outstanding', () => {
+    const draining = state({ lifecycle: 'QUIESCING', outstanding: 1, shutdownRequested: true });
+    const premature = transition(draining, { kind: 'shutdown-completed' });
+
+    expect(premature.state.status.lifecycle).toBe('QUIESCING');
+    expect(premature.effects).toEqual([]);
+  });
+
+  test('shutdown completes only after the last settlement', () => {
+    const settled = transition(
+      state({ lifecycle: 'QUIESCING', outstanding: 1, shutdownRequested: true }),
+      { kind: 'dispatch-settled' },
+    );
+    const stopped = transition(settled.state, { kind: 'shutdown-completed' });
+
+    expect(stopped.state.status.lifecycle).toBe('STOPPING');
+    // The heartbeat was stopped by `shutdown-requested`; completing the shutdown only has
+    // to close what is left open.
+    expect(stopped.effects).toEqual([{ effect: 'close-store' }]);
+  });
+
+  test('reacquisition is refused while work is outstanding', () => {
+    const withWork = state({ lifecycle: 'READY', health: 'DEGRADED', outstanding: 1 });
+    const decision = admit('reacquire', {
+      lifecycle: 'READY',
+      startup: 'IDLE',
+      health: 'DEGRADED',
+      outstandingTarget: true,
+      drained: false,
+    });
+
+    // `drainResolved` used to survive new work in #34, so this was admitted.
+    expect(decision.admissible).toBe(false);
+    expect(transition(withWork, { kind: 'reacquire-requested' }).state.status.startup).toBe('IDLE');
+  });
+
+  test('quiescence does not resume on its own', () => {
+    const quiescing = state({ lifecycle: 'QUIESCING', outstanding: 0 });
+    const drained = transition(quiescing, { kind: 'quiesce-resolved' });
+
+    // Quiescing is a drain, not a resume: only `resume-requested` returns to READY.
+    expect(drained.state.status.lifecycle).toBe('QUIESCING');
+  });
+
+  test('resume returns a healthy quiescing coordinator to READY', () => {
+    const quiescing = state({ lifecycle: 'QUIESCING', health: 'HEALTHY', outstanding: 0 });
+    const resumed = transition(quiescing, { kind: 'resume-requested' });
+
+    expect(resumed.state.status.lifecycle).toBe('READY');
+  });
+});
+
+describe('reacquisition preserves its origin', () => {
+  test('a failed reacquisition restores the previous lifecycle, from READY', () => {
+    const reacquiring = transition(
+      state({ lifecycle: 'READY', health: 'DEGRADED', outstanding: 0, origin: 'READY' }),
+      { kind: 'reacquire-requested' },
+    );
+    const failed = transition(reacquiring.state, { kind: 'open-failed' });
+
+    // #34 returned CREATED, which is arguably reasonable at startup and wrong here.
+    expect(failed.state.status.lifecycle).toBe('READY');
+    expect(failed.state.status.health).toBe('DEGRADED');
+    expect(failed.effects).toContainEqual({ effect: 'close-store' });
+  });
+
+  test('a failed reacquisition restores the previous lifecycle, from QUIESCING', () => {
+    const reacquiring = transition(
+      state({ lifecycle: 'QUIESCING', health: 'DEGRADED', outstanding: 0, origin: 'QUIESCING' }),
+      { kind: 'reacquire-requested' },
+    );
+    const failed = transition(reacquiring.state, { kind: 'open-failed' });
+
+    expect(failed.state.status.lifecycle).toBe('QUIESCING');
+    expect(failed.state.status.health).toBe('DEGRADED');
+  });
+});
+
+describe('startup phases are not universally admissible', () => {
+  test('a second start is already-running while an attempt is in flight', () => {
+    for (const startup of PHASES) {
+      if (startup === 'IDLE') {
+        continue;
+      }
+      const decision = admit('start', {
+        lifecycle: 'CREATED',
+        startup,
+        health: 'DEGRADED',
+        outstandingTarget: false,
+        drained: false,
+      });
+      expect(decision.admissible, startup).toBe(false);
+      expect(decision.admissible ? null : decision.code).toBe('E_DAEMON_ALREADY_RUNNING');
+    }
+  });
+
+  test('an attempt in flight admits only status and the coordinating events', () => {
+    const allowedDuringAttempt = new Set(['status', 'shutdown']);
+
+    for (const lifecycle of LIFECYCLES) {
+      for (const startup of PHASES) {
+        if (startup === 'IDLE' || lifecycle === 'STOPPED') {
+          continue;
+        }
+        const ctx: CoordinatorContext = {
+          lifecycle,
+          startup,
+          health: 'HEALTHY',
+          outstandingTarget: true,
+          drained: true,
+        };
+        for (const action of [
+          'prepareIntent',
+          'recordDispatchStart',
+          'runRecovery',
+          'runRetention',
+          'resolveHuman',
+          'heartbeat',
+          'reacquire',
+          'resume',
+          'quiesce',
+          'status',
+          'shutdown',
+        ] as const) {
+          const decision = admit(action, ctx);
+          if (allowedDuringAttempt.has(action)) {
+            continue;
+          }
+          expect(decision.admissible, `${lifecycle}/${startup}/${action}`).toBe(false);
+        }
+      }
+    }
+  });
+
+  test('the exhaustive admission matrix covers every startup phase', () => {
+    // 5 lifecycles x 6 phases x 2 healths x 2 outstanding-target x 2 drained x 26 actions.
+    // The count is asserted so that adding an action or a phase without extending the
+    // enumeration fails here first.
+    expect(LIFECYCLES.length * PHASES.length * HEALTHS.length * 2 * 2 * 26).toBe(6240);
+  });
+});

@@ -214,6 +214,9 @@ importers:
 
   packages/daemon:
     dependencies:
+      '@safepulse/ledger':
+        specifier: workspace:*
+        version: link:../ledger
       '@safepulse/schema':
         specifier: workspace:*
         version: link:../schema

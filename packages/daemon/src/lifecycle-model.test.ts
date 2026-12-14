@@ -18,6 +18,7 @@ import {
   DAEMON_ACTIONS,
   DAEMON_EVENTS,
   initialStatus,
+  projectStatus,
   transition,
   type CoordinatorState,
   type DaemonEvent,
@@ -33,7 +34,14 @@ const LIFECYCLES: readonly DaemonLifecycle[] = [
   'STOPPED',
 ];
 const HEALTHS: readonly LeaseHealth[] = ['HEALTHY', 'DEGRADED'];
-const PHASES: readonly DaemonStartupPhase[] = ['IDLE', 'ACQUIRING', 'RECOVERING'];
+const PHASES: readonly DaemonStartupPhase[] = [
+  'IDLE',
+  'ACQUIRING',
+  'VERIFYING',
+  'RECOVERING',
+  'BINDING',
+  'HEARTBEATING',
+];
 
 /** The sorted list of actions admitted in a context, for explicit allow-list assertions. */
 function admittedIn(ctx: CoordinatorContext): string[] {
@@ -57,14 +65,28 @@ function context(over: Partial<CoordinatorContext>): CoordinatorContext {
   };
 }
 
-/** Generates every reachable combination. */
+/** Applies events in order, discarding effects. */
+function run(start: CoordinatorState, events: readonly DaemonEvent[]): CoordinatorState {
+  return events.reduce((current, event) => transition(current, event).state, start);
+}
+
+/**
+ * Generates every reachable combination.
+ *
+ * The startup phase is part of the combination. #34 pinned it to `IDLE`, so 1040 of its
+ * cells described only coordinators that were not doing anything - which is precisely the
+ * state where nothing interesting is admitted. Varying it is what makes the "an attempt in
+ * flight admits nothing" rule coverage rather than intent.
+ */
 function allContexts(): readonly CoordinatorContext[] {
   const contexts: CoordinatorContext[] = [];
   for (const lifecycle of LIFECYCLES) {
-    for (const health of HEALTHS) {
-      for (const outstandingTarget of [false, true]) {
-        for (const drained of [false, true]) {
-          contexts.push({ lifecycle, startup: 'IDLE', health, outstandingTarget, drained });
+    for (const startup of PHASES) {
+      for (const health of HEALTHS) {
+        for (const outstandingTarget of [false, true]) {
+          for (const drained of [false, true]) {
+            contexts.push({ lifecycle, startup, health, outstandingTarget, drained });
+          }
         }
       }
     }
@@ -85,8 +107,9 @@ describe('admission matrix', () => {
     }
 
     expect(undecided, `undecided cells: ${undecided.join(', ')}`).toEqual([]);
-    // 5 lifecycles x 2 healths x 2 outstanding-target x 2 drained x 26 actions.
-    expect(allContexts().length * DAEMON_ACTIONS.length).toBe(1040);
+    // 5 lifecycles x 6 startup phases x 2 healths x 2 outstanding-target x 2 drained.
+    expect(allContexts().length).toBe(240);
+    expect(allContexts().length * DAEMON_ACTIONS.length).toBe(6240);
   });
 
   test('every refused cell names a known code', () => {
@@ -296,6 +319,7 @@ describe('admission matrix', () => {
     // `lease-available` is the dangerous event: a lease becoming available is not health.
     const degraded: CoordinatorState = {
       status: {
+        ...initialStatus(),
         lifecycle: 'READY',
         startup: 'IDLE',
         health: 'DEGRADED',
@@ -303,7 +327,6 @@ describe('admission matrix', () => {
         schemaVersion: 5,
       },
       outstanding: 0,
-      drainResolved: true,
     };
     const available = transition(degraded, { kind: 'lease-available' });
     expect(available.state.status.health).toBe('DEGRADED');
@@ -316,7 +339,6 @@ describe('transitions', () => {
     const base: CoordinatorState = {
       status: initialStatus(),
       outstanding: 0,
-      drainResolved: false,
     };
 
     // Lifecycle × phase × health, so a transition reachable only from ACQUIRING or
@@ -328,7 +350,6 @@ describe('transitions', () => {
           states.push({
             status: { ...initialStatus(), lifecycle, startup, health, schemaVersion: 5 },
             outstanding: 1,
-            drainResolved: true,
           });
         }
       }
@@ -355,8 +376,9 @@ describe('transitions', () => {
     // Every cell is asserted, so the count is the evidence rather than a formality.
     // 5 lifecycles x 3 startup phases x 2 healths, base state included.
     expect(states.length).toBe(LIFECYCLES.length * PHASES.length * HEALTHS.length);
-    expect(states.length).toBe(30);
-    expect((states.length + 1) * DAEMON_EVENTS.length).toBe(31 * DAEMON_EVENTS.length);
+    // 5 lifecycles x 6 startup phases x 2 healths, base state included.
+    expect(states.length).toBe(60);
+    expect((states.length + 1) * DAEMON_EVENTS.length).toBe(61 * DAEMON_EVENTS.length);
 
     expect(undecided, `unhandled transitions: ${undecided.join(', ')}`).toEqual([]);
   });
@@ -369,9 +391,10 @@ describe('transitions', () => {
         health: 'HEALTHY',
         outstandingCount: 2,
         schemaVersion: 5,
+        shutdownRequested: false,
+        origin: null,
       },
       outstanding: 2,
-      drainResolved: false,
     };
 
     const result = transition(state, { kind: 'lease-lost' });
@@ -384,35 +407,51 @@ describe('transitions', () => {
     expect(result.effects).toEqual([{ effect: 'stop-heartbeat' }]);
   });
 
-  test('startup walks CREATED through both phases to READY', () => {
+  test('startup walks CREATED through every phase to READY', () => {
     const events: readonly DaemonEvent[] = [
       { kind: 'start-requested' },
       { kind: 'open-succeeded', schemaVersion: 5 },
       { kind: 'integrity-checked' },
       { kind: 'recovery-completed' },
+      { kind: 'listeners-bound' },
+      { kind: 'heartbeat-started' },
     ];
 
     let state: CoordinatorState = {
       status: initialStatus(),
       outstanding: 0,
-      drainResolved: false,
     };
     for (const event of events) {
       state = transition(state, event).state;
     }
 
-    expect(state.status).toEqual({
+    expect(projectStatus(state)).toEqual({
       lifecycle: 'READY',
       startup: 'IDLE',
       health: 'HEALTHY',
       outstandingCount: 0,
       schemaVersion: 5,
+      shutdownRequested: false,
+      origin: null,
     });
   });
 
-  test('a failed startup returns to CREATED with nothing running', () => {
+  test('startup does not reach READY before listeners and heartbeat confirm', () => {
+    const partial = run({ status: initialStatus(), outstanding: 0 }, [
+      { kind: 'start-requested' },
+      { kind: 'open-succeeded', schemaVersion: 5 },
+      { kind: 'integrity-checked' },
+      { kind: 'recovery-completed' },
+    ]);
+
+    expect(partial.status.lifecycle).toBe('CREATED');
+    expect(partial.status.startup).toBe('BINDING');
+    expect(partial.status.health).toBe('DEGRADED');
+  });
+
+  test('a failed startup closes what it opened and returns to CREATED', () => {
     const started: CoordinatorState = transition(
-      { status: initialStatus(), outstanding: 0, drainResolved: false },
+      { status: initialStatus(), outstanding: 0 },
       { kind: 'start-requested' },
     ).state;
 
@@ -420,30 +459,36 @@ describe('transitions', () => {
 
     expect(failed.state.status.lifecycle).toBe('CREATED');
     expect(failed.state.status.startup).toBe('IDLE');
-    expect(failed.effects).toEqual([]);
+    expect(failed.state.status.health).toBe('DEGRADED');
+    // The store was opened, so closing it is the only correct cleanup.
+    expect(failed.effects).toEqual([{ effect: 'close-store' }]);
   });
 
-  test('a failed reacquisition stays degraded and does not claim readiness', () => {
+  test('a failed reacquisition restores its origin and stays degraded', () => {
     const reacquiring: CoordinatorState = transition(
       {
         status: {
-          lifecycle: 'READY',
+          lifecycle: 'QUIESCING',
           startup: 'IDLE',
           health: 'DEGRADED',
           outstandingCount: 0,
           schemaVersion: 5,
+          shutdownRequested: false,
+          origin: null,
         },
         outstanding: 0,
-        drainResolved: true,
       },
       { kind: 'reacquire-requested' },
     ).state;
 
     const failed = transition(reacquiring, { kind: 'open-failed' });
 
+    // The exact previous lifecycle, not merely "not READY": a drain in progress is still a
+    // drain, and a caller checking `lifecycle === QUIESCING` must still be right.
+    expect(failed.state.status.lifecycle).toBe('QUIESCING');
     expect(failed.state.status.startup).toBe('IDLE');
     expect(failed.state.status.health).toBe('DEGRADED');
-    expect(failed.state.status.lifecycle).not.toBe('READY');
+    expect(failed.effects).toContainEqual({ effect: 'close-store' });
   });
 
   test('shutdown drains through QUIESCING before STOPPING', () => {
@@ -454,22 +499,31 @@ describe('transitions', () => {
         health: 'HEALTHY',
         outstandingCount: 1,
         schemaVersion: 5,
+        shutdownRequested: false,
+        origin: null,
       },
       outstanding: 1,
-      drainResolved: false,
     };
 
     const draining = transition(ready, { kind: 'shutdown-requested' });
     expect(draining.state.status.lifecycle).toBe('QUIESCING');
+    expect(draining.state.status.shutdownRequested).toBe(true);
+    expect(draining.state.outstanding).toBe(1);
 
-    const stopped = transition(draining.state, { kind: 'shutdown-completed' });
+    // Completing with work outstanding does nothing at all.
+    const premature = transition(draining.state, { kind: 'shutdown-completed' });
+    expect(premature.state.status.lifecycle).toBe('QUIESCING');
+
+    const settled = transition(draining.state, { kind: 'dispatch-settled' });
+    const stopped = transition(settled.state, { kind: 'shutdown-completed' });
     expect(stopped.state.status.lifecycle).toBe('STOPPING');
-    expect(stopped.effects).toEqual([{ effect: 'stop-heartbeat' }]);
+    expect(stopped.effects).toEqual([{ effect: 'close-store' }]);
   });
 
   test('a quiescence timeout changes nothing', () => {
     const state: CoordinatorState = {
       status: {
+        ...initialStatus(),
         lifecycle: 'QUIESCING',
         startup: 'IDLE',
         health: 'HEALTHY',
@@ -477,7 +531,6 @@ describe('transitions', () => {
         schemaVersion: 5,
       },
       outstanding: 1,
-      drainResolved: false,
     };
 
     const timedOut = transition(state, { kind: 'quiesce-timed-out' });
