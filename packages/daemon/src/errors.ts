@@ -15,6 +15,8 @@ export const DAEMON_ERROR_CODES = [
   'E_DAEMON_SETTLEMENT_NOT_OUTSTANDING',
   /** Quiescence or shutdown could not drain within its timeout. */
   'E_DAEMON_DISPATCHES_OUTSTANDING',
+  /** A drain was cancelled before it settled; nothing was settled on the caller's behalf. */
+  'E_DAEMON_DRAIN_ABANDONED',
   /** Configuration was rejected before anything was opened. */
   'E_DAEMON_CONFIG',
   /** An internal invariant was violated. Never a success. */

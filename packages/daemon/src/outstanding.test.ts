@@ -22,18 +22,20 @@ function record(
 }
 
 describe('outstanding set', () => {
-  test('recording the same requestId twice is a conflict, not a duplicate', () => {
+  test('a second dispatch for an outstanding intent is refused, not duplicated', () => {
     const set = createOutstandingSet();
     record(set, 'intent-0001', 'req-0001');
 
+    // A different requestId for the same intent is the case that matters: an intent can be
+    // dispatched once, so the second attempt is refused even with fresh correlation.
     const second = set.record({
       intentId: 'intent-0001',
-      requestId: 'req-0001',
+      requestId: 'req-0002',
       startedAtMs: 2_000_000,
     });
 
     expect(second.ok).toBe(false);
-    expect(second.ok ? null : second.reason).toBe('DuplicateRequest');
+    expect(second.ok ? null : second.reason).toBe('AlreadyOutstanding');
     expect(set.count()).toBe(1);
   });
 
@@ -49,19 +51,19 @@ describe('outstanding set', () => {
     const set = createOutstandingSet();
     record(set, 'intent-0001', 'req-0001');
 
-    expect(set.settle('intent-0002', 'req-0002')).toBe(false);
+    expect(set.settle('intent-0002')).toBe(false);
     expect(set.count()).toBe(1);
   });
 
   test('settling removes exactly the one entry', () => {
     const set = createOutstandingSet();
     record(set, 'intent-0001', 'req-0001');
-    record(set, 'intent-0001', 'req-0002');
+    record(set, 'intent-0002', 'req-0002');
 
-    expect(set.settle('intent-0001', 'req-0001')).toBe(true);
+    expect(set.settle('intent-0001')).toBe(true);
     expect(set.count()).toBe(1);
-    expect(set.isOutstanding('intent-0001', 'req-0001')).toBe(false);
-    expect(set.isOutstanding('intent-0001', 'req-0002')).toBe(true);
+    expect(set.isOutstanding('intent-0001')).toBe(false);
+    expect(set.isOutstanding('intent-0002')).toBe(true);
   });
 
   test('there is no way to clear the set, so it cannot under-report', () => {
@@ -75,18 +77,18 @@ describe('outstanding set', () => {
   test('a snapshot is ordered and independent of later mutation', () => {
     const set = createOutstandingSet();
     record(set, 'intent-0003', 'req-0001');
-    record(set, 'intent-0001', 'req-0002');
-    record(set, 'intent-0001', 'req-0001');
+    record(set, 'intent-0002', 'req-0002');
+    record(set, 'intent-0001', 'req-0003');
 
     const snapshot = set.snapshot();
-    expect(snapshot.map((entry) => [entry.intentId, entry.requestId])).toEqual([
-      ['intent-0001', 'req-0001'],
-      ['intent-0001', 'req-0002'],
-      ['intent-0003', 'req-0001'],
+    expect(snapshot.map((entry) => entry.intentId)).toEqual([
+      'intent-0001',
+      'intent-0002',
+      'intent-0003',
     ]);
 
     // Mutating afterwards must not change what a reader already holds.
-    record(set, 'intent-0002', 'req-0009');
+    record(set, 'intent-0004', 'req-0009');
     expect(snapshot).toHaveLength(3);
     expect(set.snapshot()).toHaveLength(4);
   });
@@ -96,7 +98,7 @@ describe('outstanding set', () => {
     expect(set.isEmpty()).toBe(true);
     record(set, 'intent-0001', 'req-0001');
     expect(set.isEmpty()).toBe(false);
-    set.settle('intent-0001', 'req-0001');
+    set.settle('intent-0001');
     expect(set.isEmpty()).toBe(true);
   });
 });

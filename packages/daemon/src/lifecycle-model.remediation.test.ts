@@ -14,6 +14,8 @@
 
 import { describe, expect, test } from 'vitest';
 
+import { createOutstandingSet } from './outstanding.js';
+
 import {
   DAEMON_EVENTS,
   admit,
@@ -81,7 +83,7 @@ describe('startup is ordered', () => {
       { kind: 'start-requested' },
       { kind: 'open-succeeded', schemaVersion: 5 },
       { kind: 'integrity-checked' },
-      { kind: 'recovery-completed' },
+      { kind: 'recovery-completed-with', recoveredIntentIds: [] },
       { kind: 'listeners-bound' },
       { kind: 'heartbeat-started' },
     ]);
@@ -97,7 +99,7 @@ describe('startup is ordered', () => {
       { kind: 'start-requested' },
       { kind: 'open-succeeded', schemaVersion: 5 },
       { kind: 'integrity-checked' },
-      { kind: 'recovery-completed' },
+      { kind: 'recovery-completed-with', recoveredIntentIds: [] },
     ]);
 
     // #34 reached READY here. A listener that cannot bind, or a heartbeat that cannot
@@ -119,7 +121,10 @@ describe('startup is ordered', () => {
 
   test('CREATED never becomes ready without opening a store', () => {
     const created = state({ lifecycle: 'CREATED' });
-    const jumped = run(created, [{ kind: 'integrity-checked' }, { kind: 'recovery-completed' }]);
+    const jumped = run(created, [
+      { kind: 'integrity-checked' },
+      { kind: 'recovery-completed-with', recoveredIntentIds: [] },
+    ]);
 
     expect(jumped.status.lifecycle).toBe('CREATED');
     expect(jumped.status.health).toBe('DEGRADED');
@@ -132,18 +137,21 @@ describe('startup is ordered', () => {
       { kind: 'open-succeeded', schemaVersion: 5 },
     ]);
 
-    const tooEarly = transition(opened, { kind: 'recovery-completed' });
+    const tooEarly = transition(opened, {
+      kind: 'recovery-completed-with',
+      recoveredIntentIds: [],
+    });
     expect(tooEarly.state.status.startup).toBe('VERIFYING');
     expect(tooEarly.state.status.lifecycle).toBe('CREATED');
   });
 
   test('a startup failure closes what it opened and returns to CREATED', () => {
     const opening = run(state({ lifecycle: 'CREATED' }), [{ kind: 'start-requested' }]);
-    const failed = transition(opening, { kind: 'open-failed' });
+    const failed = transition(opening, { kind: 'attempt-failed', phase: 'ACQUIRING' });
 
     expect(failed.state.status.lifecycle).toBe('CREATED');
     expect(failed.state.status.health).toBe('DEGRADED');
-    expect(failed.effects).toEqual([{ effect: 'close-store' }]);
+    expect(failed.effects).toEqual([]);
   });
 });
 
@@ -192,7 +200,7 @@ describe('degradation cannot heal itself', () => {
     const healed = run(reacquiring.state, [
       { kind: 'open-succeeded', schemaVersion: 5 },
       { kind: 'integrity-checked' },
-      { kind: 'recovery-completed' },
+      { kind: 'recovery-completed-with', recoveredIntentIds: [] },
       { kind: 'listeners-bound' },
       { kind: 'heartbeat-started' },
     ]);
@@ -249,34 +257,59 @@ describe('draining is derived, not remembered', () => {
     expect(stopped.state.status.lifecycle).toBe('STOPPED');
   });
 
-  test('reacquisition is refused while work is outstanding', () => {
+  test('reacquisition is permitted while work is outstanding', () => {
+    // A degraded coordinator's fence is revoked, so no settlement can succeed and no drain
+    // can ever complete. Requiring a drain here was a permanent wedge: the operator could
+    // neither drain nor reacquire. The dispatch records are resolved by the reacquisition's
+    // recovery, so this is now admitted and the drain is abandoned explicitly.
     const withWork = state({ lifecycle: 'READY', health: 'DEGRADED', outstanding: 1 });
-    const decision = admit('reacquire', {
-      lifecycle: 'READY',
-      startup: 'IDLE',
-      health: 'DEGRADED',
-      outstandingTarget: true,
-      drained: false,
-    });
+    const reacquiring = transition(withWork, { kind: 'reacquire-requested' });
 
-    // `drainResolved` used to survive new work in #34, so this was admitted.
-    expect(decision.admissible).toBe(false);
-    expect(transition(withWork, { kind: 'reacquire-requested' }).state.status.startup).toBe('IDLE');
+    expect(reacquiring.state.status.startup).toBe('ACQUIRING');
+    expect(reacquiring.state.status.origin).toBe('READY');
+    expect(reacquiring.effects).toEqual([
+      { effect: 'resolve-drain-abandoned' },
+      { effect: 'close-store' },
+      { effect: 'open-store' },
+    ]);
   });
 
-  test('quiescence does not resume on its own', () => {
-    const quiescing = state({ lifecycle: 'QUIESCING', outstanding: 0 });
-    const drained = transition(quiescing, { kind: 'quiesce-resolved' });
-
-    // Quiescing is a drain, not a resume: only `resume-requested` returns to READY.
-    expect(drained.state.status.lifecycle).toBe('QUIESCING');
-  });
-
-  test('resume returns a healthy quiescing coordinator to READY', () => {
+  test('quiescence does not resume on its own, and no event claims to', () => {
+    // Healthy, because resume requires a live lease: resuming a degraded coordinator would
+    // hand authority back to a process that no longer owns the database.
     const quiescing = state({ lifecycle: 'QUIESCING', health: 'HEALTHY', outstanding: 0 });
+
+    // The event that used to do this, `quiesce-resolved`, had no case in either switch and
+    // silently fell through to no-change. It was deleted rather than given a case, because
+    // "auto-resume on drain" was the #35 defect. This pins the deletion: an event with no case
+    // is how the matrix grows cells that mean nothing.
+    expect(DAEMON_EVENTS.map((event) => event.kind)).not.toContain('quiesce-resolved');
+    expect(DAEMON_EVENTS.map((event) => event.kind)).not.toContain('drain-completed');
+
+    // And no *other* event moves QUIESCING to READY. `resume-requested` is the one that
+    // does, which is the point: it is an explicit operator action, never an implicit one.
+    for (const event of DAEMON_EVENTS) {
+      if (event.kind === 'resume-requested') {
+        continue;
+      }
+      const result = transition(quiescing, event);
+      expect(result.state.status.lifecycle, event.kind).not.toBe('READY');
+    }
+
+    // Only `resume-requested` returns to READY.
+    expect(transition(quiescing, { kind: 'resume-requested' }).state.status.lifecycle).toBe(
+      'READY',
+    );
+  });
+
+  test('resume is permitted while work is still outstanding, and abandons the drain', () => {
+    const quiescing = state({ lifecycle: 'QUIESCING', health: 'HEALTHY', outstanding: 2 });
     const resumed = transition(quiescing, { kind: 'resume-requested' });
 
     expect(resumed.state.status.lifecycle).toBe('READY');
+    // The pending drain resolves as abandoned rather than reporting "still outstanding":
+    // the coordinator is READY and is not expecting anything.
+    expect(resumed.effects).toEqual([{ effect: 'resolve-drain-abandoned' }]);
   });
 });
 
@@ -286,12 +319,12 @@ describe('reacquisition preserves its origin', () => {
       state({ lifecycle: 'READY', health: 'DEGRADED', outstanding: 0, origin: 'READY' }),
       { kind: 'reacquire-requested' },
     );
-    const failed = transition(reacquiring.state, { kind: 'open-failed' });
+    const failed = transition(reacquiring.state, { kind: 'attempt-failed', phase: 'ACQUIRING' });
 
     // #34 returned CREATED, which is arguably reasonable at startup and wrong here.
     expect(failed.state.status.lifecycle).toBe('READY');
     expect(failed.state.status.health).toBe('DEGRADED');
-    expect(failed.effects).toContainEqual({ effect: 'close-store' });
+    expect(failed.state.status.startup).toBe('IDLE');
   });
 
   test('a failed reacquisition restores the previous lifecycle, from QUIESCING', () => {
@@ -299,7 +332,7 @@ describe('reacquisition preserves its origin', () => {
       state({ lifecycle: 'QUIESCING', health: 'DEGRADED', outstanding: 0, origin: 'QUIESCING' }),
       { kind: 'reacquire-requested' },
     );
-    const failed = transition(reacquiring.state, { kind: 'open-failed' });
+    const failed = transition(reacquiring.state, { kind: 'attempt-failed', phase: 'ACQUIRING' });
 
     expect(failed.state.status.lifecycle).toBe('QUIESCING');
     expect(failed.state.status.health).toBe('DEGRADED');
@@ -408,7 +441,7 @@ describe('regressions from the 35 review', () => {
     const closed = run(requested.state, [
       { kind: 'open-succeeded', schemaVersion: 5 },
       { kind: 'integrity-checked' },
-      { kind: 'recovery-completed' },
+      { kind: 'recovery-completed-with', recoveredIntentIds: [] },
       { kind: 'listeners-bound' },
       { kind: 'heartbeat-started' },
     ]);
@@ -457,7 +490,7 @@ describe('regressions from the 35 review', () => {
       { kind: 'start-requested' },
       { kind: 'open-succeeded', schemaVersion: 5 },
       { kind: 'integrity-checked' },
-      { kind: 'recovery-completed' },
+      { kind: 'recovery-completed-with', recoveredIntentIds: [] },
       { kind: 'listeners-bound' },
     ]);
 
@@ -494,5 +527,144 @@ describe('regressions from the 35 review', () => {
 
     const closed = transition(closing.state, { kind: 'store-closed' });
     expect(closed.state.status.lifecycle).toBe('STOPPED');
+  });
+});
+
+/**
+ * Close and teardown, from the model review.
+ *
+ * These cover the operations that did not exist when the wedge was found. `close` is the only
+ * operation allowed to interrupt a startup attempt, which is the asymmetry that makes teardown
+ * possible at all - and the reason it must be pinned by test rather than left to convention.
+ */
+describe('close and teardown', () => {
+  test('close is admitted in every lifecycle and health', () => {
+    for (const lifecycle of LIFECYCLES) {
+      for (const health of HEALTHS) {
+        for (const startup of PHASES) {
+          const decision = admit('close', {
+            lifecycle,
+            startup,
+            health,
+            outstandingTarget: true,
+            drained: false,
+          });
+          expect(decision.admissible, `${lifecycle}/${health}/${startup}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  test('close is idempotent once stopped', () => {
+    const stopped = state({ lifecycle: 'STOPPED', health: 'DEGRADED' });
+    const again = transition(stopped, { kind: 'close-requested' });
+
+    // No effects, no state change: a second close is not a second store close.
+    expect(again.state.status).toBe(stopped.status);
+    expect(again.effects).toEqual([]);
+  });
+
+  test('close reaches STOPPED directly when nothing was opened', () => {
+    const created = state({ lifecycle: 'CREATED' });
+    const closed = transition(created, { kind: 'close-requested', neverOpened: true });
+
+    // One phase, not two: there is no store to close, so there is nothing to be wrong about.
+    expect(closed.state.status.lifecycle).toBe('STOPPED');
+    expect(closed.state.status.health).toBe('DEGRADED');
+    expect(closed.effects).toEqual([]);
+  });
+
+  test('close is two phases, so a failed close is not a false terminal state', () => {
+    const ready = state({ lifecycle: 'READY', health: 'HEALTHY', outstanding: 1 });
+    const closing = transition(ready, { kind: 'close-requested' });
+
+    expect(closing.state.status.lifecycle).toBe('STOPPING');
+    // Heartbeat, drain, store - in that order, so a host drives them in sequence.
+    expect(closing.effects).toEqual([
+      { effect: 'stop-heartbeat' },
+      { effect: 'resolve-drain-abandoned' },
+      { effect: 'close-store' },
+    ]);
+
+    const closed = transition(closing.state, { kind: 'store-closed' });
+    expect(closed.state.status.lifecycle).toBe('STOPPED');
+  });
+
+  test('close cancels an attempt in flight and closes what it opened', () => {
+    const acquiring = state({ lifecycle: 'CREATED', startup: 'ACQUIRING', origin: 'CREATED' });
+    const closed = transition(acquiring, { kind: 'close-requested' });
+
+    // The attempt is cancelled and its store closed. This is the one interruption the model
+    // allows, and it is safe precisely because it does not abandon the store.
+    expect(closed.state.status.lifecycle).toBe('STOPPING');
+    expect(closed.state.status.startup).toBe('ACQUIRING');
+    expect(closed.effects).toEqual([{ effect: 'stop-heartbeat' }, { effect: 'close-store' }]);
+  });
+
+  test('a closed coordinator cannot be reopened', () => {
+    const stopped = state({ lifecycle: 'STOPPED', health: 'DEGRADED' });
+    expect(transition(stopped, { kind: 'start-requested' }).state.status.lifecycle).toBe('STOPPED');
+    expect(transition(stopped, { kind: 'heartbeat-started' }).state.status.lifecycle).toBe(
+      'STOPPED',
+    );
+  });
+});
+
+describe('recovery is evidence, not a decision', () => {
+  /** Drives an attempt to the RECOVERING phase, where recovery-completed-with is accepted. */
+  function attemptAtRecovering(
+    over: { outstanding?: number; origin?: DaemonLifecycle | null } = {},
+  ): CoordinatorState {
+    const degraded = state({
+      lifecycle: 'READY',
+      health: 'DEGRADED',
+      origin: over.origin ?? 'READY',
+      outstanding: over.outstanding ?? 0,
+    });
+    const acquiring = transition(degraded, { kind: 'reacquire-requested' }).state;
+    const verifying = transition(acquiring, { kind: 'open-succeeded', schemaVersion: 5 }).state;
+    return transition(verifying, { kind: 'integrity-checked' }).state;
+  }
+
+  test('a recovery that promoted no dispatch leaves the outstanding entry alone', () => {
+    const reacquiring = attemptAtRecovering();
+    const done = transition(reacquiring, {
+      kind: 'recovery-completed-with',
+      recoveredIntentIds: [],
+    });
+
+    // The model cannot know which dispatches the ledger promoted, so it clears none of them.
+    // Clearing all would declare work finished that the ledger has not resolved.
+    expect(done.state.status.outstandingCount).toBe(reacquiring.outstanding);
+    expect(done.state.status.startup).toBe('BINDING');
+  });
+
+  test('the event carries the recovered ids so the coordinator can settle per intent', () => {
+    const reacquiring = attemptAtRecovering();
+    const done = transition(reacquiring, {
+      kind: 'recovery-completed-with',
+      recoveredIntentIds: ['intent-0001', 'intent-0002'],
+    });
+
+    // The ids are carried on the event and not interpreted by the model: the coordinator
+    // settles each reported entry individually, and nothing else. Nothing here removes an
+    // entry, which is what keeps "the ledger decides" a structural fact.
+    expect(done.state.status.outstandingCount).toBe(reacquiring.outstanding);
+    expect(done.state.status.startup).toBe('BINDING');
+  });
+
+  test('there is no way to clear the outstanding set wholesale', () => {
+    // Structural, and the same shape as the freeze manifest: a bulk clear is how a
+    // coordinator declares unfinished work finished.
+    const set = createOutstandingSet();
+    set.record({ intentId: 'intent-0001', requestId: 'req-0001', startedAtMs: 1_000_000 });
+    set.record({ intentId: 'intent-0002', requestId: 'req-0002', startedAtMs: 1_000_000 });
+
+    expect(Object.hasOwn(set, 'clear')).toBe(false);
+    expect(Object.hasOwn(set, 'removeAll')).toBe(false);
+
+    // Settling one per intent is the only removal path.
+    expect(set.settle('intent-0001')).toBe(true);
+    expect(set.count()).toBe(1);
   });
 });

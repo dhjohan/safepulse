@@ -42,6 +42,30 @@ rather than having independent restart transitions.
 A startup failure never reaches `READY`. A reacquisition failure returns to the previous
 lifecycle with health still `DEGRADED`. A second start while one is in flight is refused.
 
+### 2a. Reacquisition is not gated on a drain
+
+A degraded coordinator's fence is revoked, so no settlement can succeed and no drain can ever
+complete. Gating reacquisition on a completed drain was therefore a wedge: the operator could
+neither drain nor reacquire, and the only exit was abandoning the coordinator. The outstanding
+dispatches are resolved by the reacquisition's own recovery, which promotes them, and the
+operator is shown the outstanding count so that promotion is a consent.
+
+### 2b. Recovery is evidence, not a decision
+
+`recovery-completed-with` carries the intent identifiers the ledger reported as promoted, and the
+coordinator settles exactly those entries — one at a time, and nothing else. There is no `clear`
+or `removeAll` on the outstanding set, so the ledger remains the authority about what recovery
+promoted rather than the coordinator's summary of it.
+
+### 2c. Close is teardown, and it is always available
+
+`close` is admitted in every lifecycle and health, including during a startup attempt. It is the
+one operation allowed to interrupt an attempt, which is safe because it closes what the attempt
+opened. It is two phases so a failed close cannot report a terminal state that did not happen.
+
+Any transition leaving a drain with work outstanding resolves that drain as abandoned, never as
+"still outstanding".
+
 ### 3. Shutdown drains through its own `STOPPING` lifecycle
 
 `QUIESCING` is an operator-initiated, resumable drain. Shutdown reuses the same outstanding-set

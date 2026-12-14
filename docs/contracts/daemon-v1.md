@@ -26,11 +26,14 @@ below is normative; the ADR explains why it has this shape.
 Lifecycle:
 CREATED → ACQUIRING → RECOVERING → READY
 
-READY → QUIESCING → RECOVERING → READY
 READY → QUIESCING → READY            (explicit resume; no recovery performed)
+QUIESCING admits runRecovery once drained
 
 READY     → STOPPING → STOPPED       (shutdown; drains first)
 QUIESCING → STOPPING → STOPPED       (same drain, entered from a drain)
+
+CREATED     → STOPPING → STOPPED     (close; nothing opened yet)
+any active  → STOPPING → STOPPED     (close; cancels an attempt in flight)
 
 Lease health, independently of lifecycle:
 HEALTHY → DEGRADED                    (ownership loss, including heartbeat failure)
@@ -146,10 +149,14 @@ it settles as reconciliation, not as a commit. `QUIESCING` is drainable; `DEGRAD
 That is not a relaxation of the caller's obligations: an unsettled dispatch stays outstanding,
 and the coordinator never declares it finished on the caller's behalf.
 
-A quiescence in flight during degradation **completes before reacquisition begins**. The
-operator sees `E_DAEMON_DISPATCHES_OUTSTANDING` until the in-flight work settles, which is the
-same refusal quiescence itself gives. Reacquiring over an unsettled quiescence would promote
-the very dispatches the operator is still trying to finish.
+Reacquisition is **not gated on a drain**, and that is a correction rather than a relaxation.
+A degraded coordinator's fence is revoked, so no settlement can succeed and no drain can ever
+complete: gating reacquisition on a drain left the operator with neither, a permanent wedge
+whose only exit was abandoning the coordinator.
+
+The outstanding dispatches are resolved by the reacquisition's own recovery, which promotes
+them to `UNKNOWN_OUTCOME`. The operator is shown the outstanding count before the action, so
+that promotion is a consent they give rather than something that happens underneath them.
 
 Reacquisition is an explicit operator action, never a timer:
 
@@ -319,32 +326,33 @@ An operator operation attempted on the agent listener returns
 The matrix is normative. If prose and this table disagree, this table wins - prose explains,
 the table admits.
 
-| Operation                      | READY + HEALTHY | QUIESCING + HEALTHY | DEGRADED, any active lifecycle | STOPPING, any health | Notes                                  |
-| :----------------------------- | :-------------- | :------------------ | :----------------------------- | :------------------- | :------------------------------------- |
-| `prepareIntent`                | yes             | no                  | no                             | no                   | new work                               |
-| `recordDispatchStart`          | yes             | no                  | no                             | no                   | starts an outstanding entry            |
-| `commitDispatchedIntent`       | yes             | yes                 | admitted, fence refuses*       | yes                  | settlement; see degradation note       |
-| `markUnknownOutcome`           | yes             | yes                 | admitted, fence refuses*       | yes                  | settlement; see degradation note       |
-| `markFailedSafe`               | yes             | no                  | no                             | no                   | not an outstanding dispatch            |
-| `getIntent`, `listClaims`      | yes             | yes                 | yes                            | no                   | reads stay available                   |
-| `inspectIntegrity`, `describe` | yes             | yes                 | yes                            | no                   | operator reads                         |
-| `evaluateIntentCollision`      | yes             | no                  | no                             | no                   | depends on new work                    |
-| `recordInconclusiveProbe`      | yes             | no                  | no                             | no                   | probe of new work                      |
-| `reconcileCommit`              | yes             | no                  | no                             | no                   | reconciliation is new work             |
-| `reconcileAbsent`              | yes             | no                  | no                             | no                   | reconciliation is new work             |
-| `applyTargetEvidence`          | yes             | no                  | no                             | no                   | evidence for new work                  |
-| `requestHumanResolution`       | yes             | no                  | no                             | no                   | operator new work                      |
-| `resolveHuman`                 | yes             | no                  | no                             | no                   | operator new work                      |
-| `registerRetryAuthorization`   | yes             | no                  | no                             | no                   | operator new work                      |
-| `createSupersedingIntent`      | yes             | no                  | no                             | no                   | operator new work                      |
-| `runRetention`                 | yes             | no                  | no                             | no                   | maintenance                            |
-| `runRecovery`                  | no              | after drain         | through `reacquire` only       | no                   | never while `READY`                    |
-| `quiesce`                      | yes             | no-op               | yes                            | no                   | idempotent                             |
-| `resume`                       | yes             | yes                 | no                             | no                   | no recovery performed                  |
-| `shutdown`                     | yes             | yes                 | yes                            | no-op                | enters `STOPPING`; drains, then closes |
-| `reacquire`                    | no              | no                  | after settle                   | no                   | explicit operator action               |
-| `status`                       | yes             | yes                 | yes                            | yes                  | never refuses a status read            |
-| `heartbeat`                    | timer           | timer               | stopped                        | stopped              | daemon-owned cadence                   |
+| Operation                      | READY + HEALTHY | QUIESCING + HEALTHY | DEGRADED, any active lifecycle | STOPPING, any health | Notes                                          |
+| :----------------------------- | :-------------- | :------------------ | :----------------------------- | :------------------- | :--------------------------------------------- |
+| `prepareIntent`                | yes             | no                  | no                             | no                   | new work                                       |
+| `recordDispatchStart`          | yes             | no                  | no                             | no                   | starts an outstanding entry                    |
+| `commitDispatchedIntent`       | yes             | yes                 | admitted, fence refuses*       | yes                  | settlement; see degradation note               |
+| `markUnknownOutcome`           | yes             | yes                 | admitted, fence refuses*       | yes                  | settlement; see degradation note               |
+| `markFailedSafe`               | yes             | no                  | no                             | no                   | not an outstanding dispatch                    |
+| `getIntent`, `listClaims`      | yes             | yes                 | yes                            | no                   | reads stay available                           |
+| `inspectIntegrity`, `describe` | yes             | yes                 | yes                            | no                   | operator reads                                 |
+| `evaluateIntentCollision`      | yes             | no                  | no                             | no                   | depends on new work                            |
+| `recordInconclusiveProbe`      | yes             | no                  | no                             | no                   | probe of new work                              |
+| `reconcileCommit`              | yes             | no                  | no                             | no                   | reconciliation is new work                     |
+| `reconcileAbsent`              | yes             | no                  | no                             | no                   | reconciliation is new work                     |
+| `applyTargetEvidence`          | yes             | no                  | no                             | no                   | evidence for new work                          |
+| `requestHumanResolution`       | yes             | no                  | no                             | no                   | operator new work                              |
+| `resolveHuman`                 | yes             | no                  | no                             | no                   | operator new work                              |
+| `registerRetryAuthorization`   | yes             | no                  | no                             | no                   | operator new work                              |
+| `createSupersedingIntent`      | yes             | no                  | no                             | no                   | operator new work                              |
+| `runRetention`                 | yes             | no                  | no                             | no                   | maintenance                                    |
+| `runRecovery`                  | no              | after drain         | through `reacquire` only       | no                   | never while `READY`                            |
+| `quiesce`                      | yes             | no-op               | yes                            | no                   | idempotent                                     |
+| `resume`                       | yes             | yes                 | no                             | no                   | no recovery performed                          |
+| `shutdown`                     | yes             | yes                 | yes                            | no-op                | enters `STOPPING`; drains, then closes         |
+| `close`                        | yes             | yes                 | yes                            | no-op                | teardown; always available                     |
+| `reacquire`                    | no              | no                  | yes, count surfaced            | no                   | explicit operator action; not gated on a drain |
+| `status`                       | yes             | yes                 | yes                            | yes                  | never refuses a status read                    |
+| `heartbeat`                    | timer           | timer               | stopped                        | stopped              | daemon-owned cadence                           |
 
 **`*` In `DEGRADED` the coordinator admits settlement and the ledger then refuses it.** This is
 the deliberate shape, not a contradiction: the coordinator does not own the lease, so it cannot
@@ -409,6 +417,20 @@ Shutdown has the same shape. A `shutdown` that times out with outstanding work r
 `E_DAEMON_DISPATCHES_OUTSTANDING` and stays in `STOPPING`. It does not close on the
 assumption that outstanding work did not happen, because the outstanding work is the whole
 reason to shut down carefully.
+
+`close` is teardown, not shutdown, and it is available in every lifecycle and health. It is the
+one operation allowed to interrupt a startup attempt, and it is safe because it closes what the
+attempt opened: the failure mode it prevents is a half-open store nobody is tracking, which
+leaks a handle into process exit and surfaces as `EBUSY` on Windows.
+
+`close` is two phases — `STOPPING`, then `STOPPED` on `store-closed` — so a close that fails
+cannot produce a false terminal state. Closing a coordinator that never opened a store reaches
+`STOPPED` directly. `STOPPED` is absorbing: no event reopens it.
+
+Any transition that leaves a drain with work still outstanding emits `resolve-drain-abandoned`,
+and the pending drain resolves with `E_DAEMON_DRAIN_ABANDONED` — never with
+`E_DAEMON_DISPATCHES_OUTSTANDING`, because after a resume the coordinator is `READY` and is not
+expecting anything. This applies to `resume`, `reacquire`, `shutdown`, and `close` alike.
 
 A shutdown requested while a startup attempt is in flight is **refused**; the attempt is not
 abandoned and the coordinator does not drop into `STOPPING` mid-open. The attempt must finish
