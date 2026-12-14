@@ -42,6 +42,18 @@ rather than having independent restart transitions.
 A startup failure never reaches `READY`. A reacquisition failure returns to the previous
 lifecycle with health still `DEGRADED`. A second start while one is in flight is refused.
 
+### 3. Shutdown drains through its own `STOPPING` lifecycle
+
+`QUIESCING` is an operator-initiated, resumable drain. Shutdown reuses the same outstanding-set
+mechanics, but it is not the same state: it stops the heartbeat and admits only settlement and
+`status`. Making shutdown a distinct lifecycle avoids a boolean flag on `QUIESCING` that could
+desynchronise from the phase and be used to resume into a coordinator whose heartbeat had
+already stopped.
+
+A `shutdown` requested while a startup attempt is in flight is refused. Abandoning an attempt
+mid-flight is how a half-opened store and a leaked lease are created, so the attempt finishes
+or fails on its own terms and the caller retries the shutdown afterwards.
+
 ### 3. Shutdown drains through quiescence
 
 With outstanding dispatches, shutdown first refuses new work and allows settlement. It enters

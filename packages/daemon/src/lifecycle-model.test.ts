@@ -391,7 +391,6 @@ describe('transitions', () => {
         health: 'HEALTHY',
         outstandingCount: 2,
         schemaVersion: 5,
-        shutdownRequested: false,
         origin: null,
       },
       outstanding: 2,
@@ -431,7 +430,6 @@ describe('transitions', () => {
       health: 'HEALTHY',
       outstandingCount: 0,
       schemaVersion: 5,
-      shutdownRequested: false,
       origin: null,
     });
   });
@@ -473,7 +471,6 @@ describe('transitions', () => {
           health: 'DEGRADED',
           outstandingCount: 0,
           schemaVersion: 5,
-          shutdownRequested: false,
           origin: null,
         },
         outstanding: 0,
@@ -499,20 +496,18 @@ describe('transitions', () => {
         health: 'HEALTHY',
         outstandingCount: 1,
         schemaVersion: 5,
-        shutdownRequested: false,
         origin: null,
       },
       outstanding: 1,
     };
 
     const draining = transition(ready, { kind: 'shutdown-requested' });
-    expect(draining.state.status.lifecycle).toBe('QUIESCING');
-    expect(draining.state.status.shutdownRequested).toBe(true);
+    expect(draining.state.status.lifecycle).toBe('STOPPING');
     expect(draining.state.outstanding).toBe(1);
 
     // Completing with work outstanding does nothing at all.
     const premature = transition(draining.state, { kind: 'shutdown-completed' });
-    expect(premature.state.status.lifecycle).toBe('QUIESCING');
+    expect(premature.state.status.lifecycle).toBe('STOPPING');
 
     const settled = transition(draining.state, { kind: 'dispatch-settled' });
     const stopped = transition(settled.state, { kind: 'shutdown-completed' });

@@ -39,9 +39,14 @@ export interface DaemonStatus {
   readonly outstandingCount: number;
   /** Schema version of the store this coordinator owns, once opened. */
   readonly schemaVersion: number | null;
-  /** True when a shutdown was requested and draining is in progress for it. */
-  readonly shutdownRequested: boolean;
-  /** Lifecycle this attempt will return to if it fails. */
+  /**
+   * Lifecycle this attempt will return to if it fails.
+   *
+   * There is deliberately no `shutdownRequested` flag: a shutdown is a lifecycle of its
+   * own (`STOPPING`), not a drain happening to coincide with quiescing. The previous
+   * boolean could be set while the lifecycle stayed `QUIESCING`, which is how a coordinator
+   * could resume into a heartbeat that had stopped.
+   */
   readonly origin: DaemonLifecycle | null;
 }
 
