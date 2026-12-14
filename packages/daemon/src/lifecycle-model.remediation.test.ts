@@ -51,7 +51,6 @@ function state(over: {
   startup?: DaemonStartupPhase;
   health?: LeaseHealth;
   outstanding?: number;
-  shutdownRequested?: boolean;
   origin?: DaemonLifecycle | null;
 }): CoordinatorState {
   const lifecycle = over.lifecycle ?? 'READY';
@@ -65,7 +64,6 @@ function state(over: {
       // coordinator cannot actually be in.
       health: over.health ?? (lifecycle === 'READY' ? 'HEALTHY' : 'DEGRADED'),
       schemaVersion: 5,
-      shutdownRequested: over.shutdownRequested ?? false,
       origin: over.origin ?? null,
     },
     outstanding: over.outstanding ?? 0,
@@ -206,36 +204,49 @@ describe('degradation cannot heal itself', () => {
 
 describe('draining is derived, not remembered', () => {
   test('new work invalidates a completed drain', () => {
-    const drained = state({ lifecycle: 'READY', outstanding: 0, shutdownRequested: true });
+    const drained = state({ lifecycle: 'READY', outstanding: 0 });
     expect(drained.outstanding).toBe(0);
 
     const moreWork = transition(drained, { kind: 'dispatch-recorded' });
     expect(moreWork.state.outstanding).toBe(1);
 
-    // The derived drain means another shutdown cannot complete over the new dispatch.
-    const premature = transition(moreWork.state, { kind: 'shutdown-completed' });
-    expect(premature.state.status.lifecycle).not.toBe('STOPPING');
+    // A shutdown begun with outstanding work stops at STOPPING, and stays there.
+    const shutting = transition(moreWork.state, { kind: 'shutdown-requested' });
+    expect(shutting.state.status.lifecycle).toBe('STOPPING');
+
+    // Completing early does nothing: the outstanding dispatch is still in flight.
+    const premature = transition(shutting.state, { kind: 'shutdown-completed' });
+    expect(premature.state.status.lifecycle).toBe('STOPPING');
   });
 
   test('shutdown cannot complete while a dispatch is outstanding', () => {
-    const draining = state({ lifecycle: 'QUIESCING', outstanding: 1, shutdownRequested: true });
+    const draining = transition(state({ lifecycle: 'QUIESCING', outstanding: 1 }), {
+      kind: 'shutdown-requested',
+    }).state;
     const premature = transition(draining, { kind: 'shutdown-completed' });
 
-    expect(premature.state.status.lifecycle).toBe('QUIESCING');
+    expect(draining.status.lifecycle).toBe('STOPPING');
+    expect(premature.state.status.lifecycle).toBe('STOPPING');
     expect(premature.effects).toEqual([]);
   });
 
   test('shutdown completes only after the last settlement', () => {
-    const settled = transition(
-      state({ lifecycle: 'QUIESCING', outstanding: 1, shutdownRequested: true }),
-      { kind: 'dispatch-settled' },
-    );
-    const stopped = transition(settled.state, { kind: 'shutdown-completed' });
+    const draining = transition(state({ lifecycle: 'QUIESCING', outstanding: 1 }), {
+      kind: 'shutdown-requested',
+    }).state;
+    // The heartbeat was stopped by `shutdown-requested`, and the lifecycle now *is* the
+    // shutdown drain: there is no separate flag to forget to set.
+    expect(draining.status.lifecycle).toBe('STOPPING');
 
-    expect(stopped.state.status.lifecycle).toBe('STOPPING');
-    // The heartbeat was stopped by `shutdown-requested`; completing the shutdown only has
-    // to close what is left open.
-    expect(stopped.effects).toEqual([{ effect: 'close-store' }]);
+    const settled = transition(draining, { kind: 'dispatch-settled' });
+    const completed = transition(settled.state, { kind: 'shutdown-completed' });
+
+    // The store is still open at this point: STOPPED is only reached by the final close.
+    expect(completed.state.status.lifecycle).toBe('STOPPING');
+    expect(completed.effects).toEqual([{ effect: 'close-store' }]);
+
+    const stopped = transition(completed.state, { kind: 'store-closed' });
+    expect(stopped.state.status.lifecycle).toBe('STOPPED');
   });
 
   test('reacquisition is refused while work is outstanding', () => {
@@ -356,5 +367,132 @@ describe('startup phases are not universally admissible', () => {
     // The count is asserted so that adding an action or a phase without extending the
     // enumeration fails here first.
     expect(LIFECYCLES.length * PHASES.length * HEALTHS.length * 2 * 2 * 26).toBe(6240);
+  });
+});
+
+/**
+ * Defects found by probing the model directly during the #35 review, not by reading tests.
+ *
+ * Recorded so the next rewrite of these paths cannot reintroduce them silently.
+ */
+describe('regressions from the 35 review', () => {
+  const ready = (over: Partial<CoordinatorState> = {}): CoordinatorState => ({
+    status: {
+      lifecycle: 'READY',
+      startup: 'IDLE',
+      health: 'HEALTHY',
+      outstandingCount: 0,
+      schemaVersion: 5,
+      origin: null,
+      ...over.status,
+    },
+    outstanding: 0,
+    ...over,
+  });
+
+  test('shutdown is refused while an attempt is in flight', () => {
+    const acquiring = transition(state({ lifecycle: 'CREATED', startup: 'ACQUIRING' }), {
+      kind: 'shutdown-requested',
+    });
+    expect(acquiring.state.status.startup).toBe('ACQUIRING');
+    expect(acquiring.effects).toEqual([]);
+  });
+
+  test('shutdown cannot resurrect a coordinator that was stopped mid-startup', () => {
+    const acquiring = state({ lifecycle: 'CREATED', startup: 'ACQUIRING', origin: 'CREATED' });
+    const requested = transition(acquiring, { kind: 'shutdown-requested' });
+    // The request is refused outright, so no interleaving of shutdown and startup exists
+    // to leak a half-closed store.
+    expect(requested.state.status.startup).toBe('ACQUIRING');
+
+    const closed = run(requested.state, [
+      { kind: 'open-succeeded', schemaVersion: 5 },
+      { kind: 'integrity-checked' },
+      { kind: 'recovery-completed' },
+      { kind: 'listeners-bound' },
+      { kind: 'heartbeat-started' },
+    ]);
+    // The shutdown request was refused, not queued; the legitimate startup stands.
+    expect(closed.status.lifecycle).toBe('READY');
+  });
+
+  test('shutdown is a distinct lifecycle, not a flag on QUIESCING', () => {
+    const draining = transition(ready(), { kind: 'shutdown-requested' });
+
+    expect(draining.state.status.lifecycle).toBe('STOPPING');
+    // Resume must not be available for a shutdown drain.
+    expect(
+      admit('resume', {
+        lifecycle: 'STOPPING',
+        startup: 'IDLE',
+        health: 'HEALTHY',
+        outstandingTarget: false,
+        drained: true,
+      }).admissible,
+    ).toBe(false);
+    // Nor start another kind of drain on top of it.
+    expect(
+      admit('quiesce', {
+        lifecycle: 'STOPPING',
+        startup: 'IDLE',
+        health: 'HEALTHY',
+        outstandingTarget: false,
+        drained: true,
+      }).admissible,
+    ).toBe(false);
+    // Recovery is refused as well.
+    expect(
+      admit('runRecovery', {
+        lifecycle: 'STOPPING',
+        startup: 'IDLE',
+        health: 'HEALTHY',
+        outstandingTarget: false,
+        drained: true,
+      }).admissible,
+    ).toBe(false);
+  });
+
+  test('READY is not reached before a heartbeat has started', () => {
+    const throughBinding = run(state({ lifecycle: 'CREATED', origin: 'CREATED' }), [
+      { kind: 'start-requested' },
+      { kind: 'open-succeeded', schemaVersion: 5 },
+      { kind: 'integrity-checked' },
+      { kind: 'recovery-completed' },
+      { kind: 'listeners-bound' },
+    ]);
+
+    expect(throughBinding.status.lifecycle).toBe('CREATED');
+    expect(throughBinding.status.startup).toBe('HEARTBEATING');
+
+    const heartbeat = transition(throughBinding, { kind: 'heartbeat-started' });
+    expect(heartbeat.state.status.lifecycle).toBe('READY');
+    // The host needs to know to start the timer; inferring it from the lifecycle change
+    // was the missing effect.
+    expect(heartbeat.effects).toEqual([{ effect: 'start-heartbeat' }]);
+  });
+
+  test('STOPPED is absorbing against every event', () => {
+    const stopped = state({ lifecycle: 'STOPPED', health: 'DEGRADED' });
+    expect(transition(stopped, { kind: 'start-requested' }).state.status.lifecycle).toBe('STOPPED');
+    expect(transition(stopped, { kind: 'store-closed' }).state.status.lifecycle).toBe('STOPPED');
+    expect(transition(stopped, { kind: 'heartbeat-started' }).state.status.lifecycle).toBe(
+      'STOPPED',
+    );
+  });
+
+  test('shutdown completing with a drained outstanding set reaches STOPPING, then STOPPED', () => {
+    const draining = transition(ready({ outstanding: 1 }), { kind: 'shutdown-requested' });
+    expect(draining.state.status.lifecycle).toBe('STOPPING');
+
+    const premature = transition(draining.state, { kind: 'shutdown-completed' });
+    expect(premature.state.status.lifecycle).toBe('STOPPING');
+
+    const settled = transition(draining.state, { kind: 'dispatch-settled' });
+    const closing = transition(settled.state, { kind: 'shutdown-completed' });
+    expect(closing.effects).toEqual([{ effect: 'close-store' }]);
+    expect(closing.state.status.lifecycle).toBe('STOPPING');
+
+    const closed = transition(closing.state, { kind: 'store-closed' });
+    expect(closed.state.status.lifecycle).toBe('STOPPED');
   });
 });

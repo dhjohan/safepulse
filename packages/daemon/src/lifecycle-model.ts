@@ -105,9 +105,13 @@ export function admit(action: DaemonAction, context: CoordinatorContext): Admiss
   // a second `start` or `reacquire` during acquisition, or a `runRecovery` mid-verify,
   // would race the store the attempt is still opening.
   if (startup !== 'IDLE') {
-    if (action === 'status' || action === 'shutdown') {
+    if (action === 'status') {
       return admitted;
     }
+    // Nothing else, including shutdown. A coordinator cannot abandon an attempt it is in the
+    // middle of: the store may already exist and losing track of it is how a lease leaks.
+    // A caller asked to stop during an attempt must wait for the attempt to finish, and can
+    // then shut down immediately.
     return action === 'start' || action === 'reacquire'
       ? refused('E_DAEMON_ALREADY_RUNNING')
       : NOT_READY;
@@ -291,7 +295,6 @@ export function initialStatus(): DaemonStatus {
     health: 'DEGRADED',
     outstandingCount: 0,
     schemaVersion: null,
-    shutdownRequested: false,
     origin: null,
   };
 }
@@ -387,9 +390,11 @@ export function transition(
         }
         return {
           // The only transition that reaches READY + HEALTHY, and only after all five
-          // phases.
+          // phases. Emits start-heartbeat, because a coordinator that becomes ready without a
+          // timer would reach expiry with nobody renewing it; the host must not have to infer
+          // that from the change in lifecycle.
           state: next({ startup: 'IDLE', lifecycle: 'READY', health: 'HEALTHY', origin: null }),
-          effects: [],
+          effects: [{ effect: 'start-heartbeat' }],
         };
 
       default:
@@ -465,35 +470,37 @@ export function transition(
       };
 
     case 'shutdown-requested':
+      // Two distinct drains share the lifecycle machine: quiescence (operator-initiated,
+      // resumable) and STOPPING (shutdown, not resumable). Entering STOP rather than
+      // overloading QUIESCING is what makes `resume` refuse unconditionally while draining
+      // for shutdown, and removes the boolean that could desynchronise from the phase.
       if (status.lifecycle === 'STOPPING' || status.lifecycle === 'STOPPED') {
         return noChange;
       }
-      // Shutdown is a drain for a different purpose: the coordinator refuses new work and
-      // waits, then stops. Whether it stops through quiescence or directly is decided by
-      // `shutdown-completed` against the outstanding set.
-      return {
-        state: next({ lifecycle: 'QUIESCING', shutdownRequested: true }),
-        effects: [{ effect: 'stop-heartbeat' }],
-      };
-
-    case 'shutdown-completed':
-      // Completing requires an empty outstanding set. In #34 this checked only the
-      // lifecycle, so a shutdown could finish over a dispatch still in flight.
-      if (status.lifecycle !== 'QUIESCING' || !isDrained(state)) {
+      if (status.lifecycle !== 'READY' && status.lifecycle !== 'QUIESCING') {
         return noChange;
       }
       return {
         state: next({ lifecycle: 'STOPPING' }),
-        effects: [{ effect: 'close-store' }],
+        effects: [{ effect: 'stop-heartbeat' }],
       };
+
+    case 'shutdown-completed':
+      // Only from STOPPING, and only with an empty outstanding set. Refusing here means a
+      // caller that asks too early is told so, rather than closing over live work.
+      if (status.lifecycle !== 'STOPPING' || !isDrained(state)) {
+        return noChange;
+      }
+      return { effects: [{ effect: 'close-store' }], state };
 
     case 'store-closed':
       if (status.lifecycle !== 'STOPPING') {
         return noChange;
       }
-      // STOPPED is absorbing: no event moves it back to service.
+      // STOPPED is absorbing: no event moves it back to service. Clear the origin so a
+      // post-mortem inspector cannot mistake a closed shutdown attempt for a failed one.
       return {
-        state: next({ lifecycle: 'STOPPED', startup: 'IDLE', health: 'DEGRADED' }),
+        state: next({ lifecycle: 'STOPPED', startup: 'IDLE', health: 'DEGRADED', origin: null }),
         effects: [],
       };
 
