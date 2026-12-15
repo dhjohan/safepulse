@@ -42,6 +42,25 @@ rather than having independent restart transitions.
 A startup failure never reaches `READY`. A reacquisition failure returns to the previous
 lifecycle with health still `DEGRADED`. A second start while one is in flight is refused.
 
+Every attempt has a coordinator-local monotonic id. Its open, recovery, listener, and heartbeat
+effects and completions carry that id, so a late completion cannot be attributed to a replacement
+attempt. The store is an explicit resource (`NONE`, `OPENING`, `OPEN`, or `CLOSING`), not a
+boolean; listeners and heartbeat have corresponding pending and live states.
+
+A failure after acquisition closes the store, unbinds listeners, and stops the heartbeat. The
+attempt remains present through cleanup, and health is `DEGRADED` before the origin lifecycle is
+restored. A retry is admitted only after those resources are terminal. A failed reacquisition
+therefore cannot return `READY + HEALTHY` with no store.
+
+A late success is a real resource, not an inert event. A late open is closed by its own attempt
+id, a late listener bind is unbound, and a late heartbeat start is stopped. A definitive open,
+bind, heartbeat-start, recovery, or close failure has its own completion event; a timeout must
+not be presented as a definitive open failure while the open can still succeed.
+
+`close` during an attempt requests cancellation but waits for the attempt's resources to reach
+a terminal state. `shutdown` during an attempt is refused with `E_DAEMON_ALREADY_RUNNING`, and
+`STOPPED` is absorbing in every field with no emitted effects.
+
 ### 2a. Reacquisition is not gated on a drain
 
 A degraded coordinator's fence is revoked, so no settlement can succeed and no drain can ever
@@ -52,16 +71,24 @@ operator is shown the outstanding count so that promotion is a consent.
 
 ### 2b. Recovery is evidence, not a decision
 
-`recovery-completed-with` carries the intent identifiers the ledger reported as promoted, and the
-coordinator settles exactly those entries — one at a time, and nothing else. There is no `clear`
-or `removeAll` on the outstanding set, so the ledger remains the authority about what recovery
-promoted rather than the coordinator's summary of it.
+`recovery-completed-with` carries a recovery id and the intent identifiers the ledger reported
+as promoted. The coordinator partitions those ids against its identity-bearing outstanding set:
+matched entries settle one at a time by `recovered-intent-settled`, while unmatched ids persist
+as divergence. There is no `clear` or `removeAll`, no numeric-only settlement, and no overwrite
+of earlier divergence by later recovery evidence.
+
+Out-of-band recovery has its own correlated `recovery-requested` and completion pair. It is
+admitted only during healthy quiescence after a completed drain, with no other recovery or
+resource cleanup in flight. Its completion cannot be replayed into a newer recovery and does
+not change the lifecycle.
 
 ### 2c. Close is teardown, and it is always available
 
 `close` is admitted in every lifecycle and health, including during a startup attempt. It is the
-one operation allowed to interrupt an attempt, which is safe because it closes what the attempt
-opened. It is two phases so a failed close cannot report a terminal state that did not happen.
+one operation allowed to interrupt an attempt, and it is completion-based: repeated close
+requests are inert while close is pending, and `STOPPED` follows terminal store, listener, and
+heartbeat state rather than the request itself. A failed close remains `STOPPING`; only an
+explicit later close retries it. A coordinator with no resources can reach `STOPPED` directly.
 
 Any transition leaving a drain with work outstanding resolves that drain as abandoned, never as
 "still outstanding".
@@ -77,16 +104,6 @@ already stopped.
 A `shutdown` requested while a startup attempt is in flight is refused. Abandoning an attempt
 mid-flight is how a half-opened store and a leaked lease are created, so the attempt finishes
 or fails on its own terms and the caller retries the shutdown afterwards.
-
-### 3. Shutdown drains through quiescence
-
-With outstanding dispatches, shutdown first refuses new work and allows settlement. It enters
-`STOPPING` only after the outstanding set is empty.
-
-With nothing outstanding, it may enter `STOPPING` directly.
-
-A shutdown timeout returns `E_DAEMON_DISPATCHES_OUTSTANDING` and remains in its draining state.
-It never closes on the assumption that unsettled work did not happen.
 
 ### 4. Settlement is admitted by the coordinator and refused by the fence
 
@@ -113,9 +130,9 @@ the coordinator still holds the fence, so draining can actually finish. In degra
 so the outstanding entry cannot settle until reacquisition and recovery - and even then it settles
 as reconciliation, not as a commit.
 
-Admission is by `(intentId, requestId)`, not just by operation name, and the ledger's **current**
-state and version decide legality - never a version remembered at dispatch time, because recovery
-advances the version and is exactly the event degraded mode outlives.
+Outstanding identity is `intentId`; `requestId` is correlation metadata only. The ledger's
+**current** state and version decide legality - never a version remembered at dispatch time,
+because recovery advances the version and is exactly the event degraded mode outlives.
 
 Identity-keyed outstanding entries, checked against the row, are what stops an allowed operation
 name from smuggling in new work.
@@ -128,9 +145,11 @@ The path is:
 DEGRADED → ACQUIRING → RECOVERING → READY + HEALTHY
 ```
 
-The old store is closed, a new store is opened, integrity is verified, and recovery runs once.
-Any in-flight drain must settle first. There is no automatic reacquisition and no recovery-free
-return to service.
+The old listeners are unbound and the old store is closed before the replacement store is
+opened; integrity is then verified and recovery runs once. If close is requested during that
+cleanup, no replacement is opened. There is no automatic reacquisition and no recovery-free
+return to service. Reacquisition remains ungated on an outstanding dispatch drain for the reason
+in §2a.
 
 ### 6. Startup references the real ledger pipeline
 

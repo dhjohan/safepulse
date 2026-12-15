@@ -1,503 +1,260 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-13 (amendments only — see "Current state" below)
-**Main:** `1e800d5` (PR #28)
-**Active branch:** none
+**Last updated:** 2026-12-14, after the PR #37 audit and the corrective rewrite on
+`fix/daemon-lifecycle-correctness` (uncommitted at handoff time).
 
-> **Current state.** Sections above "Current state" were written up to PR #17 and kept
-> as the historical log they are. Read this section first; do not treat the stale
-> "Next steps" and "Stop gate" text further down as current. They describe a ledger that
-> was unbuilt at the time. The ledger now exists, and its storage, ownership, migration,
-> and crash-window core is merged and green.
+**Merged `main` tip:** `74cb779` (PR #37). Remote `main` is identical; no open PRs.
+**Active branch:** `fix/daemon-lifecycle-correctness` — same HEAD as `main`, plus a large
+**uncommitted** corrective diff (see "Uncommitted work" below). Do not start from `main`
+and rediscover it; review the working tree first.
 
-## Status snapshot
+> This file was fully rewritten at the daemon-lifecycle handoff. The pre-daemon history is
+> compressed into "Merged history"; the per-PR detail lives in git log and
+> `docs/deferred-findings.md`.
 
-| Area                                                        | State                     |
-| :---------------------------------------------------------- | :------------------------ |
-| Repository hardening                                        | Done and merged           |
-| Public governance                                           | Done and merged           |
-| Node/TypeScript vertical slice                              | Done and merged           |
-| Intent schema and state machine                             | Done and merged in PR #6  |
-| Deterministic fingerprinting and redaction                  | Done and merged in PR #7  |
-| Project status documentation                                | Done and merged in PR #8  |
-| Intent collision and reconciliation safety remediation      | Done and merged in PR #9  |
-| Fingerprint redaction hardening                             | Done and merged in PR #11 |
-| Fingerprint normalization hardening                         | Done and merged in PR #12 |
-| Mutation classification and request corpus                  | Done and merged in PR #13 |
-| Ledger storage contract                                     | Done and merged in PR #15 |
-| Ledger SQLite storage core                                  | Done and merged in PR #16 |
-| Ledger integrity and retention fixes                        | Done and merged in PR #17 |
-| Ledger crash-window and recovery hardening                  | Done in PR #18            |
-| _Rows below: PR #17-era log, superseded by "Current state"_ | _See above_               |
-| CLI/MCP/HTTP interceptors                                   | Not started               |
-| Reconcilers                                                 | Not started               |
-| Sandbox anti-bypass profiles                                | Not started               |
-| Daemon coordinator (E2)                                     | Not started               |
+---
 
-## Current state
+## 1. What SafePulse is
 
-### Merged and green
+A local side-effect intent ledger and unknown-outcome reconciliation proxy for autonomous
+coding/operations agents. Pre-alpha, Apache-2.0, Node.js + TypeScript, Windows-first with
+portable Unix/macOS abstractions. `README.md` has the full pitch and safety properties.
 
-| Area                                              | Status                    |
-| :------------------------------------------------ | :------------------------ |
-| Repository hardening and governance               | Merged                    |
-| Intent schema and state machine                   | Merged                    |
-| Fingerprint, redaction, normalization, corpus     | Merged                    |
-| Ledger storage contract, SQLite core              | Merged (PRs #15–#16)      |
-| Integrity, retention, tombstones, migrations v2–3 | Merged (PRs #17, #21–#23) |
-| Crash windows, contention, recovery               | Merged (PRs #18–#20)      |
-| Exclusive ownership, process identity, schema v5  | Merged (PRs #24–#28)      |
-| Daemon contract and ADRs 0004/0005                | Merged (PR #24), unbuilt  |
+Core invariants (never violate, never "fix" by loosening):
 
-Test counts on `main` at `1e800d5`: **322 unit, 109 integration, 33 recovery**.
+- An interrupted/unfinished dispatch is `UNKNOWN_OUTCOME`, never "unsent".
+- Unknown/ambiguous is never permission; a timeout means outcome unknown.
+- Reconciliation probes are read-only; inconclusive/unauthorized/rate-limited/offline
+  probes never prove absence.
+- Redact secrets before persistence; never write credentials, raw auth headers, cookies,
+  or connection-string passwords to the ledger or logs.
+- Persist and fsync an intent **before** any mutating dispatch.
+- Agent dispatch APIs stay separate from operator-only resolution/admin APIs.
 
-### What does not exist yet
+## 2. Package layout
 
-`@safepulse/daemon`. No coordinator, no lifecycle states, no IPC, no listeners, no
-credentials, no dispatch, no reconcilers, no interception. `docs/contracts/daemon-v1.md`
-specifies these; nothing implements them.
+| Package                  | Export surface                                   | Role                                                                                                                                                                                                                                                                      |
+| :----------------------- | :----------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@safepulse/schema`      | `.` (pure)                                       | Frozen intent records, state machine, evidence, errors, JSON Schema. No Node I/O/time/random/network/process/fs/env in `src`. Generated contracts in `packages/schema/contracts` — never hand-edit; regenerate with `pnpm --filter @safepulse/schema contracts:generate`. |
+| `@safepulse/fingerprint` | `.` (pure) + `./node` (only Node digest adapter) | Canonicalization (RFC 8785), redaction, classification, salted-HMAC equality. Machine salt is **injected by callers**, never read from env/fs inside the package.                                                                                                         |
+| `@safepulse/ledger`      | `.` (pure contract) + `./node` (better-sqlite3)  | Durable SQLite WAL intent ledger: storage, exclusive ownership + fencing (`process_key`, schema v5), integrity, retention/tombstones, migrations v1–v5 (frozen, SHA-256 guarded), crash-window recovery.                                                                  |
+| `@safepulse/daemon`      | `.` (pure) + `./node`                            | Coordinator lifecycle state machine (pure reducer), outstanding-dispatch set, Node store facade. **No IPC/listeners yet** — E3.                                                                                                                                           |
+| `@safepulse/core`        | `.`                                              | Vestigial (finding D-6); do not build on it.                                                                                                                                                                                                                              |
 
-### Ownership: the D-7 deferral is closed
+Purity guard: import-graph walk from each package's `src/index.ts` (comments stripped, no
+allowlist), enforced by `purity.test.ts` in each package. Only `*/node` subpaths may import
+Node built-ins.
 
-D-7 ("recovery assumes a single owner, nothing enforces it") is **closed** and moved to
-the Closed table in `docs/deferred-findings.md`. Enforcement lives at the storage
-boundary rather than only in the daemon, which was the stated fix:
+## 3. Merged history (PRs #1–#37, all on `main`)
 
-- `BEGIN IMMEDIATE` acquisition before migrations;
-- fencing at transaction start, at long-sweep checkpoints, and before commit;
-- process identity (`process_key`, schema version 5) so two processes sharing an
-  `ownerId` are still two owners;
-- member connections that can neither renew, release, nor recover;
-- cross-process contention suite plus a two-process refusal test.
+- **Phase 0 / foundations:** repo hardening, governance, workflows (SHA-pinned actions),
+  gitleaks/pre-commit; schema + state machine; fingerprint (redaction/normalization/
+  classification/corpus).
+- **Ledger (#15–#23):** storage contract, SQLite core, integrity, retention + tombstones
+  (migrations v2–v3), crash windows with real subprocess kills, supersession-chain
+  validation, compacted-record handling.
+- **Ownership (#24–#31):** ADRs 0004/0005/0007 docs; exclusive ownership enforced in SQLite
+  (fence at start + checkpoints + pre-commit); process identity as schema v5 (v4 frozen);
+  migrations frozen with SHA-256; renewal published only after commit via `afterCommit`;
+  degraded settlement refused by fence with `E_LEDGER_OWNERSHIP_LOST` passthrough.
+- **Daemon (#32–#37):** lifecycle decisions (ADR 0006), daemon package scaffold with
+  purity guard (#34), lifecycle-model remediations (#35–#37 merged as `74cb779`).
 
-Remaining open deferrals are D-1 through D-4, D-6, and D-8. None blocks the daemon.
+Current test counts on the working tree (gate run 2026-12-14, all green): **386 unit,
+134 integration, 33 recovery**; daemon src alone: 58 tests across 4 files.
 
-### Next step, and the gate on it
+## 4. Uncommitted work — PR #37 audit corrective rewrite
 
-The next step is **E2 — daemon coordinator lifecycle**, and it is _not_ started. It
-requires explicit approval of the scope, recorded in `docs/contracts/daemon-v1.md`:
+Branch `fix/daemon-lifecycle-correctness` (HEAD `74cb779`) has an uncommitted diff touching
+only:
 
-> **In scope:** `@safepulse/daemon` (pure root + `/node`); lifecycle states
-> `CREATED → ACQUIRING → RECOVERING → READY`, `QUIESCING`, `DEGRADED`, `STOPPING`,
-> `STOPPED`; outstanding-dispatch tracking; quiescence that admits
-> `commitDispatchedIntent` and `markUnknownOutcome` for already-outstanding intents
-> while refusing new work; ownership loss → `DEGRADED` with operator-only
-> reacquisition; a failing quiescence-deadlock test written first.
->
-> **Out of scope:** IPC transport, listeners, credentials, dispatch,
-> reconcilers, interception, service installation, and retention at startup.
-
-The E2 ADRs (`0004-exclusive-ownership`, `0005-local-ipc-boundary`) were written by this
-project and not externally reviewed. E2 is the first PR where they meet implementation,
-so expect to revise them.
-
-## What is done
-
-### Repository baseline
-
-- Public repository initialized with Apache-2.0.
-- GitHub protections enabled:
-  - Secret scanning
-  - Secret-scanning push protection
-  - Private vulnerability reporting
-  - Dependabot vulnerability alerts and security updates
-  - GitHub Actions SHA-pinning requirement
-- Governance files present:
-  - `LICENSE`
-  - `SECURITY.md`
-  - `.github/CODEOWNERS`
-  - `.github/PULL_REQUEST_TEMPLATE.md`
-  - `.github/dependabot.yml`
-- Hardened workflows present:
-  - `.github/workflows/security.yml`
-  - `.github/workflows/quality.yml`
-- Repository hygiene and checks present:
-  - `.gitleaks.toml`
-  - `.pre-commit-config.yaml`
-  - `.gitignore`
-  - `.editorconfig`
-  - `.prettierignore`
-
-### Toolchain
-
-- Node.js:
-  - CI target: `v22.24.0`
-  - Local compatibility range: `>=22.13.0 <23`
-- pnpm:
-  - Pinned: `12.29.0`
-- TypeScript:
-  - Pinned: `5.9.3`
-- Lint:
-  - ESLint: `10.16.0`
-  - `@eslint/js`: `10.0.1`
-  - `typescript-eslint`: `8.74.0`
-  - `eslint-config-prettier`: `10.1.9`
-- Formatting:
-  - Prettier: `3.10.2`
-- Tests:
-  - Vitest: `5.1.2`
-
-### Packages
-
-| Package                  | Purpose                                                    |
-| :----------------------- | :--------------------------------------------------------- |
-| `@safepulse/core`        | Minimal workspace/package sanity boundary                  |
-| `@safepulse/schema`      | Frozen intent records, state transitions, evidence, errors |
-| `@safepulse/fingerprint` | Pure canonicalization, redaction, HMAC equality, digesting |
-
-### Current test state
-
-```text
-pnpm test
-=> 16 test files passed
-=> 269 tests passed
-
-pnpm run test:integration
-=> 4 integration test files passed
-=> 19 integration tests passed
+```
+docs/adr/0006-daemon-lifecycle.md
+docs/contracts/daemon-v1.md
+packages/daemon/src/index.ts
+packages/daemon/src/lifecycle-model.ts
+packages/daemon/src/lifecycle-model.remediation.test.ts
+packages/daemon/src/lifecycle-model.test.ts
+packages/daemon/src/lifecycle-types.ts
+packages/daemon/test/integration/exports.test.ts
 ```
 
-### Current CI state
+**Why:** audit of merged PR #37 found 5 blocking findings, all fixed here:
 
-Latest merged work (PR #9) passed:
+1. Failed reacquisition after `open-succeeded` returned `READY+HEALTHY` with no store and
+   admitted mutations/heartbeat.
+2. `STOPPED` was reopenable — a full reacquisition chain from `STOPPED` reached
+   `READY/HEALTHY`.
+3. Close was request-based, not completion-based — repeated closes, unsolicited
+   `store-closed`, duplicate `shutdown-completed` produced false terminal states.
+4. Close during `ACQUIRING` leaked store+lease; no attempt correlation (stale attempt-1
+   `open-succeeded` accepted as attempt-2's open).
+5. Recovery was not identity-reconciled — anonymous `dispatch-settled`, empty recovery +
+   2 settlements drained the set, `recovered` was overwritten, out-of-band recovery accepted
+   mid-`QUIESCING` with outstanding work.
 
-```text
-Quality (ubuntu-latest)         pass
-Quality (windows-latest)        pass
-Dependency audit                pass
-Dependency review               pass
-Secret scan                     pass
-Analyze (actions)               pass
-Analyze (javascript-typescript) pass
-CodeQL                          pass
-```
+Plus: no listener-unbind on bind failure (E3 blocker), reacquire emitted `close-store` for a
+nonexistent store, `initialState` unexported, dead `StoreOrigin`, stale `admit` doc, and a
+"exhaustive" matrix test that omitted `runRecovery` from `DAEMON_ACTIONS`.
 
-## Key decisions and why
+**The corrected model** (`lifecycle-model.ts`, rewritten):
 
-### 1. Pure packages, explicit Node boundary
+- `CoordinatorState = { lifecycle, health, schemaVersion, outstanding: readonly OutstandingEntry[], store, listeners, heartbeat, attempt, recovery, divergence, nextAttemptId }`.
+- Monotonic `attemptId`/`recoveryId` on every async event **and** effect; stale success =
+  clean up (close/unbind/stop), stale failure = inert; attempt stays through cleanup so
+  admission can't race a retry.
+- Resource state machines: store `NONE|OPENING|OPEN|CLOSING{reason, closeFailed}`, listeners
+  `NONE|BINDING|BOUND|UNBINDING`, heartbeat `STOPPED|STARTING|RUNNING`. `STOPPED` reachable
+  only when all terminal; absorbing in every field, zero effects.
+- Completion-based teardown: `store-closed`/`listeners-unbound`/`store-close-failed` are the
+  only completions; failed close retried only by explicit `close-requested`.
+- Outstanding keyed by `intentId` (`requestId` correlation-only); `dispatch-settled{intentId}`
+  removes exactly one; recovery partitions reported ids into matched (settled one-by-one via
+  `settle-recovered-intent`/`recovered-intent-settled`) vs unmatched → `divergence`, never
+  overwritten.
+- Operator recovery: `recovery-requested` (QUIESCING+HEALTHY+drained+store OPEN+no recovery
+  in flight) → `run-recovery{id}` → `recovery-completed-with{id}` / `recovery-failed{id}`.
+- `coordinatorContext(state)` derives context from state (single source of truth).
+- Pending recovered-intent settlements survive `resume`/`shutdown-requested` so drains can
+  finish; attempt recovery is reset on reacquisition.
 
-`packages/schema` and the root `packages/fingerprint` export are pure:
+**API:** `initialState()`, `transition(state, event) → {state, effects}`,
+`admit(action, ctx)`, `projectStatus(state)`, `coordinatorContext(state, outstandingTarget?)`,
+`isDrained(state)`. `DAEMON_EVENTS` = 30 event shapes; `DAEMON_ACTIONS` = 28 actions.
+Admission matrix test: 3,840 contexts × 28 actions = **107,520 cells**. Bounded state-space
+test: 294 states / 7,409 transitions, asserting terminal/readiness/health/identity
+invariants incl. STOPPED absorption.
 
-- No Node built-ins in production source
-- No filesystem access
-- No process access
-- No clock or randomness
-- No network access
-- No environment access
+**Verification (all green on the final tree):** `git diff --check`, `pnpm format:check`,
+`pnpm lint`, `pnpm typecheck`, `pnpm test` (386), `pnpm run build`, `pnpm run test:integration`
+(134), `pnpm run test:recovery` (33), `pnpm audit --audit-level=high` (clean), pre-commit
+(exit 0), gitleaks (no leaks), actionlint both workflows (pass). Independent probe
+`C:/tmp/sp-arch/probe-corrected-model.mjs` against built `dist/`: all passed.
 
-The Node-specific digest logic is isolated to:
+**Next action on this branch:** user review → commit (Conventional Commit, e.g.
+`fix(daemon): correlate attempt/resource lifecycle events and completion-based teardown`)
+→ push → PR with finding-by-finding disposition + probe output + gate output. **Commit/push
+requires explicit user approval.**
 
-```text
-@safepulse/fingerprint/node
-```
+## 5. Roadmap and what is next
 
-Why: this keeps safety-critical canonicalization and redaction logic portable and makes the cryptographic boundary explicit.
+Phase plan (each step needs approval; one branch/PR per step):
 
-### 2. Injectable machine salt
+- **E2 — daemon coordinator lifecycle.** Steps 1–3 merged (#32–#37 + corrective PR above).
+  **Step 4 is next and currently blocked** until the corrective PR is reviewed/merged:
+  daemon acceptance surface against the real ledger — fixture
+  `packages/daemon/test/support/fixture.ts`, red-first quiescence tests
+  `packages/daemon/test/integration/quiescence-lifecycle.test.ts`, per
+  `docs/contracts/daemon-v1.md` "Required tests" items 1–29 (quiescence, degradation,
+  outstanding set, shutdown, attempt/resource races). Then Steps 5–7.
+- **E3 — local IPC transport** (named pipe on Windows, Unix socket POSIX; no TCP; 256 KiB
+  framing; credentials). Listener cleanup correctness is already modeled; E3 is out of
+  current scope.
+- **E4 — crash/race matrix through IPC.** **STOP after E4.**
+- Later (not started, need approval): MCP/CLI/HTTP interception, reconcilers, sandbox
+  anti-bypass, operator TUI.
 
-Fingerprint production code never reads:
+## 6. Key decisions (do not relitigate without a new ADR)
 
-- `process.env`
-- Files
-- OS keychain material
+See `docs/adr/0001–0007`. The load-bearing ones:
 
-Callers inject:
+- `node:sqlite` rejected; `better-sqlite3@13.2.0` (verified registry/license).
+- Ownership enforced **inside SQLite**, not only in the daemon (D-7 closed): `BEGIN
+IMMEDIATE` acquisition, fencing at start/checkpoints/pre-commit, `process_key` per
+  process (schema v5), member connections can't renew/release/recover.
+- Lease belongs to the process (generations); renewal published only after commit
+  (`afterCommit`); ledger owns the fence, daemon owns the heartbeat cadence (TTL 15 s,
+  heartbeat 5 s).
+- Two facades, no role parameter (ADR 0007); `createCoordinator`/`start` split; lifecycle
+  and health are separate dimensions; shutdown = `STOPPING`; reacquisition is **not**
+  drain-gated (the reacquisition's recovery resolves outstanding dispatches).
+- Outstanding keyed by `intentId`; quiescence must permit settlement of outstanding work;
+  degraded settlement attempted, fails with `E_LEDGER_OWNERSHIP_LOST` unchanged.
+- Timeout = `E_DAEMON_OUTCOME_UNKNOWN`.
+- Daemon is its own package, pure root + `/node` (ADR 0007); E2 adds no network/pipe/fs
+  surface beyond `@safepulse/ledger/node`.
 
-- A digest provider
-- A `Uint8Array` machine salt
+## 7. Working rules (from AGENTS.md — binding)
 
-Why: the pure package must remain free of host secrets. Later daemon work should own OS-keychain or configuration salt retrieval.
+- Never commit directly to `main`; one `chore/|feat/|fix/|sec/` branch per task; atomic
+  Conventional Commits; inspect `git status`/`git diff` before staging; no force-push, no
+  amending pushed commits; `main` fast-forward only.
+- No `@ts-ignore`, `type: ignore`, `eslint-disable`, swallowed exceptions, weakened tests,
+  `--no-verify`, scanner bypasses, broad secret allowlists, unverified-registry deps, or
+  mutable action tags. ESLint bans include `TSAnyKeyword`, `require`, `ThrowStatement` in
+  `packages/ledger/src/node`, and several `no-unnecessary-*` rules. Fix the underlying
+  issue.
+- State-machine changes must update transition-matrix tests and `docs/contracts/intent-v1.md`
+  in the same change.
+- Never hand-edit generated files (`*/dist`, lockfiles, `packages/schema/contracts`).
+- Redact before persistence; intent fsynced before mutating dispatch.
 
-### 3. Redaction before canonicalization
+## 8. Environment quirks (this Windows box)
 
-Fingerprint order is:
+- Node `v22.17.0` local (engines `>=22.13.0 <23`); pnpm pinned `12.29.0` via Corepack.
+  **Launcher** (required — direct `corepack pnpm` fails here):
+  ```sh
+  export COREPACK_HOME="$PWD/.tools/corepack"
+  export COREPACK_ENABLE_DOWNLOAD_PROMPT='0'
+  export PATH="$PWD/.tools/corepack/v1/pnpm/12.29.0:$PATH"
+  ```
+- `/tmp` is unreliable on this machine — write scratch/probes to **`C:/tmp/`**
+  (e.g. `C:/tmp/sp-arch/`). Probes import from `packages/daemon/dist/`, so rebuild before
+  probing; beware stale `dist/` after a failed build.
+- Python venv exists for pre-commit (`.venv`); Go is available for gitleaks/actionlint
+  (`go run ...@version`).
+- GitHub DNS can transiently fail — retry `git`/`gh` network ops.
+- Patch traps already hit: identifier min length 8; `PRAGMA max_page_count` is
+  per-connection; superseding intent cannot predate authorization; Windows `SIGKILL` =
+  non-zero exit; Windows temp cleanup `maxRetries`; POSIX uppercase-temp-path trap.
+- `test.fails` (vitest) exists and is self-enforcing, but only for landing a test that
+  needs a later step — never merge red CI.
 
-```text
-normalize
-  -> redact
-  -> canonicalize
-  -> digest
-```
-
-Why: the digest must not leak plaintext secrets through canonicalized metadata, logs, fixtures, or ledger output.
-
-### 4. HMAC is for equality, not authentication
-
-Detected secrets become salted HMAC markers.
-
-Why: HMAC markers preserve equality checks without persisting secret values. They do not prove a credential was valid and do not authorize retries.
-
-### 5. Failure-closed fingerprint boundaries
-
-Fingerprinting rejects:
-
-- Missing salt/provider when a secret is detected
-- Unsupported payload shapes
-- Cyclic values
-- Unsafe object keys
-- Oversized canonical payloads
-- Excessive redactions
-
-Why: the package is a security boundary and must not silently downgrade redaction or hashing.
-
-### 6. Frozen intent state semantics
-
-The intent state machine intentionally prevents:
-
-- Silent retry from `UNKNOWN_OUTCOME`
-- `UNKNOWN_OUTCOME -> COMMITTED`
-- `UNKNOWN_OUTCOME -> DISPATCHED`
-- `DISPATCHED -> FAILED_SAFE`
-- Terminal-state transitions
-
-Why: SafePulse must never assume an ambiguous external mutation did not happen.
-
-### 6a. Matrix legality is necessary but never sufficient (PR #9)
-
-The generic outcome-setting transition API was removed after review found
-that a legal matrix pair could be applied without the evidence, dispatch
-metadata, or operator resolution its semantics require.
-
-SafePulse semantics now live in named operations only, and both the current and
-resulting records are revalidated:
-
-- Collision is per target. A committed target always blocks; aborted and
-  reconciled-absent targets require a valid retry authorization because
-  abortion never proves absence.
-- Conclusive evidence must match the target anchor exactly and must not predate
-  dispatch or unknown-outcome recovery.
-- `HUMAN_RESOLVED` is the sole aggregate override and cannot hide committed
-  targets.
-
-Why: a caller should never be able to settle an external mutation's outcome
-with nothing but a state pair.
-
-### 7. Classification is a separate contract from fingerprinting
-
-Fingerprinting v1 canonicalizes and redacts; it deliberately does not classify
-operations. Classification lives in `docs/contracts/classification-v1.md` and
-was added in PR #13, after redaction and normalization were hardened.
-
-Why: canonicalization and redaction must be deterministic and stable before a
-classifier consumes them, so a redaction gap would otherwise become a
-classification bug. Classification is also inert by design: it is not wired into
-dispatch, replay, or retry paths, and it never grants permission.
-
-### 8. No new runtime dependency in Step 3A
-
-`zod@4.6.7` remains the only runtime validation dependency and was added during the intent schema phase.
-
-Why: Step 3A did not need another runtime dependency, and every dependency addition requires registry, maintainer history, license, and release-age verification.
-
-### 8a. Unknown is ambiguous, and ambiguity is not permission (PR #13)
-
-Classification grants a class only when exactly one rule describes a request.
-Anything unmodelled, unparsed, or execution-shaped is `ambiguous`.
-
-Why: a permission-looking default is the dangerous default. `ambiguous` is not
-an error and not a green light; it means a human decision or a trusted parser is
-required. The corpus conformance suite enforces that every allow rule carries a
-negative near miss, so a rule cannot quietly lose its adversarial counterpart.
-
-### 9. Corepack launcher workaround preserved
-
-Do not replace the existing Corepack setup with direct `corepack pnpm ...` invocation on this environment.
-
-Windows PowerShell:
-
-```powershell
-$env:COREPACK_HOME = Join-Path $PWD '.tools/corepack'
-$env:COREPACK_ENABLE_DOWNLOAD_PROMPT = '0'
-corepack install
-$pnpmPackage = Join-Path $env:COREPACK_HOME 'v1\pnpm\12.29.0'
-$env:PATH = "$pnpmPackage;$env:PATH"
-```
-
-POSIX:
+## 9. Full verification gate (run before completing any change)
 
 ```sh
-export COREPACK_HOME="$PWD/.tools/corepack"
-export COREPACK_ENABLE_DOWNLOAD_PROMPT='0'
-corepack install
-export PATH="$COREPACK_HOME/v1/pnpm/12.29.0:$PATH"
-```
-
-Why: this environment’s installed Corepack cannot directly launch the newer pnpm `.mjs` package path. The existing workaround keeps live pnpm binaries under `.tools/`.
-
-## Known issues
-
-### Fingerprint review findings — all closed
-
-Architecture review of PR #7 produced five security-relevant findings. All five
-are now fixed, and each shipped with conformance tests rather than a suppression:
-
-1. **Credential field names** — closed in PR #11. `token`, `refreshToken`,
-   `idToken`, `secretAccessKey`, `awsSecretAccessKey`, `awsSessionToken`,
-   `x-amz-security-token`, `x-goog-api-key`, and signing parameters are now
-   redacted. Matching is exact after normalization, so `tokenCount`,
-   `tokenizer`, and `secretary` remain untouched.
-2. **URL sanitization** — closed in PR #11. Username-only userinfo is no longer
-   treated as a password, credential and token-shaped query parameters are
-   redacted, and a sanitized URL is verified before it is returned. When no
-   secret-free representation can be proven, the readable URL is dropped
-   entirely.
-3. **Digest provider output** — closed in PR #11. HMAC and payload digest output
-   must be lowercase 64-character hex; a throwing provider becomes a bounded
-   structured error.
-4. **CLI normalization** — closed in PR #12. Flag case is preserved, unsafe
-   property names fail closed instead of throwing, `--` ends option parsing, and
-   a dash followed by a digit is a negative value. Canonical byte limits are
-   enforced while emitting.
-5. **RFC reference** — closed in PR #12. Canonicalization is documented as RFC 8785.
-
-### Open Dependabot PRs — closed after review
-
-PR #4 (`@types/node` 26.6.11) and PR #5 (TypeScript 6.0.3) were closed rather than
-merged. `@types/node@26.x` is a Node 26-era type package while the project
-targets Node 22, so it can hide incompatibilities at the type level. TypeScript
-6.0.3 fails the Quality workflow because `typescript-eslint@8.74.0` predates it.
-
-A move to Node 26 types or TypeScript 6 should be a deliberate, separately
-approved toolchain change, not a Dependabot bump. Consider configuring Dependabot
-to offer the 22.x types line.
-
-### Remaining classification limitations
-
-Mutation classification is deliberately conservative. These limits are documented
-in `docs/contracts/classification-v1.md` and are not defects:
-
-- The trusted HTTP host list is narrow. Hosts with non-standard conventions
-  (Slack's POST-for-reads, model APIs, payment and issue-tracker APIs) are
-  excluded and default to ambiguous rather than misclassified.
-- The blanket rule that GET on a trusted host is a read assumes that host exposes
-  no state-changing GET routes. The correct fix for such a host is a per-route
-  rule, and that limitation is documented.
-- No SQL, GraphQL, or shell grammar is parsed. Those inputs stay ambiguous.
-- Only `gh`, `git`, `kubectl`, `npm`, `pnpm`, `pip`, and `docker` are modelled.
-  Any other executable is ambiguous.
-- MCP classification requires a caller-supplied manifest. There is no on-disk or
-  environment-loaded manifest in the pure package, by design.
-- TypeScript `6.0.3` must be checked against `typescript-eslint@8.74.0` peer support before any merge.
-
-### Initial remote CI failure was fixed
-
-The first Step 3A remote run failed because ESLint’s typed project service could not resolve `@safepulse/schema` types from the fingerprint integration test.
-
-The fix added a workspace type mapping in:
-
-```text
-packages/fingerprint/tsconfig.json
-```
-
-Future rule: cross-package test imports may need explicit TypeScript path mappings. Runtime still resolves to built workspace output. Do not work around future failures with lint suppressions.
-
-### Corepack direct launcher issue
-
-Direct `corepack pnpm ...` invocation can fail in this environment. Keep the verified launcher setup above.
-
-### No sandbox enforcement yet
-
-SafePulse currently does not provide OS-level anti-bypass. PATH shims and proxy configuration are not yet equivalent to enforced sandbox isolation.
-
-### No persistence yet
-
-There is currently no:
-
-- SQLite ledger
-- Durable fsync proof
-- Daemon crash recovery
-- IPC authorization
-- Ledger retention
-- Ledger backup workflow
-
-## Next steps
-
-The request-semantics phase is complete: the intent contract, redaction,
-normalization, and classification are all merged and covered.
-
-### Immediate next step
-
-Plan the durable storage layer, and start it only after explicit approval.
-
-Recommended branch:
-
-```text
-feat/ledger-durable-intents
-```
-
-Required scope, in this order:
-
-- SQLite WAL schema for intent records, targets, evidence, and resolutions
-- Write-ahead intent persistence with fsync before any mutating dispatch
-- Atomic natural-key collision checks, so two agents cannot both dispatch the
-  same real-world object
-- Atomic one-time retry-grant consumption, so one authorization cannot license
-  two intents
-- Startup crash-recovery sweep that promotes unfinished intents to
-  `UNKNOWN_OUTCOME`, never to unsent
-- Retention and tombstones
-
-Non-negotiable invariants, carried over from the intent contract:
-
-- An interrupted or unfinished dispatch is `UNKNOWN_OUTCOME`, never unsent
-- Reconciliation probes stay read-only, and inconclusive probes never prove
-  absence
-- Abortion never proves absence, and arbitration of a collision requires explicit
-  operator authorization
-- Crash-window and fault-injection coverage is part of the work, not an
-  afterthought
-
-### After the ledger
-
-Then, each separately approved:
-
-- MCP and CLI interception surfaces
-- HTTP(S) egress proxy
-- GitHub, Git, and Kubernetes reconcilers
-- Operator resolution and administration API, kept separate from agent dispatch
-- Sandbox integration and anti-bypass profiles
-
-### Explicitly not next
-
-Do **not** start these without further approval:
-
-- MCP interception
-- CLI shims
-- HTTP proxy
-- GitHub/Git/Kubernetes reconcilers
-- Sandbox profiles
-- OS keychain integration
-- Daemon IPC
-- TUI/operator approval flow
-
-## Standard verification
-
-Before completing any future PR, run all existing checks from the repository root after the Corepack launcher setup:
-
-```sh
+git diff --check
 pnpm install --frozen-lockfile
-pnpm run format:check
-pnpm run lint
-pnpm run typecheck
+pnpm format:check
+pnpm lint
+pnpm typecheck
 pnpm test
 pnpm run build
 pnpm run test:integration
+pnpm run test:recovery        # vitest.recovery.config.ts, retry:0, 180s
 pnpm audit --audit-level=high
-git diff --check
 python -m pre_commit run --all-files
 go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --config .gitleaks.toml --redact --log-opts="--all" .
 go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/security.yml
 go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/quality.yml
 ```
 
-Do not weaken checks to make CI green.
+Record actual observed output in the PR/completion report. Windows + Ubuntu CI must both
+pass.
 
-## Stop gate
+## 10. Open deferred findings (`docs/deferred-findings.md` — do not delete, move to Closed)
 
-The repository is in a clean stopping state after PR #28. The ledger's storage,
-ownership, migration, and recovery core is complete and green; the only remaining
-defects are the documented open deferrals.
+- **D-1** ledger stricter than intent contract on `UNKNOWN_OUTCOME`/`NEEDS_HUMAN_RESOLUTION`
+  (`claims.ts` `claimDispositionFor` vs `intent-v1.md`); product decision, needs matrix +
+  contract change together.
+- **D-2** `supersededByIntentId` permanently null (reserved field).
+- **D-3** `@safepulse/ledger` pure root still installs `better-sqlite3` (package split needed).
+- **D-4** `ledger_events` audit log grows without bound.
+- **D-6** `@safepulse/core` vestigial.
+- **D-8** disk-capacity/power-loss/real-commit-fault coverage gaps (needs injectable fault
+  point / bounded fs in CI).
+- C-1…C-10 are corrections-to-earlier-findings (all resolved); D-5, D-7 closed.
 
-Do not begin the daemon coordinator (E2) or any later implementation step without
-explicit user approval. E3 (IPC transport) and E4 (crash matrix through IPC) follow,
-and each needs its own approval.
+## 11. Daemon error codes
+
+`E_LEDGER_OWNERSHIP_HELD`, `E_LEDGER_OWNERSHIP_LOST`, `E_LEDGER_RECOVERY_REQUIRED`,
+`E_DAEMON_NOT_READY`, `E_DAEMON_ALREADY_RUNNING`, `E_DAEMON_UNAUTHORIZED`,
+`E_DAEMON_PROTOCOL`, `E_DAEMON_OVERLOADED`, `E_DAEMON_DISPATCHES_OUTSTANDING`,
+`E_DAEMON_OPERATION_NOT_FOUND`, `E_DAEMON_SETTLEMENT_NOT_OUTSTANDING`, `E_DAEMON_CONFIG`,
+`E_DAEMON_INVARIANT`, `E_DAEMON_DRAIN_ABANDONED`, `E_DAEMON_OUTCOME_UNKNOWN`.
+
+## 12. Stop gate
+
+The corrective lifecycle PR is implemented and fully green but **uncommitted and unpushed**;
+review and merge it before E2 Step 4. Do not begin E2 Step 4, E3, E4, or any interception/
+reconciler/sandbox work without explicit approval of that step. Stop after E4.
