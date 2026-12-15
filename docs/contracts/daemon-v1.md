@@ -63,15 +63,37 @@ half-recovered paths such as `ACQUIRING → DEGRADED → RECOVERING`, which have
 `RECOVERING` during quiescence is different in kind: it is an explicit operator-requested
 recovery, not a startup phase. Its admission rule is given below.
 
-| Lifecycle/phase | Reads   | Mutations       | Notes                                 |
-| :-------------- | :------ | :-------------- | :------------------------------------ |
-| `CREATED`       | no      | no              | before ownership                      |
-| `ACQUIRING`     | no      | no              | startup phase: open and migrate       |
-| `RECOVERING`    | limited | no              | startup phase: integrity and recovery |
-| `READY`         | yes     | yes, if healthy | normal operation                      |
-| `QUIESCING`     | yes     | settlement only | new work refused                      |
-| `STOPPING`      | no      | settlement only | draining and closing                  |
-| `STOPPED`       | no      | no              | terminal                              |
+### Attempt identity and resource completion
+
+Every startup or reacquisition attempt has a coordinator-local monotonic id. Open, recovery,
+listener, and heartbeat effects and their completions carry that id. Operator recovery uses a
+separate recovery id from the same sequence. An event from an old attempt cannot advance a
+replacement attempt.
+
+The store is modeled as `NONE`, `OPENING`, `OPEN`, or `CLOSING`; listeners and heartbeat have
+explicit pending and live states. Admission considers these resource states and whether recovery
+or cleanup is already in flight, rather than treating `startup = IDLE` as sufficient evidence
+that another operation is safe.
+
+A late success creates a cleanup obligation. A late `open-succeeded` emits `close-store` for its
+own attempt id; a late `listeners-bound` is unbound; a late `heartbeat-started` is stopped. Stale
+failures and stale close completions are inert. An `open-failed`, `listeners-bind-failed`, or
+`heartbeat-start-failed` completion is definitive for that resource; a timeout while open is
+still possible is not a definitive `open-failed`.
+
+`READY + HEALTHY` requires an open store, bound listeners, a running heartbeat, and no active
+attempt. A failed attempt sets `DEGRADED`, cleans up every resource it created, and only then
+restores its origin lifecycle. `STOPPED` is absorbing in every field and emits no effects.
+
+| Lifecycle/phase | Reads | Mutations       | Notes                                 |
+| :-------------- | :---- | :-------------- | :------------------------------------ |
+| `CREATED`       | no    | no              | before ownership                      |
+| `ACQUIRING`     | no    | no              | startup phase: open and migrate       |
+| `RECOVERING`    | no    | no              | startup phase: integrity and recovery |
+| `READY`         | yes   | yes, if healthy | normal operation                      |
+| `QUIESCING`     | yes   | settlement only | new work refused                      |
+| `STOPPING`      | no    | settlement only | draining and closing                  |
+| `STOPPED`       | no    | no              | terminal                              |
 
 | Health     | New work | Reads   | Settlement | Reacquisition  |
 | :--------- | :------- | :------ | :--------- | :------------- |
@@ -109,6 +131,17 @@ blocked.
 
 A recovery requested while `READY` is refused. Recovery promotes live work to
 `UNKNOWN_OUTCOME`, so running it during dispatch is indistinguishable from a crash.
+
+Recovery reports _which_ intents it promoted. The coordinator matches those ids against its
+identity-bearing outstanding entries and emits one `settle-recovered-intent` effect per match.
+Each matching `recovered-intent-settled` removes exactly that `intentId`; the count never moves
+wholesale. An id the set cannot match is preserved as divergence, and later recovery does not
+overwrite earlier divergence.
+
+Out-of-band recovery begins with a correlated `recovery-requested` while `QUIESCING`, healthy,
+fully drained, and with no other recovery or resource cleanup in flight. Only the completion
+for that recovery id is accepted. It records evidence without changing the lifecycle, and a
+stale completion cannot replace newer evidence.
 
 ### Degradation and reacquisition
 
@@ -164,9 +197,11 @@ Reacquisition is an explicit operator action, never a timer:
 DEGRADED → ACQUIRING → RECOVERING → READY + HEALTHY
 ```
 
-It closes the old store, opens a new one, verifies integrity, and recovers once. Recovery is
-required and cannot be skipped: a lease that was lost mid-dispatch means the ledger may hold
-records that need promoting, and reacquiring without a sweep would write over live work.
+It unbinds the old listeners and closes the old store before opening a replacement, then
+verifies integrity and recovers once. If close is requested during that cleanup, no replacement
+is opened. Recovery is required and cannot be skipped: a lease that was lost mid-dispatch means
+the ledger may hold records that need promoting, and reacquiring without a sweep would write
+over live work.
 
 A failed reacquisition leaves health `DEGRADED` and restores the previous lifecycle. It never
 reports `READY`, and it never retries automatically.
@@ -190,8 +225,20 @@ of that call and follow acquisition inside it.
 
 `RECOVERING` above is the startup phase during steps 3–4, not a separate lifecycle state.
 
-A failure at any step means: never ready, never bound, close what was opened, and release only
-the lease this process actually owns. Retention never runs at startup.
+A failure at any step means: never ready, no listener left bound, no heartbeat left running,
+close what was opened, and release only the lease this process actually owns. Retention never
+runs at startup. Cleanup is model-enforced through explicit resource states and correlated
+completions, not left as a wrapper convention. The attempt remains present until cleanup has
+finished, so a caller cannot race it with a replacement attempt.
+
+A definitive open failure before a store exists emits no close. A failure after acquisition
+closes that store. A close requested while open is pending waits for the definitive failure or
+late success; the late success is closed by its own attempt id. Listener-bind and heartbeat-start
+failures likewise clear their pending resource before the rest of cleanup proceeds.
+
+Health is proven by `open-succeeded`, because that is the event meaning bootstrap acquired the
+lease. A lease lost during any attempt phase fails and cleans up the attempt. `READY` is never
+published over a lost lease or over a store that has already closed.
 
 Steps 5–6 are deliberately ordered this way: a listener accepting a connection before the
 heartbeat runs would let a caller in while the lease was unrenewed and about to expire, and an
@@ -419,13 +466,16 @@ assumption that outstanding work did not happen, because the outstanding work is
 reason to shut down carefully.
 
 `close` is teardown, not shutdown, and it is available in every lifecycle and health. It is the
-one operation allowed to interrupt a startup attempt, and it is safe because it closes what the
-attempt opened: the failure mode it prevents is a half-open store nobody is tracking, which
-leaks a handle into process exit and surfaces as `EBUSY` on Windows.
+one operation allowed to interrupt a startup attempt. Cancellation waits for the attempt's
+resources: an open still in flight is not falsely recorded as absent, and its late success is
+closed by its own attempt id.
 
-`close` is two phases — `STOPPING`, then `STOPPED` on `store-closed` — so a close that fails
-cannot produce a false terminal state. Closing a coordinator that never opened a store reaches
-`STOPPED` directly. `STOPPED` is absorbing: no event reopens it.
+Close is completion-based. `STOPPING` reaches `STOPPED` only after the store, listeners, and
+heartbeat are terminal. A repeated close while cleanup is pending emits no duplicate effects
+and cannot skip the wait. `store-close-failed` leaves the coordinator `STOPPING`; only an
+explicit later `close` retries that close. Closing a coordinator with no live or pending
+resources reaches `STOPPED` directly. `STOPPED` is absorbing in every field and emits no effects,
+so no reacquisition or late event can reopen it.
 
 Any transition that leaves a drain with work still outstanding emits `resolve-drain-abandoned`,
 and the pending drain resolves with `E_DAEMON_DRAIN_ABANDONED` — never with
@@ -449,7 +499,7 @@ against an in-memory stand-in.
    refuses them for anything else, with `E_DAEMON_NOT_READY`.
 3. `markFailedSafe`, `recordDispatchStart`, and every other mutating operation is refused, with
    the ledger untouched.
-4. Settlement of the last outstanding dispatch permits `RECOVERING`.
+4. Settlement of the last outstanding dispatch permits operator `runRecovery` while quiescing.
 5. Quiescence against an intent that never had a dispatch start is refused with the same code.
 
 **Degradation**
@@ -465,7 +515,8 @@ against an in-memory stand-in.
 
 **Outstanding set**
 
-11. Entries are keyed by `(intentId, requestId)`; a duplicate `requestId` is refused.
+11. Entries are keyed by `intentId` alone; `requestId` is correlation metadata and plays no
+    part in identity — a duplicate `intentId` is refused, a repeated `requestId` is not.
 12. Admission uses the ledger's current state, not a cached version: construct a case where
     recovery advances the version and prove settlement is still evaluated correctly.
 13. The outstanding count survives partial failure - an ambiguous settlement leaves the entry in
@@ -481,6 +532,27 @@ against an in-memory stand-in.
 18. A `shutdown` requested while a startup attempt is in flight is refused with
     `E_DAEMON_ALREADY_RUNNING`; the attempt runs to completion or failure uninterrupted.
 19. `STOPPED` is absorbing; no event reopens it.
+
+**Attempt and resource races**
+
+20. A failed reacquisition after `open-succeeded` restores its origin with `DEGRADED` health and
+    no store, and refuses mutations and heartbeat until a later reacquisition succeeds.
+21. Reacquisition from `STOPPED` is inert, including the complete sequence through
+    `heartbeat-started`.
+22. A repeated close before `store-closed` cannot reach `STOPPED` or emit a duplicate close.
+23. Close while open is pending closes the late open before reaching `STOPPED`; a stale open
+    from an earlier attempt cannot advance its replacement.
+24. Reacquisition emits no replacement open before the old store and listeners are gone, and
+    close during that cleanup suppresses the replacement entirely.
+25. An unsolicited `store-closed` is inert; repeated `shutdown-completed` emits no duplicate
+    close.
+26. Listener-bind and heartbeat-start failures complete cleanup without waiting for a success
+    that will never arrive. Late bind and heartbeat success after close are unbound and stopped.
+27. Recovery settles only matching outstanding `intentId`s, one at a time; empty or unmatched
+    recovery evidence cannot drain work, and divergence survives later recoveries.
+28. Operator recovery requires a correlated request after a completed drain, and a stale
+    completion cannot overwrite newer evidence.
+29. A failed store close remains `STOPPING` and is retried only by an explicit later close.
 
 ## Limits on the daemon's own claims
 
@@ -551,11 +623,12 @@ An **outstanding dispatch** is an intent for which the daemon has recorded a dis
 and for which it has not yet recorded a settlement. Its entry carries:
 
 - `intentId`
-- the dispatch's `requestId`, assigned by the caller and unique per dispatch attempt
-- the `recordVersion` the dispatch start consumed, retained for diagnostics only
+- the dispatch's `requestId`, assigned by the caller as correlation metadata
+- `startedAtMs`, retained for diagnostics only
 
-It is keyed by `(intentId, requestId)`, never by intent alone: a superseding intent may reuse
-the identifier's history, and two generations of one intent cannot both be outstanding.
+It is keyed by `intentId` alone. `INTENT_PREPARED → DISPATCHED` is the only incoming edge to
+`DISPATCHED`, so an intent is dispatched at most once; a retry creates a superseding intent with
+a different id. A repeated `requestId` therefore has no identity significance.
 
 **The coordinator never trusts its own record of the version.** Versions move between dispatch
 start and settlement - recovery in particular advances them, which is exactly the event degraded
@@ -564,7 +637,7 @@ re-reads the record and decides on its **current** state and version. An entry m
 remembered version is not evidence that settlement is legal. The ledger remains the authority on
 both; the outstanding set is only a count of work in flight.
 
-Recording a dispatch start creates an entry, keyed on the `requestId` the caller supplied.
+Recording a dispatch start creates an entry keyed by `intentId`.
 `commitDispatchedIntent` and `markUnknownOutcome` remove the matching entry, on success only. A
 failed or ambiguous settlement leaves the entry in place: the dispatch is still outstanding, and
 a later quiescence must still wait for it.
@@ -577,15 +650,15 @@ The set is coordinator-local, not a second durable dispatch journal. It starts e
 startup, and startup recovery promotes unfinished ledger records instead of pretending the old
 coordinator's in-memory set survived. This version deliberately makes no exactly-once IPC claim.
 
-Because recovery advances `recordVersion`, an entry surviving reacquisition still matches: the
-key is `requestId`, which recovery does not change, and the version is re-read before the
-settlement is admitted. This is why keying on the start-time version would be sufficient only
-until the first recovery, and a permanent defect rather than a subtle one.
+Because recovery advances `recordVersion`, an entry surviving reacquisition still matches by
+`intentId`, and the ledger's current state and version are re-read before settlement is admitted.
+Keying on the start-time version would fail at exactly the recovery boundary it must survive.
 
-Quiescence waits for this set to empty. `shutdown` waits for it to empty. Reacquisition waits
-for it to empty. `DEGRADED` does not empty it: the caller that lost the lease still owes a
-settlement, and the coordinator's job is to let them finish - or, when the fence refuses, to
-keep the entry until reacquisition and recovery have had their say.
+Quiescence waits for this set to empty, and graceful `shutdown` waits for it to empty.
+Reacquisition deliberately does not: a degraded coordinator cannot settle through its revoked
+fence, so its recovery promotes the records instead. `DEGRADED` does not empty the set, and an
+unmatched or ambiguous settlement leaves the entry in place until ordinary settlement or
+identity-matched recovery resolves it.
 
 ## What "never automatically restart" means
 

@@ -24,6 +24,9 @@ export type DaemonStartupPhase =
 /** Lease health: whether this process currently owns the database. */
 export type LeaseHealth = 'HEALTHY' | 'DEGRADED';
 
+/** The store resource phase, exposed to admission so a closed store is never used. */
+export type StorePhase = 'NONE' | 'OPENING' | 'OPEN' | 'CLOSING';
+
 /** The pair a coordinator carries. */
 export interface LifecycleHealth {
   readonly lifecycle: DaemonLifecycle;
@@ -60,10 +63,16 @@ export interface CoordinatorContext {
   readonly lifecycle: DaemonLifecycle;
   readonly startup: DaemonStartupPhase;
   readonly health: LeaseHealth;
+  /** Whether a store exists to serve the operation. */
+  readonly storePhase: StorePhase;
   /** True when the dispatch named by a settlement is currently outstanding. */
   readonly outstandingTarget: boolean;
   /** True when no dispatch is outstanding, so recovery and stopping are permitted. */
   readonly drained: boolean;
+  /** An operator or attempt recovery is still running or awaiting local settlement. */
+  readonly recoveryInFlight: boolean;
+  /** An open, close, bind, unbind, or heartbeat start is still unresolved. */
+  readonly resourceCleanupInFlight: boolean;
 }
 
 /** How a coordinator reached its current state, for diagnostics only. */

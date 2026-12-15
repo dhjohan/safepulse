@@ -34,13 +34,16 @@ function directory(): string {
 
 const ROOT_EXPORTS = [
   'admit',
+  'coordinatorContext',
   'DAEMON_ACTIONS',
   'DAEMON_EVENTS',
   'DAEMON_ERROR_CODES',
   'daemonFailure',
   'daemonOk',
   'createOutstandingSet',
+  'initialState',
   'initialStatus',
+  'projectStatus',
   'transition',
 ] as const;
 
