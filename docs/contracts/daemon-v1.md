@@ -422,10 +422,11 @@ Three deliberate asymmetries:
    safe to ask for.
 
 The settlement rows are further restricted by identity, not just by operation name:
-`commitDispatchedIntent` and `markUnknownOutcome` are admitted only for an `(intentId,
-requestId)` currently in the outstanding set, and the settlement is checked against the
+`commitDispatchedIntent` and `markUnknownOutcome` are admitted only for an `intentId`
+currently in the outstanding set (`requestId` is correlation metadata and plays no part in
+identity), and the settlement is checked against the
 ledger's **current** state and version, never against a version remembered at dispatch time.
-A settlement for anything else is refused with `E_DAEMON_NOT_READY`. Calling an allowed
+A settlement for anything else is refused with `E_DAEMON_SETTLEMENT_NOT_OUTSTANDING`. Calling an allowed
 operation for unrelated work is still new work.
 
 `status` is the exception to the lifecycle table: it is available in every lifecycle and health
@@ -496,7 +497,7 @@ against an in-memory stand-in.
 
 1. An outstanding dispatch does not block `QUIESCING → READY`; a missing one does.
 2. `QUIESCING` admits `commitDispatchedIntent` and `markUnknownOutcome` for a recorded entry and
-   refuses them for anything else, with `E_DAEMON_NOT_READY`.
+   refuses them for anything else, with `E_DAEMON_SETTLEMENT_NOT_OUTSTANDING`.
 3. `markFailedSafe`, `recordDispatchStart`, and every other mutating operation is refused, with
    the ledger untouched.
 4. Settlement of the last outstanding dispatch permits operator `runRecovery` while quiescing.

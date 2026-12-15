@@ -6,6 +6,8 @@
  * remapping one to the other sends an operator to the wrong remediation for their problem.
  */
 
+import type { LedgerError } from '@safepulse/ledger';
+
 export const DAEMON_ERROR_CODES = [
   /** The coordinator is not in a state that admits this operation. */
   'E_DAEMON_NOT_READY',
@@ -50,3 +52,16 @@ export function daemonFailure(
 export function daemonOk<T>(value: T): DaemonResult<T> {
   return { ok: true, value };
 }
+
+/**
+ * The result the node facade returns.
+ *
+ * Refusals raised by the coordinator are `DaemonError`. A ledger operation that the
+ * admission model allowed can still fail at the store, and its `E_LEDGER_*` code travels
+ * through unchanged — an ownership refusal is never remapped into a daemon code. Callers
+ * narrow on `code`; the `E_LEDGER_*` prefix identifies the ledger as the source.
+ */
+export type CoordinatorError = DaemonError | LedgerError;
+export type CoordinatorResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: CoordinatorError };

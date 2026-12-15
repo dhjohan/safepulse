@@ -1,12 +1,13 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-14, after the PR #37 audit and the corrective rewrite on
-`fix/daemon-lifecycle-correctness` (uncommitted at handoff time).
+**Last updated:** 2026-12-15, after E2 Step 4 (acceptance surface) implementation on
+`feat/daemon-acceptance-surface` (uncommitted at handoff time).
 
-**Merged `main` tip:** `74cb779` (PR #37). Remote `main` is identical; no open PRs.
-**Active branch:** `fix/daemon-lifecycle-correctness` — same HEAD as `main`, plus a large
-**uncommitted** corrective diff (see "Uncommitted work" below). Do not start from `main`
-and rediscover it; review the working tree first.
+**Merged `main` tip:** `2afbd40` (PR #38, the corrective lifecycle rewrite). Remote `main`
+is identical; no open PRs.
+**Active branch:** `feat/daemon-acceptance-surface` — `main` + the Step 4 working tree
+(see "Uncommitted work" below). Do not start from `main` and rediscover it; review the
+working tree first.
 
 > This file was fully rewritten at the daemon-lifecycle handoff. The pre-daemon history is
 > compressed into "Merged history"; the per-PR detail lives in git log and
@@ -45,7 +46,7 @@ Purity guard: import-graph walk from each package's `src/index.ts` (comments str
 allowlist), enforced by `purity.test.ts` in each package. Only `*/node` subpaths may import
 Node built-ins.
 
-## 3. Merged history (PRs #1–#37, all on `main`)
+## 3. Merged history (PRs #1–#38, all on `main`)
 
 - **Phase 0 / foundations:** repo hardening, governance, workflows (SHA-pinned actions),
   gitleaks/pre-commit; schema + state machine; fingerprint (redaction/normalization/
@@ -57,96 +58,63 @@ Node built-ins.
   (fence at start + checkpoints + pre-commit); process identity as schema v5 (v4 frozen);
   migrations frozen with SHA-256; renewal published only after commit via `afterCommit`;
   degraded settlement refused by fence with `E_LEDGER_OWNERSHIP_LOST` passthrough.
-- **Daemon (#32–#37):** lifecycle decisions (ADR 0006), daemon package scaffold with
-  purity guard (#34), lifecycle-model remediations (#35–#37 merged as `74cb779`).
+- **Daemon (#32–#38):** lifecycle decisions (ADR 0006), daemon package scaffold with
+  purity guard (#34), lifecycle-model remediations (#35–#37 merged as `74cb779`),
+  corrective rewrite (#38 merged as `2afbd40`).
 
-Current test counts on the working tree (gate run 2026-12-14, all green): **386 unit,
-134 integration, 33 recovery**; daemon src alone: 58 tests across 4 files.
+Current test counts on the working tree (2026-12-15): **388 unit, 168 integration,
+33 recovery**; daemon integration alone: 5 files, 39 tests (exports + four acceptance suites).
 
-## 4. Uncommitted work — PR #37 audit corrective rewrite
+## 4. Uncommitted work — E2 Step 4: daemon acceptance surface
 
-Branch `fix/daemon-lifecycle-correctness` (HEAD `74cb779`) has an uncommitted diff touching
-only:
+Branch `feat/daemon-acceptance-surface` (started from `main` at `2afbd40`) implements the
+acceptance surface of `docs/contracts/daemon-v1.md` "Required tests" items 1–29 against the
+real SQLite ledger. **Not committed; awaiting review approval.**
 
-```
-docs/adr/0006-daemon-lifecycle.md
-docs/contracts/daemon-v1.md
-packages/daemon/src/index.ts
-packages/daemon/src/lifecycle-model.ts
-packages/daemon/src/lifecycle-model.remediation.test.ts
-packages/daemon/src/lifecycle-model.test.ts
-packages/daemon/src/lifecycle-types.ts
-packages/daemon/test/integration/exports.test.ts
-```
+What landed:
 
-**Why:** audit of merged PR #37 found 5 blocking findings, all fixed here:
+- `packages/daemon/src/node-store.ts` — the real coordinator behind
+  `@safepulse/daemon/node`: `start()` drives open → integrity → recovery → (no-op) bind →
+  heartbeat → READY; `quiesce`/`resume`/`reacquire`/`shutdown`/`close`/`heartbeat`;
+  agent + operator facades with structural authority split (ADR 0007); effect pump over the
+  pure model; `E_LEDGER_*` passes through unchanged.
+- `packages/daemon/src/errors.ts` — `CoordinatorError` (`DaemonError | LedgerError`) and
+  `CoordinatorResult<T>`; `packages/daemon/src/index.ts` exports both.
+- `packages/daemon/src/lifecycle-model.ts` — two admission corrections (see below).
+- Two contract amendments in `docs/contracts/daemon-v1.md` (settlement refusal code is
+  `E_DAEMON_SETTLEMENT_NOT_OUTSTANDING`; outstanding identity is `intentId` alone) — these
+  match the merged, tested model of PR #38.
+- Test support: `packages/daemon/test/support/fixture.ts` — real ledger in a temp dir,
+  controllable clock, manual heartbeat scheduler, competitor-store helper for forcing
+  `E_LEDGER_OWNERSHIP_LOST` by advancing the clock past the lease TTL.
+- Suites: `quiescence-lifecycle.test.ts` (items 1–5, 11–13), `degradation-reacquisition.test.ts`
+  (items 6–10, 20–21), `shutdown-close.test.ts` (items 14–19, 22, 29),
+  `attempt-races.test.ts` (items 23/24/26/27/28).
 
-1. Failed reacquisition after `open-succeeded` returned `READY+HEALTHY` with no store and
-   admitted mutations/heartbeat.
-2. `STOPPED` was reopenable — a full reacquisition chain from `STOPPED` reached
-   `READY/HEALTHY`.
-3. Close was request-based, not completion-based — repeated closes, unsolicited
-   `store-closed`, duplicate `shutdown-completed` produced false terminal states.
-4. Close during `ACQUIRING` leaked store+lease; no attempt correlation (stale attempt-1
-   `open-succeeded` accepted as attempt-2's open).
-5. Recovery was not identity-reconciled — anonymous `dispatch-settled`, empty recovery +
-   2 settlements drained the set, `recovered` was overwritten, out-of-band recovery accepted
-   mid-`QUIESCING` with outstanding work.
+Behavioural notes to review:
 
-Plus: no listener-unbind on bind failure (E3 blocker), reacquire emitted `close-store` for a
-nonexistent store, `initialState` unexported, dead `StoreOrigin`, stale `admit` doc, and a
-"exhaustive" matrix test that omitted `runRecovery` from `DAEMON_ACTIONS`.
+- Shutdown auto-completes once the outstanding set drains: the store closes itself and the
+  coordinator reaches `STOPPED` without a second `shutdown()` call. (Verified in tests.)
+- `quiesce` is admitted (no-op) while already QUIESCING; `shutdown` is admitted only from
+  READY/QUIESCING; both pinned in the unit suite.
+- `E_DAEMON_INVARIANT` is used when the injected scheduler throws on start.
+- Divergence from recovery is not projected onto `status()` (contract lists only
+  lifecycle/health/startup/count/schemaVersion/origin); it is asserted at model level only.
+- Items 25/26-late-bind/29 are covered at model level (see remediation suite); integration
+  covers the race shapes the facade can observe deterministically.
 
-**The corrected model** (`lifecycle-model.ts`, rewritten):
-
-- `CoordinatorState = { lifecycle, health, schemaVersion, outstanding: readonly OutstandingEntry[], store, listeners, heartbeat, attempt, recovery, divergence, nextAttemptId }`.
-- Monotonic `attemptId`/`recoveryId` on every async event **and** effect; stale success =
-  clean up (close/unbind/stop), stale failure = inert; attempt stays through cleanup so
-  admission can't race a retry.
-- Resource state machines: store `NONE|OPENING|OPEN|CLOSING{reason, closeFailed}`, listeners
-  `NONE|BINDING|BOUND|UNBINDING`, heartbeat `STOPPED|STARTING|RUNNING`. `STOPPED` reachable
-  only when all terminal; absorbing in every field, zero effects.
-- Completion-based teardown: `store-closed`/`listeners-unbound`/`store-close-failed` are the
-  only completions; failed close retried only by explicit `close-requested`.
-- Outstanding keyed by `intentId` (`requestId` correlation-only); `dispatch-settled{intentId}`
-  removes exactly one; recovery partitions reported ids into matched (settled one-by-one via
-  `settle-recovered-intent`/`recovered-intent-settled`) vs unmatched → `divergence`, never
-  overwritten.
-- Operator recovery: `recovery-requested` (QUIESCING+HEALTHY+drained+store OPEN+no recovery
-  in flight) → `run-recovery{id}` → `recovery-completed-with{id}` / `recovery-failed{id}`.
-- `coordinatorContext(state)` derives context from state (single source of truth).
-- Pending recovered-intent settlements survive `resume`/`shutdown-requested` so drains can
-  finish; attempt recovery is reset on reacquisition.
-
-**API:** `initialState()`, `transition(state, event) → {state, effects}`,
-`admit(action, ctx)`, `projectStatus(state)`, `coordinatorContext(state, outstandingTarget?)`,
-`isDrained(state)`. `DAEMON_EVENTS` = 30 event shapes; `DAEMON_ACTIONS` = 28 actions.
-Admission matrix test: 3,840 contexts × 28 actions = **107,520 cells**. Bounded state-space
-test: 294 states / 7,409 transitions, asserting terminal/readiness/health/identity
-invariants incl. STOPPED absorption.
-
-**Verification (all green on the final tree):** `git diff --check`, `pnpm format:check`,
-`pnpm lint`, `pnpm typecheck`, `pnpm test` (386), `pnpm run build`, `pnpm run test:integration`
-(134), `pnpm run test:recovery` (33), `pnpm audit --audit-level=high` (clean), pre-commit
-(exit 0), gitleaks (no leaks), actionlint both workflows (pass). Independent probe
-`C:/tmp/sp-arch/probe-corrected-model.mjs` against built `dist/`: all passed.
-
-**Next action on this branch:** user review → commit (Conventional Commit, e.g.
-`fix(daemon): correlate attempt/resource lifecycle events and completion-based teardown`)
-→ push → PR with finding-by-finding disposition + probe output + gate output. **Commit/push
-requires explicit user approval.**
+Red-first verified: stashing the implementation and rebuilding makes 34 of 39 new
+integration tests fail; restoring it returns to green. Unit suite: 388 passing.
+**Next:** review → full gate → commit → push → PR. **Commit/push requires explicit user
+approval.**
 
 ## 5. Roadmap and what is next
 
 Phase plan (each step needs approval; one branch/PR per step):
 
-- **E2 — daemon coordinator lifecycle.** Steps 1–3 merged (#32–#37 + corrective PR above).
-  **Step 4 is next and currently blocked** until the corrective PR is reviewed/merged:
-  daemon acceptance surface against the real ledger — fixture
-  `packages/daemon/test/support/fixture.ts`, red-first quiescence tests
-  `packages/daemon/test/integration/quiescence-lifecycle.test.ts`, per
-  `docs/contracts/daemon-v1.md` "Required tests" items 1–29 (quiescence, degradation,
-  outstanding set, shutdown, attempt/resource races). Then Steps 5–7.
+- **E2 — daemon coordinator lifecycle.** Steps 1–4: model + scaffold merged (#32–#38);
+  Step 4 (acceptance surface) is implemented and under review on
+  `feat/daemon-acceptance-surface` — see section 4. Then Steps 5–7.
 - **E3 — local IPC transport** (named pipe on Windows, Unix socket POSIX; no TCP; 256 KiB
   framing; credentials). Listener cleanup correctness is already modeled; E3 is out of
   current scope.
@@ -255,6 +223,7 @@ pass.
 
 ## 12. Stop gate
 
-The corrective lifecycle PR is implemented and fully green but **uncommitted and unpushed**;
-review and merge it before E2 Step 4. Do not begin E2 Step 4, E3, E4, or any interception/
-reconciler/sandbox work without explicit approval of that step. Stop after E4.
+PR #38 (the corrective lifecycle rewrite) is merged. E2 Step 4 (acceptance surface) is
+implemented, red-first verified, and awaiting review — it is **not committed or pushed**.
+Do not begin E2 Step 5+, E3, E4, or any interception/reconciler/sandbox work without explicit
+approval of the next step. Stop after E4.
