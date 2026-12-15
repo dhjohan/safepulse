@@ -1,7 +1,8 @@
 # SafePulse Handoff
 
 **Last updated:** 2026-12-15, after E2 Step 5 (command/compatibility parity) was implemented
-on `feat/daemon-command-parity`; the full local gate is green and CI is pending the PR.
+on `feat/daemon-command-parity` (PR #41); the full local gate is green and Windows + Ubuntu
+CI pass on the PR.
 
 **Merged `main` tip:** `61ccee5` (PR #40). Remote `main` is identical; no open PRs.
 **Active branch:** `feat/daemon-command-parity` — `main` + E2 Step 5. Do not start new
@@ -69,8 +70,10 @@ and command parity).
 ## 4. Recent work and current state
 
 `main` (through PR #40) is merged and green. E2 Step 5 is implemented on
-`feat/daemon-command-parity`, unmerged, with the full local gate green (390 unit, 193
-integration, 33 recovery; Windows + Ubuntu CI pending the PR):
+`feat/daemon-command-parity` (PR #41), unmerged, with the full local gate green (390 unit,
+193 integration, 33 recovery) and Windows + Ubuntu CI passing. Note: three pre-existing
+ledger ownership tests timed out at the 5s default under Windows CI parallel load; the
+integration config now bounds tests at 30s (`chore(test)` commit on this branch).
 
 - **E2 Step 5 — command/compat parity (this branch):** lifecycle operations moved to the
   operator facade only (ADR 0008 amends ADR 0007; `daemon-v1.md` operation surfaces
