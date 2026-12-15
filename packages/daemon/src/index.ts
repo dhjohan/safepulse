@@ -50,6 +50,8 @@ export {
   daemonFailure,
   daemonOk,
   type AgentAction,
+  type CoordinatorError,
+  type CoordinatorResult,
   type DaemonError,
   type DaemonErrorCode,
   type DaemonResult,

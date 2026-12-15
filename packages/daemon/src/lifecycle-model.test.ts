@@ -300,6 +300,46 @@ describe('admission matrix', () => {
     ).toBe(false);
   });
 
+  test('quiesce is idempotent in QUIESCING and refused everywhere without a live store', () => {
+    expect(
+      admit('quiesce', context({ lifecycle: 'QUIESCING', storePhase: 'OPEN' })).admissible,
+    ).toBe(true);
+    expect(
+      admit('quiesce', context({ lifecycle: 'QUIESCING', storePhase: 'NONE' })).admissible,
+    ).toBe(true);
+    expect(admit('quiesce', context({ lifecycle: 'STOPPING' })).admissible).toBe(false);
+    expect(admit('quiesce', context({ lifecycle: 'STOPPED' })).admissible).toBe(false);
+    expect(admit('quiesce', context({ lifecycle: 'CREATED', storePhase: 'NONE' })).admissible).toBe(
+      false,
+    );
+    expect(admit('quiesce', context({ lifecycle: 'READY', storePhase: 'OPEN' })).admissible).toBe(
+      true,
+    );
+    // And the event is inert: asking twice changes nothing.
+    const quiesced = run(readyState(), [{ kind: 'quiesce-requested' }]);
+    const again = transition(quiesced, { kind: 'quiesce-requested' });
+    expect(again.state).toBe(quiesced);
+    expect(again.effects).toEqual([]);
+  });
+
+  test('shutdown is admitted from READY and QUIESCING only', () => {
+    expect(admit('shutdown', context({ lifecycle: 'READY', storePhase: 'OPEN' })).admissible).toBe(
+      true,
+    );
+    expect(
+      admit('shutdown', context({ lifecycle: 'QUIESCING', storePhase: 'OPEN' })).admissible,
+    ).toBe(true);
+    expect(
+      admit('shutdown', context({ lifecycle: 'READY', storePhase: 'NONE', health: 'DEGRADED' }))
+        .admissible,
+    ).toBe(true);
+    expect(
+      admit('shutdown', context({ lifecycle: 'CREATED', storePhase: 'NONE' })).admissible,
+    ).toBe(false);
+    expect(admit('shutdown', context({ lifecycle: 'STOPPING' })).admissible).toBe(false);
+    expect(admit('shutdown', context({ lifecycle: 'STOPPED' })).admissible).toBe(false);
+  });
+
   test('resume and heartbeat require a live store', () => {
     expect(admit('resume', context({ lifecycle: 'QUIESCING' })).admissible).toBe(true);
     expect(

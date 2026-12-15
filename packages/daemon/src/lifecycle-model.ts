@@ -112,10 +112,18 @@ export function admit(action: DaemonAction, context: CoordinatorContext): Admiss
     return refused('E_DAEMON_ALREADY_RUNNING');
   }
   if (action === 'shutdown') {
+    // CREATED/STOPPING/STOPPED were already refused above; shutdown drains from READY or
+    // QUIESCING and requires a live (or already-absent) store to close when the drain ends.
     return storePhase === 'OPEN' || storePhase === 'NONE' ? admitted : NOT_READY;
   }
   if (action === 'quiesce') {
-    return lifecycle === 'READY' && storePhase === 'OPEN' ? admitted : NOT_READY;
+    // Quiescing twice is an operator no-op, not an error: the event is inert unless the
+    // lifecycle is READY and the store is open. STOPPING and STOPPED were already refused.
+    if (lifecycle === 'QUIESCING') {
+      return admitted;
+    }
+    // Only READY remains (CREATED/STOPPING/STOPPED were refused above).
+    return storePhase === 'OPEN' ? admitted : NOT_READY;
   }
   if (action === 'reacquire') {
     return health === 'DEGRADED' && (storePhase === 'OPEN' || storePhase === 'NONE')
