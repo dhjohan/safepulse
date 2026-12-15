@@ -75,7 +75,7 @@ describe('attempt and resource races', () => {
 
   test('24. close during reacquisition cleanup suppresses the replacement open', async () => {
     const fx = await startedFixture();
-    const { agent, coordinator } = fx;
+    const { agent, operator, coordinator } = fx;
     await prepareAndDispatch(agent, { intentId: 'intent-r-0001' });
 
     // Force the lease away, then release it so a replacement could open if one were attempted.
@@ -86,7 +86,7 @@ describe('attempt and resource races', () => {
     await fx.releaseCompetitors();
 
     // Same synchronous turn: the reacquisition is cancelled before the replacement opens.
-    const reacquired = agent.reacquire();
+    const reacquired = operator.reacquire();
     const closed = await coordinator.close();
     expect(closed.ok).toBe(true);
     const reacquireResult = await reacquired;
@@ -147,7 +147,7 @@ describe('attempt and resource races', () => {
 
   test('27a. reacquisition recovery settles exactly the matched outstanding intents', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     const first = await prepareAndDispatch(agent, {
       intentId: 'intent-r-0003',
       naturalKey: 'github:acme/widgets:pull-request-r3',
@@ -166,7 +166,7 @@ describe('attempt and resource races', () => {
     expect(agent.status().health).toBe('DEGRADED');
     await fx.releaseCompetitors();
 
-    const reacquired = await agent.reacquire();
+    const reacquired = await operator.reacquire();
     expect(reacquired.ok).toBe(true);
 
     expect(agent.status().outstandingCount).toBe(0);
@@ -178,7 +178,7 @@ describe('attempt and resource races', () => {
 
   test('27b. an empty recovery cannot drain outstanding work', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-r-0005' });
 
     // The competitor promotes the record before the daemon ever reacquires.
@@ -191,7 +191,7 @@ describe('attempt and resource races', () => {
     await flush();
     await fx.releaseCompetitors();
 
-    const reacquired = await agent.reacquire();
+    const reacquired = await operator.reacquire();
     expect(reacquired.ok).toBe(true);
 
     // Nothing left for the daemon's own recovery to promote: the entry survives.
@@ -206,7 +206,7 @@ describe('attempt and resource races', () => {
 
   test('27c. an unmatched recovered id settles nothing and does not wedge the coordinator', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     // A prepared-but-never-dispatched intent exists; no outstanding entries exist at all.
     const prepared = await agent.prepareIntent({
       candidate: {
@@ -246,7 +246,7 @@ describe('attempt and resource races', () => {
     await flush();
     await fx.releaseCompetitors();
 
-    const reacquired = await agent.reacquire();
+    const reacquired = await operator.reacquire();
     expect(reacquired.ok).toBe(true);
     expect(agent.status().health).toBe('HEALTHY');
     expect(agent.status().outstandingCount).toBe(0);
@@ -268,7 +268,7 @@ describe('attempt and resource races', () => {
 
     // Quiescing but not drained.
     const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-r-0007' });
-    const timedOut = await agent.quiesce(25);
+    const timedOut = await operator.quiesce(25);
     expect(timedOut.ok).toBe(false);
     const whileDraining = await operator.runRecovery();
     expect(whileDraining.ok).toBe(false);

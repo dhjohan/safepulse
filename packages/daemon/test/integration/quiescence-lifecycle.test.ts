@@ -32,7 +32,7 @@ describe('quiescence', () => {
   test('1a. quiescence with no outstanding dispatch completes immediately', async () => {
     const fx = await startedFixture();
 
-    const result = await fx.agent.quiesce(100);
+    const result = await fx.operator.quiesce(100);
 
     expect(result).toMatchObject({ ok: true });
     if (result.ok) {
@@ -43,17 +43,17 @@ describe('quiescence', () => {
 
   test('1b. an outstanding dispatch does not block QUIESCING -> READY, but the drain waits for it', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     await prepareAndDispatch(agent, { intentId: 'intent-q-0001' });
 
     // Quiescing parks in QUIESCING while the dispatch is unsettled; it does not complete.
-    const pending = agent.quiesce(10_000);
+    const pending = operator.quiesce(10_000);
     // Let the quiesce attempt run before asserting on it.
     await new Promise((resolve) => setImmediate(resolve));
     expect(agent.status().lifecycle).toBe('QUIESCING');
 
     // Resume is still admitted with outstanding work: it abandons the drain, it does not wait.
-    const resumed = await agent.resume();
+    const resumed = await operator.resume();
     expect(resumed.ok).toBe(true);
     if (resumed.ok) {
       expect(resumed.value.lifecycle).toBe('READY');
@@ -69,10 +69,10 @@ describe('quiescence', () => {
 
   test('1c. quiesce times out with E_DAEMON_DISPATCHES_OUTSTANDING while a dispatch is unsettled', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     await prepareAndDispatch(agent, { intentId: 'intent-q-0002' });
 
-    const result = await agent.quiesce(25);
+    const result = await operator.quiesce(25);
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -84,9 +84,9 @@ describe('quiescence', () => {
 
   test('2. settlement is admitted for a recorded dispatch and refused for an unrecorded one', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-q-0003' });
-    const quiesced = await agent.quiesce(25);
+    const quiesced = await operator.quiesce(25);
     expect(quiesced.ok).toBe(false);
 
     const refused = await agent.commitDispatchedIntent({
@@ -110,9 +110,9 @@ describe('quiescence', () => {
 
   test('3. new work is refused while quiescing and the ledger is untouched', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     await prepareAndDispatch(agent, { intentId: 'intent-q-0004' });
-    const quiescing = await agent.quiesce(25);
+    const quiescing = await operator.quiesce(25);
     expect(quiescing.ok).toBe(false);
 
     const before = await agent.getIntent({ intentId: 'intent-q-0004' });
@@ -177,7 +177,7 @@ describe('quiescence', () => {
     const fx = await startedFixture();
     const { agent, operator } = fx;
     const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-q-0006' });
-    const quiesced = await agent.quiesce(25);
+    const quiesced = await operator.quiesce(25);
     expect(quiesced.ok).toBe(false);
 
     const refused = await operator.runRecovery();
@@ -201,7 +201,7 @@ describe('quiescence', () => {
 
   test('5. a settlement for a never-dispatched intent is refused and leaves the ledger untouched', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
 
     // The intent exists in the ledger (prepared) but never dispatched.
     const prepared = await agent.prepareIntent({
@@ -236,7 +236,7 @@ describe('quiescence', () => {
       },
     });
     expect(prepared.ok).toBe(true);
-    await agent.quiesce(1_000);
+    await operator.quiesce(1_000);
 
     const settled = await agent.markUnknownOutcome({
       intentId: 'intent-q-0007',
@@ -325,7 +325,7 @@ describe('outstanding set', () => {
 
   test('13. a failed settlement leaves the entry in place and quiescence keeps waiting', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     await prepareAndDispatch(agent, { intentId: 'intent-q-0013' });
 
     // An incorrect version makes the settlement fail; the dispatch stays outstanding.
@@ -338,7 +338,7 @@ describe('outstanding set', () => {
     expect(failed.ok).toBe(false);
     expect(agent.status().outstandingCount).toBe(1);
 
-    const timedOut = await agent.quiesce(25);
+    const timedOut = await operator.quiesce(25);
     expect(timedOut.ok).toBe(false);
     if (!timedOut.ok) {
       expect(timedOut.error.code).toBe('E_DAEMON_DISPATCHES_OUTSTANDING');
@@ -357,7 +357,7 @@ describe('outstanding set', () => {
       cause: 'COMMAND_FAILED_NONZERO',
     });
     expect(settled.ok).toBe(true);
-    const done = await agent.quiesce(100);
+    const done = await operator.quiesce(100);
     expect(done.ok).toBe(true);
   });
 });

@@ -127,11 +127,31 @@ function invariantError(message: string): CoordinatorError {
   };
 }
 
+/** Safe observations both roles may perform. They grant nothing and change nothing. */
+export interface SharedDaemonOperations {
+  status(): DaemonStatus;
+  heartbeat(): Promise<CoordinatorResult<DaemonStatus>>;
+  getIntent(request: GetIntentRequest): Promise<CoordinatorResult<LedgerIntent>>;
+  listClaims(intentId: string): Promise<CoordinatorResult<readonly LedgerClaim[]>>;
+}
+
+/**
+ * Lifecycle control. Operator-only (ADR 0008): `resume` re-enables mutations and
+ * `reacquire` closes, reopens, and recovers, so none of these is a safe read an agent may
+ * perform on its own behalf.
+ */
+export interface OperatorLifecycleOperations {
+  quiesce(timeoutMs?: number): Promise<CoordinatorResult<DaemonStatus>>;
+  resume(): Promise<CoordinatorResult<DaemonStatus>>;
+  reacquire(): Promise<CoordinatorResult<DaemonStatus>>;
+  shutdown(timeoutMs?: number): Promise<CoordinatorResult<DaemonStatus>>;
+}
+
 /**
  * The operator-facing surface. Everything a human with admin authority may do; nothing here
  * is reachable through the agent facade by type, not by runtime check.
  */
-export interface OperatorCoordinator extends LifecycleOperations {
+export interface OperatorCoordinator extends SharedDaemonOperations, OperatorLifecycleOperations {
   requestHumanResolution(request: CommitRequest): Promise<CoordinatorResult<LedgerIntent>>;
   resolveHuman(request: HumanResolutionCommandRequest): Promise<CoordinatorResult<LedgerIntent>>;
   registerRetryAuthorization(
@@ -146,10 +166,9 @@ export interface OperatorCoordinator extends LifecycleOperations {
   describe(): Promise<CoordinatorResult<LedgerEngineInfo>>;
 }
 
-/** The agent-facing surface. No administration, no resolution, no retention. */
-export interface AgentCoordinator extends LifecycleOperations {
+/** The agent-facing surface. No administration, no resolution, no retention, no lifecycle. */
+export interface AgentCoordinator extends SharedDaemonOperations {
   prepareIntent(request: PrepareIntentRequest): Promise<CoordinatorResult<LedgerIntent>>;
-  getIntent(request: GetIntentRequest): Promise<CoordinatorResult<LedgerIntent>>;
   recordDispatchStart(
     request: RecordDispatchStartRequest,
     meta: { readonly requestId: string },
@@ -170,17 +189,6 @@ export interface AgentCoordinator extends LifecycleOperations {
   evaluateIntentCollision(
     request: CollisionQueryRequest,
   ): Promise<CoordinatorResult<CollisionDecision>>;
-  listClaims(intentId: string): Promise<CoordinatorResult<readonly LedgerClaim[]>>;
-}
-
-/** Operations both roles may perform. Lifecycle is shared; authority never is. */
-export interface LifecycleOperations {
-  status(): DaemonStatus;
-  quiesce(timeoutMs?: number): Promise<CoordinatorResult<DaemonStatus>>;
-  resume(): Promise<CoordinatorResult<DaemonStatus>>;
-  reacquire(): Promise<CoordinatorResult<DaemonStatus>>;
-  shutdown(timeoutMs?: number): Promise<CoordinatorResult<DaemonStatus>>;
-  heartbeat(): Promise<CoordinatorResult<DaemonStatus>>;
 }
 
 /** A coordinator that cannot do anything yet until `start()` succeeds. */
@@ -276,10 +284,6 @@ export function createCoordinator(options: DaemonOptions): DaemonResult<DaemonCo
   const coordinator = new Coordinator(options);
   const agent: AgentCoordinator = {
     status: () => coordinator.status(),
-    quiesce: (timeoutMs) => coordinator.quiesce(timeoutMs),
-    resume: () => coordinator.resume(),
-    reacquire: () => coordinator.reacquire(),
-    shutdown: (timeoutMs) => coordinator.shutdown(timeoutMs),
     heartbeat: () => coordinator.heartbeat(),
     prepareIntent: (request) => coordinator.prepareIntent(request),
     getIntent: (request) => coordinator.getIntent(request),
@@ -301,6 +305,8 @@ export function createCoordinator(options: DaemonOptions): DaemonResult<DaemonCo
     reacquire: () => coordinator.reacquire(),
     shutdown: (timeoutMs) => coordinator.shutdown(timeoutMs),
     heartbeat: () => coordinator.heartbeat(),
+    getIntent: (request) => coordinator.getIntent(request),
+    listClaims: (intentId) => coordinator.listClaims(intentId),
     requestHumanResolution: (request) => coordinator.requestHumanResolution(request),
     resolveHuman: (request) => coordinator.resolveHuman(request),
     registerRetryAuthorization: (request) => coordinator.registerRetryAuthorization(request),

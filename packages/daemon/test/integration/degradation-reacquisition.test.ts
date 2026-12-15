@@ -53,9 +53,9 @@ async function degrade(fx: DaemonFixture): Promise<void> {
 describe('degradation', () => {
   test('6. losing the lease mid-quiescence yields QUIESCING + DEGRADED with the work intact', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     await prepareAndDispatch(agent, { intentId: 'intent-d-0001' });
-    const quiesced = await agent.quiesce(25);
+    const quiesced = await operator.quiesce(25);
     expect(quiesced.ok).toBe(false);
 
     await degrade(fx);
@@ -111,13 +111,13 @@ describe('degradation', () => {
 
   test('9. reacquisition recovery promotes the pinned record; a later commit is refused', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-d-0004' });
     await degrade(fx);
 
     // The competitor closes, releasing the lease so the daemon can reacquire.
     await fx.releaseCompetitors();
-    const reacquired = await agent.reacquire();
+    const reacquired = await operator.reacquire();
     expect(reacquired.ok).toBe(true);
     if (reacquired.ok) {
       expect(reacquired.value.health).toBe('HEALTHY');
@@ -143,7 +143,7 @@ describe('degradation', () => {
 
   test('9b. a record promoted out-of-band stays pinned and refuses commit with a state error', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-d-0005' });
 
     // The competitor takes the lease and promotes the record itself.
@@ -162,7 +162,7 @@ describe('degradation', () => {
     await fx.releaseCompetitors();
 
     // The daemon's own recovery finds nothing new, so the outstanding entry survives.
-    const reacquired = await agent.reacquire();
+    const reacquired = await operator.reacquire();
     expect(reacquired.ok).toBe(true);
     expect(agent.status().outstandingCount).toBe(1);
 
@@ -188,17 +188,17 @@ describe('degradation', () => {
 
   test('10. quiesce is admitted while degraded and stops new work; resume is not', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     await degrade(fx);
 
-    const quiesced = await agent.quiesce();
+    const quiesced = await operator.quiesce();
     expect(quiesced.ok).toBe(true);
     if (quiesced.ok) {
       expect(quiesced.value.lifecycle).toBe('QUIESCING');
       expect(quiesced.value.health).toBe('DEGRADED');
     }
 
-    const resumed = await agent.resume();
+    const resumed = await operator.resume();
     expect(resumed.ok).toBe(false);
     if (!resumed.ok) {
       expect(resumed.error.code).toBe('E_DAEMON_NOT_READY');
@@ -245,12 +245,12 @@ describe('degradation', () => {
 describe('reacquisition failure', () => {
   test('20. a failed reacquisition restores the origin degraded, with no store, and refuses work until a later reacquisition succeeds', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     await prepareAndDispatch(agent, { intentId: 'intent-d-0007' });
     await degrade(fx);
 
     // The competitor still holds the lease, so opening the replacement fails.
-    const failed = await agent.reacquire();
+    const failed = await operator.reacquire();
     expect(failed.ok).toBe(false);
     if (!failed.ok) {
       expect(failed.error.code).toBe('E_LEDGER_OWNERSHIP_HELD');
@@ -299,7 +299,7 @@ describe('reacquisition failure', () => {
 
     // A later reacquisition succeeds once the competitor has released the lease.
     await fx.releaseCompetitors();
-    const reacquired = await agent.reacquire();
+    const reacquired = await operator.reacquire();
     expect(reacquired.ok).toBe(true);
     if (reacquired.ok) {
       expect(reacquired.value.health).toBe('HEALTHY');
@@ -308,12 +308,12 @@ describe('reacquisition failure', () => {
 
   test('21. reacquisition from STOPPED is refused and the coordinator stays stopped', async () => {
     const fx = await startedFixture();
-    const { agent, coordinator } = fx;
+    const { operator, coordinator } = fx;
 
     const closed = await coordinator.close();
     expect(closed.ok).toBe(true);
 
-    const reacquired = await agent.reacquire();
+    const reacquired = await operator.reacquire();
     expect(reacquired.ok).toBe(false);
     if (!reacquired.ok) {
       expect(reacquired.error.code).toBe('E_DAEMON_NOT_READY');

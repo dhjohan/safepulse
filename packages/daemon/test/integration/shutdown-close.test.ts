@@ -42,10 +42,10 @@ async function startedFixture(): Promise<DaemonFixture> {
 describe('shutdown', () => {
   test('14. shutdown with outstanding work enters STOPPING, stops the heartbeat, and still admits settlement', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-s-0001' });
 
-    const timedOut = await agent.shutdown(25);
+    const timedOut = await operator.shutdown(25);
     expect(timedOut.ok).toBe(false);
     if (!timedOut.ok) {
       expect(timedOut.error.code).toBe('E_DAEMON_DISPATCHES_OUTSTANDING');
@@ -68,10 +68,10 @@ describe('shutdown', () => {
 
   test('15. a timed-out shutdown changes nothing on disk', async () => {
     const fx = await startedFixture();
-    const { agent } = fx;
+    const { agent, operator } = fx;
     const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-s-0002' });
 
-    const timedOut = await agent.shutdown(25);
+    const timedOut = await operator.shutdown(25);
     expect(timedOut.ok).toBe(false);
 
     // Reads are refused while STOPPING (contract admission matrix), so the disk state is
@@ -96,9 +96,9 @@ describe('shutdown', () => {
 
   test('16. shutdown with no outstanding work reaches STOPPED', async () => {
     const fx = await startedFixture();
-    const { coordinator, agent } = fx;
+    const { coordinator, operator } = fx;
 
-    const result = await agent.shutdown();
+    const result = await operator.shutdown();
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.lifecycle).toBe('STOPPED');
@@ -111,10 +111,10 @@ describe('shutdown', () => {
     const { agent, operator } = fx;
     const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-s-0003' });
 
-    const timedOut = await agent.shutdown(25);
+    const timedOut = await operator.shutdown(25);
     expect(timedOut.ok).toBe(false);
 
-    const resumed = await agent.resume();
+    const resumed = await operator.resume();
     expect(resumed.ok).toBe(false);
     if (!resumed.ok) {
       expect(resumed.error.code).toBe('E_DAEMON_NOT_READY');
@@ -142,12 +142,12 @@ describe('shutdown', () => {
   test('18. a shutdown requested while a startup attempt is in flight is refused', async () => {
     fixture = createDaemonFixture();
     const coordinator = fixture.coordinator;
-    const agent = fixture.agent;
+    const operator = fixture.operator;
 
     // start() is synchronous up to its first await, so the attempt is registered before
     // this call returns; the shutdown admission must see it.
     const started = coordinator.start();
-    const refused = await agent.shutdown();
+    const refused = await operator.shutdown();
     expect(refused.ok).toBe(false);
     if (!refused.ok) {
       expect(refused.error.code).toBe('E_DAEMON_ALREADY_RUNNING');
@@ -159,7 +159,7 @@ describe('shutdown', () => {
 
   test('19. STOPPED is absorbing for every operation, including close', async () => {
     const fx = await startedFixture();
-    const { coordinator, agent } = fx;
+    const { coordinator, agent, operator } = fx;
 
     const closed = await coordinator.close();
     expect(closed.ok).toBe(true);
@@ -168,10 +168,10 @@ describe('shutdown', () => {
 
     const attempts = [
       coordinator.start(),
-      agent.quiesce(),
-      agent.resume(),
-      agent.reacquire(),
-      agent.shutdown(),
+      operator.quiesce(),
+      operator.resume(),
+      operator.reacquire(),
+      operator.shutdown(),
       agent.heartbeat(),
       agent.prepareIntent({
         candidate: {
