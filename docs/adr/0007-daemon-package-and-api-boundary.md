@@ -1,6 +1,6 @@
 # ADR 0007 — Daemon package and API boundary
 
-- **Status:** accepted
+- **Status:** accepted — amended by ADR 0008 (lifecycle operations are operator-only)
 - **Date:** precedes E2 implementation
 - **Context:** `packages/daemon` is a new workspace package implementing `docs/contracts/daemon-v1.md` and ADR 0006
 
@@ -45,6 +45,9 @@ Where the boundary falls:
   (`quiesce`, `resume`, `reacquire`, `status`, `shutdown`). These refuse or stop work rather
   than grant it, and refusing work must not require a privileged surface. A host embedding the
   daemon needs `heartbeat` from wherever it is holding the coordinator.
+  _(Lifecycle placement superseded by ADR 0008: `resume` re-enables mutations and `reacquire`
+  runs recovery, so lifecycle operations moved to the operator facade; both facades keep
+  `getIntent`, `listClaims`, `heartbeat`, and `status`.)_
 - **Operator only** are the operations that authorize a mutation (`requestHumanResolution`,
   `resolveHuman`, `registerRetryAuthorization`, `createSupersedingIntent`) and the destructive
   one (`runRetention`).
