@@ -121,24 +121,36 @@ function readyState(): CoordinatorState {
 }
 
 describe('admission matrix', () => {
-  test('every lifecycle, phase, health, store phase, drain, and action is decided', () => {
-    for (const ctx of allContexts()) {
-      for (const action of DAEMON_ACTIONS) {
-        const decision = admit(action, ctx);
-        expect(typeof decision.admissible).toBe('boolean');
-        if (!decision.admissible) {
-          expect(DAEMON_ERROR_CODES).toContain(decision.code);
+  test(
+    'every lifecycle, phase, health, store phase, drain, and action is decided',
+    { timeout: 10_000 },
+    () => {
+      // Compute the context product once; validating every (context, action) pair still
+      // covers every cell, but without re-allocating 3,840 contexts and issuing 107,520 expects.
+      const contexts = allContexts();
+      const invalid: string[] = [];
+      for (const ctx of contexts) {
+        for (const action of DAEMON_ACTIONS) {
+          const decision = admit(action, ctx);
+          if (typeof decision.admissible !== 'boolean') {
+            invalid.push(`${action}: admissible is not boolean`);
+            continue;
+          }
+          if (!decision.admissible && !DAEMON_ERROR_CODES.includes(decision.code)) {
+            invalid.push(`${action}: ${decision.code} is not a known daemon code`);
+          }
         }
       }
-    }
+      expect(invalid).toEqual([]);
 
-    // 5 lifecycles x 6 phases x 2 healths x 4 store phases x 2 target x 2 drain x 2 recovery x 2 cleanup.
-    expect(allContexts()).toHaveLength(3_840);
-    // `runRecovery` was previously absent from DAEMON_ACTIONS despite being a DaemonAction.
-    // Its inclusion is why the corrected matrix has 28 actions, not 27.
-    expect(allContexts().length * DAEMON_ACTIONS.length).toBe(107_520);
-    expect(DAEMON_ACTIONS).toHaveLength(28);
-  });
+      // 5 lifecycles x 6 phases x 2 healths x 4 store phases x 2 target x 2 drain x 2 recovery x 2 cleanup.
+      expect(contexts).toHaveLength(3_840);
+      // `runRecovery` was previously absent from DAEMON_ACTIONS despite being a DaemonAction.
+      // Its inclusion is why the corrected matrix has 28 actions, not 27.
+      expect(contexts.length * DAEMON_ACTIONS.length).toBe(107_520);
+      expect(DAEMON_ACTIONS).toHaveLength(28);
+    },
+  );
 
   test('CREATED admits start only when no store resource exists', () => {
     for (const action of DAEMON_ACTIONS) {
