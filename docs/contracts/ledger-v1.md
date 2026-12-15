@@ -72,19 +72,20 @@ Two ports, deliberately separate.
 
 ### `AgentLedgerPort`
 
-| Operation                 | Purpose                                                  |
-| :------------------------ | :------------------------------------------------------- |
-| `prepareIntent`           | Durably create an intent, or write nothing.              |
-| `getIntent`               | Read one intent.                                         |
-| `recordDispatchStart`     | Commit the dispatch marker before invoking the mutation. |
-| `commitDispatchedIntent`  | Record a definite success.                               |
-| `markUnknownOutcome`      | Promote an ambiguous outcome to unknown.                 |
-| `recordInconclusiveProbe` | Append inconclusive evidence without settling.           |
-| `reconcileCommit`         | Record commit evidence from a read-only probe.           |
-| `reconcileAbsent`         | Record absence evidence from a read-only probe.          |
-| `applyTargetEvidence`     | Settle one target of a multi-target intent.              |
-| `evaluateIntentCollision` | Ask whether candidate keys are blocked.                  |
-| `listClaims`              | Read the claims held for one intent.                     |
+| Operation                 | Purpose                                                   |
+| :------------------------ | :-------------------------------------------------------- |
+| `prepareIntent`           | Durably create an intent, or write nothing.               |
+| `getIntent`               | Read one intent.                                          |
+| `recordDispatchStart`     | Commit the dispatch marker before invoking the mutation.  |
+| `commitDispatchedIntent`  | Record a definite success.                                |
+| `markFailedSafe`          | Record that dispatch was denied before anything was sent. |
+| `markUnknownOutcome`      | Promote an ambiguous outcome to unknown.                  |
+| `recordInconclusiveProbe` | Append inconclusive evidence without settling.            |
+| `reconcileCommit`         | Record commit evidence from a read-only probe.            |
+| `reconcileAbsent`         | Record absence evidence from a read-only probe.           |
+| `applyTargetEvidence`     | Settle one target of a multi-target intent.               |
+| `evaluateIntentCollision` | Ask whether candidate keys are blocked.                   |
+| `listClaims`              | Read the claims held for one intent.                      |
 
 ### `OperatorLedgerPort`
 
@@ -98,7 +99,7 @@ Two ports, deliberately separate.
 | `runRetention`               | Compact only records that were never dispatched.      |
 | `inspectIntegrity`           | Verify projections without mutating anything.         |
 
-The operation lists in `AGENT_LEDGER_OPERATIONS` and `OPERATOR_LEDGER_OPERATIONS` are compile-time checked against the port interfaces, so a declared operation that is not a real method breaks the build, and the two sets are asserted disjoint.
+The operation lists in `AGENT_LEDGER_OPERATIONS` and `OPERATOR_LEDGER_OPERATIONS` are compile-time checked against the port interfaces in both directions, so a declared operation that is not a real method — or a real method missing from the list — breaks the build, and the two sets are asserted disjoint. The daemon's agent facade additionally carries the `listClaims` read `AGENT_LEDGER_OPERATIONS` names; `describe` remains an engine descriptor (`LedgerEngineDescriptor`), not an operator-port operation.
 
 This separation is type-level enforcement only. Until an authenticated daemon exists, nothing prevents a process from constructing both ports. The contract exists so that the daemon boundary has a definition to enforce instead of a convention to rediscover.
 
