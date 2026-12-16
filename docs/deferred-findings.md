@@ -303,6 +303,25 @@ correction narrow.
 would (`open-failed`, `recovery-failed`, `store-close-failed`, or the heartbeat/listener
 equivalent), and cover it with an effect-gate fault that would otherwise wedge `start()`.
 
+### D-12 — A gate fault after a real listener bind can leave an untracked bound set
+
+|          |                                                               |
+| :------- | :------------------------------------------------------------ |
+| Where    | `packages/daemon/src/node-store.ts` (`bind-listeners` effect) |
+| Contract | `docs/contracts/daemon-v1.md` §Startup ordering               |
+
+When the effect gate faults after `listen()` has really succeeded, the adapter closes the
+listener set and reports the definitive `listeners-bind-failed`. If that close also fails, the
+set may still be bound at the OS level while the model has moved on: `listeners` is `NONE`, no
+future cleanup re-emits `unbind-listeners`, and the set is dropped from the attempt registry.
+The cleanup failure is recorded in the teardown slot rather than swallowed, and the gate is a
+test seam, so no production path reaches this window; it is a double-fault limit of the
+model's definitive-bind-failure rule, not a reported success.
+
+**To close:** either give the model an event for "bind succeeded, unbind unconfirmed" (keeping
+the resource pending like `listeners-unbind-failed` does), or keep failed post-bind sets in a
+registry that an explicit close drains before reporting `STOPPED`.
+
 ---
 
 ## Closed
