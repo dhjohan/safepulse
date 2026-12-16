@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -124,7 +124,11 @@ describe('IPC endpoint resolution', () => {
   });
 });
 
-describe('stale endpoint identity', () => {
+// These fixtures create POSIX-platform endpoint files under the system temp
+// directory. Windows host temp paths routinely exceed the 100-byte POSIX
+// socket-path budget, and named pipes have no filesystem entry to remove, so
+// the identity-checked cleanup semantics are exercised on POSIX only.
+describe.skipIf(process.platform === 'win32')('stale endpoint identity', () => {
   async function posixEndpointIn(directory: string, instance: string) {
     const runtimeDir = join(directory, 'run');
     await mkdir(runtimeDir, { recursive: true });
@@ -161,10 +165,16 @@ describe('stale endpoint identity', () => {
     const captured = await daemonIpcEndpointIdentity(endpoint);
     expect(captured).not.toBeNull();
 
-    // A replacement appears between identity capture and removal: the
-    // mismatch must leave it exactly as found.
-    await unlink(endpoint.path);
-    await writeFile(endpoint.path, 'second\n', 'utf8');
+    // A replacement appears between identity capture and removal. It is
+    // created while the original still exists, so the two provably have
+    // distinct inodes; an unlink-then-create sequence could reuse the inode
+    // and make the replacement identity-match by accident.
+    const replacementPath = join(directory, 'replacement');
+    await writeFile(replacementPath, 'second\n', 'utf8');
+    await rename(endpoint.path, join(directory, 'original-stashed'));
+    await rename(replacementPath, endpoint.path);
+
+    // The mismatch must leave the replacement exactly as found.
     expect(errorCode(await removeDaemonIpcEndpointFile(endpoint, captured))).toBe('OK');
     expect(await readFile(endpoint.path, 'utf8')).toBe('second\n');
 
