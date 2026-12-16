@@ -9,7 +9,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, renameSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import {
   createConnection,
@@ -997,8 +997,13 @@ describe('IPC listener lifecycle', () => {
             // identity but before removal, another process replaces the path
             // with a plain file and takes the directory's write access away
             // so the follow-up bind must fail instead of taking the path.
-            unlinkSync(endpoint.path);
-            writeFileSync(endpoint.path, 'replacement\n', 'utf8');
+            // The replacement is created while the socket file still exists
+            // (distinct inodes are guaranteed) and renamed over the path;
+            // unlink-then-create could reuse the inode and identity-match by
+            // accident, which would let the removal delete the replacement.
+            const replacementPath = join(directory, 'replacement');
+            writeFileSync(replacementPath, 'replacement\n', 'utf8');
+            renameSync(replacementPath, endpoint.path);
             chmodSync(runtimeDir, 0o500);
             return createConnection(deadAddress.port, '127.0.0.1');
           },
@@ -1023,8 +1028,12 @@ describe('IPC listener lifecycle', () => {
       }
       const identity = await daemonIpcEndpointIdentity(endpoint);
       expect(identity).not.toBeNull();
-      await unlink(endpoint.path);
-      await writeFile(endpoint.path, 'not-ours\n', 'utf8');
+      // The replacement is created while the socket file still exists, so
+      // the two provably have distinct inodes; an unlink-then-create
+      // sequence could reuse the inode and identity-match by accident.
+      const replacementPath = join(setup.runtimeDir, 'replacement');
+      await writeFile(replacementPath, 'not-ours\n', 'utf8');
+      await rename(replacementPath, endpoint.path);
       await setup.set.close();
       expect(await readFile(endpoint.path, 'utf8')).toBe('not-ours\n');
     },
@@ -1132,9 +1141,14 @@ describe('IPC listener lifecycle', () => {
       );
       listenerSets.push(set);
       expect((await set.listen()).ok).toBe(true);
-      // Replace the socket file with a foreign file before closing.
-      await unlink(endpoint.path);
-      await writeFile(endpoint.path, 'not-ours\n', 'utf8');
+      // Replace the socket file with a foreign file before closing. The
+      // replacement is created while the socket file still exists, so the
+      // two provably have distinct inodes; an unlink-then-create sequence
+      // could reuse the inode and make the replacement identity-match by
+      // accident, which would skip the stash and the injected failure.
+      const replacementPath = join(runtimeDir, 'replacement');
+      await writeFile(replacementPath, 'not-ours\n', 'utf8');
+      await rename(replacementPath, endpoint.path);
 
       const failed = await set.close();
       expect(errorCode(failed)).toBe('E_DAEMON_CONFIG');
