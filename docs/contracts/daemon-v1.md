@@ -339,6 +339,12 @@ reported as one bounded failure frame with `id: "handshake"` carrying
 `E_DAEMON_UNAUTHORIZED` (wrong credential) or `E_DAEMON_PROTOCOL` (malformed handshake),
 after which the server closes the connection.
 
+Any session failure latches the connection: once a protocol or authentication failure has
+written its single bounded failure frame, the session decodes no further frames and starts
+no new handler invocation, even for requests already decoded and queued when the failure
+occurred. Operations already running are not cancelled; their responses may be lost with
+the closed connection, which clients treat as unknown outcome.
+
 The listener, not the request, determines authority.
 
 ### Framing

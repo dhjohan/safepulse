@@ -550,6 +550,44 @@ describe('IPC handshake and framing enforcement', () => {
     await flush();
     expect(session?.bufferedFrameCount).toBe(0);
   });
+
+  test('a protocol failure latches the session: queued requests never start after it', async () => {
+    const counter = { calls: [] as string[] };
+    const gate = new Gate();
+    const setup = await createTestListenerSet(async (message: unknown, role: DaemonIpcRole) => {
+      const id = idOf(message);
+      counter.calls.push(id);
+      if (id === 'request-latch-01') {
+        await gate.promise;
+      }
+      return daemonIpcSuccessResponse(id, { role, echo: message });
+    });
+    const raw = await rawConnect(endpointPath(setup.set.endpoints[0]));
+    sendRaw(raw.socket, { v: 1, credential: encodeDaemonIpcCredential(setup.agentCredential) });
+    await flush();
+
+    // One chunk: a valid request whose handler is gated, a malformed request
+    // that must fail the connection, and another valid request queued behind
+    // the failure.
+    raw.socket.write(
+      Buffer.concat([
+        Buffer.from(`${JSON.stringify(requestMessage('request-latch-01'))}\n`),
+        Buffer.from(`${JSON.stringify({ v: 1, id: 'request-latch-02', credential: 'nope' })}\n`),
+        Buffer.from(`${JSON.stringify(requestMessage('request-latch-03'))}\n`),
+      ]),
+    );
+    const failure = (await raw.waitForFrame()) as DaemonIpcResponse;
+    expect(failure.id).toBe('request-latch-02');
+    expect(responseErrorCode(failure)).toBe('E_DAEMON_PROTOCOL');
+    await raw.closed;
+
+    // The request behind the failure was already decoded and queued when the
+    // failure latched the session, but it never started.
+    expect(counter.calls).toEqual(['request-latch-01']);
+    gate.release();
+    await flush();
+    expect(counter.calls).toEqual(['request-latch-01']);
+  });
 });
 
 describe('IPC client timeout and disconnect semantics', () => {

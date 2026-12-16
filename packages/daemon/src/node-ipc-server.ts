@@ -109,6 +109,10 @@ export function serveDaemonIpcConnection(
   const queue: unknown[] = [];
   let authenticated = false;
   let closed = false;
+  // Latched the moment a failure starts writing its bounded frame: no new
+  // frame is decoded and no new handler invocation starts after it, while
+  // already-running operations are left to finish on their own.
+  let closing = false;
   let pumping = false;
   let inFlight = 0;
   let drainWaiter: (() => void) | null = null;
@@ -159,6 +163,12 @@ export function serveDaemonIpcConnection(
   };
 
   const failConnection = async (response: DaemonIpcResponse): Promise<void> => {
+    if (closing) {
+      // The first failure already owns the teardown; a second one must not
+      // emit another frame or race the end of the socket.
+      return;
+    }
+    closing = true;
     await writeFrame(response);
     socket.end();
   };
@@ -170,6 +180,7 @@ export function serveDaemonIpcConnection(
     const remainderBlocksResume = remainderPending && decoder.retainedHasCompleteFrame;
     if (
       !closed &&
+      !closing &&
       authenticated &&
       !remainderBlocksResume &&
       inFlight + queue.length < maxPending
@@ -184,7 +195,7 @@ export function serveDaemonIpcConnection(
    * finish check rejects a stranded partial line instead of stalling on it.
    */
   const drainRetained = (): void => {
-    if (!remainderPending || closed) {
+    if (!remainderPending || closed || closing) {
       return;
     }
     const capacity = maxPending - (queue.length + inFlight);
@@ -230,7 +241,7 @@ export function serveDaemonIpcConnection(
     pumping = true;
     try {
       for (;;) {
-        if (queue.length === 0 || closed) {
+        if (queue.length === 0 || closed || closing) {
           break;
         }
         if (!authenticated) {
@@ -309,7 +320,7 @@ export function serveDaemonIpcConnection(
   };
 
   socket.on('data', (chunk: Buffer) => {
-    if (closed) {
+    if (closed || closing) {
       return;
     }
     // The per-connection budget is hard: a chunk is decoded only up to the
@@ -341,7 +352,7 @@ export function serveDaemonIpcConnection(
     void pump();
   });
   socket.on('end', () => {
-    if (closed) {
+    if (closed || closing) {
       return;
     }
     ended = true;
