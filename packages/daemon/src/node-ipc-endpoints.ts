@@ -96,11 +96,12 @@ export function resolveDaemonIpcEndpoint(
   const runtimeDir = resolve(options.runtimeDir);
   const cwd = resolve(options.cwd ?? process.cwd());
   const insideCwd = relative(cwd, runtimeDir);
+  // The runtime directory must sit outside the repository: the root itself
+  // ('' relative to cwd) is inside it, as is anything below it. Only a path
+  // that climbs above cwd is accepted.
   if (
-    insideCwd !== '' &&
-    insideCwd !== '..' &&
-    !insideCwd.startsWith(`..\\`) &&
-    !insideCwd.startsWith('../')
+    insideCwd === '' ||
+    (insideCwd !== '..' && !insideCwd.startsWith(`..\\`) && !insideCwd.startsWith('../'))
   ) {
     return endpointConfigFailure('runtimeDir');
   }

@@ -306,8 +306,9 @@ Initial timing: 15-second TTL, 5-second heartbeat, heartbeat ≤ TTL / 3.
   credential gets no operator listener — never an unauthenticated one. Credential files are
   loaded and validated before the coordinator or database is created.
 - The POSIX runtime directory is created with mode `0700` when absent and refused when it is
-  a symlink, not a directory, or accessible to group or other users. Socket paths over
-  100 UTF-8 bytes are refused before binding.
+  a symlink, not a directory, accessible to group or other users, or the repository root
+  itself (equal to the current working directory). Socket paths over 100 UTF-8 bytes are
+  refused before binding.
 - A pre-existing POSIX socket file is probed before binding, and only after ledger ownership
   has been acquired by the embedding process. Only a conclusive refused-connection probe
   licenses removing it; timeouts, authentication failures, malformed responses, and every

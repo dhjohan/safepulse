@@ -93,6 +93,18 @@ describe('IPC endpoint resolution', () => {
         }),
       ),
     ).toBe('E_DAEMON_CONFIG');
+    // The repository root itself is inside the repository and is refused too.
+    expect(
+      errorCode(
+        resolveDaemonIpcEndpoint({
+          instance: 'local-1',
+          role: 'agent',
+          platform: 'linux',
+          runtimeDir: '/home/user/project',
+          cwd: '/home/user/project',
+        }),
+      ),
+    ).toBe('E_DAEMON_CONFIG');
     expect(
       errorCode(
         resolveDaemonIpcEndpoint({
