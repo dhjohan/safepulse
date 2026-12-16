@@ -1,12 +1,12 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-16, after E2 Step 7 (settlement and admission correctness during
-teardown) was implemented on `fix/daemon-stop-settlement`; the full local gate is green and
+**Last updated:** 2026-12-16, after E2 Step 7 merged and E3.1 (pure IPC protocol and
+validation) was implemented on `feat/daemon-ipc-protocol`; the full local gate is green and
 CI is pending the PR.
 
-**Merged `main` tip:** `daf4429` (PR #42). Remote `main` is identical; no open PRs.
-**Active branch:** `fix/daemon-stop-settlement` — `main` + E2 Step 7. Do not start new
-feature work from `main` without a fresh branch per task.
+**Merged `main` tip:** `8d4c5c1` (PR #43). Remote `main` is identical; no open PRs.
+**Active branch:** `feat/daemon-ipc-protocol` — `main` + E3.1. Do not start new feature work
+from `main` without a fresh branch per task.
 
 > This file was fully rewritten at the daemon-lifecycle handoff. The pre-daemon history is
 > compressed into "Merged history"; the per-PR detail lives in git log and
@@ -38,14 +38,14 @@ Core invariants (never violate, never "fix" by loosening):
 | `@safepulse/schema`      | `.` (pure)                                       | Frozen intent records, state machine, evidence, errors, JSON Schema. No Node I/O/time/random/network/process/fs/env in `src`. Generated contracts in `packages/schema/contracts` — never hand-edit; regenerate with `pnpm --filter @safepulse/schema contracts:generate`. |
 | `@safepulse/fingerprint` | `.` (pure) + `./node` (only Node digest adapter) | Canonicalization (RFC 8785), redaction, classification, salted-HMAC equality. Machine salt is **injected by callers**, never read from env/fs inside the package.                                                                                                         |
 | `@safepulse/ledger`      | `.` (pure contract) + `./node` (better-sqlite3)  | Durable SQLite WAL intent ledger: storage, exclusive ownership + fencing (`process_key`, schema v5), integrity, retention/tombstones, migrations v1–v5 (frozen, SHA-256 guarded), crash-window recovery.                                                                  |
-| `@safepulse/daemon`      | `.` (pure) + `./node`                            | Coordinator lifecycle state machine (pure reducer), outstanding-dispatch set, Node store facade. **No IPC/listeners yet** — E3.                                                                                                                                           |
+| `@safepulse/daemon`      | `.` (pure) + `./node`                            | Coordinator lifecycle state machine (pure reducer), outstanding-dispatch set, pure IPC protocol v1, Node store facade. **No sockets/listeners yet** — E3.2+.                                                                                                              |
 | `@safepulse/core`        | `.`                                              | Vestigial (finding D-6); do not build on it.                                                                                                                                                                                                                              |
 
 Purity guard: import-graph walk from each package's `src/index.ts` (comments stripped, no
 allowlist), enforced by `purity.test.ts` in each package. Only `*/node` subpaths may import
 Node built-ins.
 
-## 3. Merged history (PRs #1–#42, all on `main`)
+## 3. Merged history (PRs #1–#43, all on `main`)
 
 - **Phase 0 / foundations:** repo hardening, governance, workflows (SHA-pinned actions),
   gitleaks/pre-commit; schema + state machine; fingerprint (redaction/normalization/
@@ -57,21 +57,22 @@ Node built-ins.
   (fence at start + checkpoints + pre-commit); process identity as schema v5 (v4 frozen);
   migrations frozen with SHA-256; renewal published only after commit via `afterCommit`;
   degraded settlement refused by fence with `E_LEDGER_OWNERSHIP_LOST` passthrough.
-- **Daemon (#32–#42):** lifecycle decisions (ADR 0006), daemon package scaffold with
+- **Daemon (#32–#43):** lifecycle decisions (ADR 0006), daemon package scaffold with
   purity guard (#34), lifecycle-model remediations (#35–#37 merged as `74cb779`),
   corrective rewrite (#38 merged as `2afbd40`), acceptance surface (#39 merged as
   `a3156a2`), admission-matrix test flake fix + HANDOFF refresh (#40 merged as
   `61ccee5`), command/compat parity (#41 merged as `dd920db`), coordinator linearization
-  (#42 merged as `daf4429`).
+  (#42 merged as `daf4429`), settlement/admission teardown correctness (#43 merged as
+  `8d4c5c1`).
 
-Current test counts on the Step 7 branch (2026-12-16): **394 unit, 208 integration,
+Current test counts on the E3.1 branch (2026-12-16): **409 unit, 208 integration,
 33 recovery**; daemon integration alone: 7 files, 79 tests (exports, four acceptance suites,
 command parity, coordinator linearization, and the Step 7 stop/settlement regressions).
 
 ## 4. Recent work and current state
 
-`main` (through PR #42) is merged and green. E2 Step 7 is implemented on
-`fix/daemon-stop-settlement`, unmerged, with the full local gate green (394 unit, 208
+`main` (through PR #43) is merged and green. E3.1 is implemented on
+`feat/daemon-ipc-protocol`, unmerged, with the full local gate green (409 unit, 208
 integration, 33 recovery); Windows + Ubuntu CI is pending the PR.
 
 - **E2 Step 6 — coordinator linearization (merged, closes D-9/D-10):** the Node adapter
@@ -84,15 +85,25 @@ integration, 33 recovery); Windows + Ubuntu CI is pending the PR.
   `coordinator-linearization.test.ts` forces dispatch/quiesce/recovery, duplicate-attempt,
   recovery-correlation, late-open, heartbeat-stop-failure, repeated-shutdown, and
   effect-gate-fault interleavings deterministically against the real ledger.
-- **E2 Step 7 — settlement/admission correctness during teardown (this branch):** admission
+- **E2 Step 7 — settlement/admission correctness during teardown (merged):** admission
   now distinguishes a pending heartbeat stop from hard resource teardown. `STOPPING`
   settlement and degraded reads/settlement stay admitted while the store is `OPEN`, even when
   the stop is pending or has failed. Only the settlement that drains the final outstanding
   entry waits for shutdown teardown, so two sequential settlements cannot deadlock. Recovery
   result semantics are pinned: a ledger recovery that committed before `resume`, `shutdown`,
   or `close` reports its actual result, and cancellation does not synthesize a failure.
+- **E3.1 — pure IPC protocol and validation (this branch):** adds strict protocol-v1
+  envelopes, role-specific operation tables, typed argument validation, safe-read/mutation
+  classification, response builders/parsers, and the IPC error codes. Endpoint naming,
+  credential text shape, request-limit measurement, pipelining/correlation, queue accounting,
+  and operation argument encodings are specified in `daemon-v1.md`. No sockets, credential
+  verification, listener binder, dispatcher, or coordinator lifecycle behavior is added.
 
 The latest merged PRs:
+
+- **PR #43 (`8d4c5c1`)** — E2 Step 7 settlement/admission correctness during teardown:
+  pending-stop admission, final-settlement-only teardown wait, recovery actual-result
+  semantics, and D-11 deferred finding.
 
 - **PR #42 (`daf4429`)** — E2 Step 6 coordinator linearization: FIFO turn/effect runtime,
   generation-keyed outcomes, completion-based heartbeat stop, ADR 0009, D-9/D-10 closure, and
@@ -114,7 +125,7 @@ The latest merged PRs:
   (ADR 0008), operator reads, full command-parity suite, ledger catalog corrections, and the
   integration-test 30s bound.
 
-Current verification counts on the Step 7 branch: **394 unit, 208 integration, 33 recovery**
+Current verification counts on the E3.1 branch: **409 unit, 208 integration, 33 recovery**
 — all green locally; CI green on Windows and Ubuntu for every merged PR.
 
 Behavioural notes future readers should not rediscover:
@@ -150,13 +161,12 @@ Behavioural notes future readers should not rediscover:
 
 Phase plan (each step needs approval; one branch/PR per step):
 
-- **E2 — daemon coordinator lifecycle.** Steps 1–6 merged (#32–#42); Step 7 (settlement and
-  admission correctness during teardown) is implemented on `fix/daemon-stop-settlement`,
-  awaiting review/merge. No further E2 work is approved; E3 starts only after explicit
-  approval.
+- **E2 — daemon coordinator lifecycle.** Steps 1–7 merged (#32–#43). E2 is complete; no
+  further E2 work is approved.
 - **E3 — local IPC transport** (named pipe on Windows, Unix socket POSIX; no TCP; 256 KiB
-  framing; credentials). Listener cleanup correctness is already modeled; E3 is out of
-  current scope.
+  framing; credentials). E3.1 (pure protocol/validation) is implemented on
+  `feat/daemon-ipc-protocol`, awaiting review/merge. E3.2+ (transport, binder, dispatcher)
+  needs separate approval.
 - **E4 — crash/race matrix through IPC.** **STOP after E4.**
 - Later (not started, need approval): MCP/CLI/HTTP interception, reconcilers, sandbox
   anti-bypass, operator TUI.
@@ -264,7 +274,7 @@ pass.
 
 ## 12. Stop gate
 
-PRs #38–#41 are merged. E2 Step 6 is implemented on `feat/daemon-linearization` with the
-full local gate green; it still needs review, CI, and merge. Do not begin E2 Step 7+, E3,
-E4, or any interception/reconciler/sandbox work without explicit approval of the next step.
-Stop after E4.
+PRs through #43 are merged. E3.1 is implemented on `feat/daemon-ipc-protocol` with the full
+local gate green; it still needs review, CI, and merge. Do not begin E3.2+, E4, or any
+interception/reconciler/sandbox work without explicit approval of the next step. Stop after
+E4.

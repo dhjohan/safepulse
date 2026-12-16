@@ -122,6 +122,7 @@ describe('daemon root purity', () => {
     expect(relative).toContain('lifecycle-model.ts');
     expect(relative).toContain('outstanding.ts');
     expect(relative).toContain('errors.ts');
+    expect(relative).toContain('protocol.ts');
   });
 
   test('the adapter entrypoint is reachable only from its own export', () => {
