@@ -1,0 +1,627 @@
+/**
+ * Real-socket transport acceptance for `@safepulse/daemon/node-ipc` (E3.2).
+ *
+ * The handler in this suite is an echo/gate seam only: no coordinator or
+ * ledger is involved, because binder and dispatcher integration are E3.3 and
+ * E3.4. Synchronization is event-based (decoded frames, socket close, gated
+ * handler promises); the only wall-clock value is the client's own response
+ * timeout under test, fired while the handler is provably blocked.
+ */
+
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { createConnection, createServer, type Server, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, test } from 'vitest';
+
+import type { DaemonResult } from '@safepulse/daemon';
+import {
+  daemonIpcSuccessResponse,
+  type DaemonIpcResponse,
+  type DaemonIpcRole,
+} from '@safepulse/daemon';
+import {
+  connectDaemonIpcClient,
+  createDaemonIpcListenerSet,
+  daemonIpcEndpointIdentity,
+  encodeDaemonIpcCredential,
+  generateDaemonIpcCredential,
+  probeDaemonIpcEndpoint,
+  resolveDaemonIpcEndpoint,
+  writeDaemonIpcCredentialFile,
+  loadDaemonIpcCredentialFiles,
+  type DaemonIpcClient,
+  type DaemonIpcEndpoint,
+  type DaemonIpcListenerSet,
+  type DaemonIpcRequestHandler,
+} from '@safepulse/daemon/node-ipc';
+import { DaemonIpcFrameDecoder } from '@safepulse/daemon/node-ipc';
+
+const listenerSets: DaemonIpcListenerSet[] = [];
+const clients: DaemonIpcClient[] = [];
+const rawSockets: Socket[] = [];
+const directories: string[] = [];
+const rawServers: Server[] = [];
+
+afterEach(async () => {
+  for (const client of clients.splice(0)) {
+    await client.close();
+  }
+  for (const socket of rawSockets.splice(0)) {
+    socket.destroy();
+  }
+  for (const set of listenerSets.splice(0)) {
+    await set.close();
+  }
+  for (const server of rawServers.splice(0)) {
+    await new Promise<void>((resolveClose) => {
+      server.close(() => {
+        resolveClose();
+      });
+    });
+  }
+  for (const directory of directories.splice(0)) {
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+function unwrap<T>(result: DaemonResult<T>): T {
+  if (!result.ok) {
+    throw new Error(`expected success, received ${result.error.code}`);
+  }
+  return result.value;
+}
+
+function errorCode<T>(result: DaemonResult<T>): string {
+  return result.ok ? 'OK' : result.error.code;
+}
+
+function responseErrorCode(response: DaemonIpcResponse): string {
+  if ('outcome' in response) {
+    return response.error.code;
+  }
+  return response.result.ok ? 'OK' : response.result.error.code;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function idOf(message: unknown): string {
+  return isRecord(message) && typeof message['id'] === 'string' ? message['id'] : 'unknown';
+}
+
+class Gate {
+  readonly promise: Promise<void>;
+  #resolve: (() => void) | null = null;
+
+  constructor() {
+    this.promise = new Promise<void>((resolveGate) => {
+      this.#resolve = resolveGate;
+    });
+  }
+
+  release(): void {
+    this.#resolve?.();
+  }
+}
+
+async function flush(turns = 20): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) {
+    await new Promise<void>((resolveTurn) => {
+      setImmediate(resolveTurn);
+    });
+  }
+}
+
+interface TestIpcSetup {
+  readonly instance: string;
+  readonly runtimeDir: string;
+  readonly agentCredential: Buffer;
+  readonly operatorCredential: Buffer;
+  readonly set: DaemonIpcListenerSet;
+}
+
+async function createTestListenerSet(
+  handler: DaemonIpcRequestHandler,
+  options: {
+    readonly withOperator?: boolean;
+    readonly maxConnectionsPerListener?: number;
+  } = {},
+): Promise<TestIpcSetup> {
+  const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-'));
+  directories.push(directory);
+  const runtimeDir = join(directory, 'run');
+  const instance = `test-${randomBytes(4).toString('hex')}`;
+  const agentCredential = generateDaemonIpcCredential();
+  const operatorCredential = generateDaemonIpcCredential();
+  const set = unwrap(
+    createDaemonIpcListenerSet({
+      instance,
+      runtimeDir,
+      credentials:
+        options.withOperator === false
+          ? { agent: agentCredential }
+          : { agent: agentCredential, operator: operatorCredential },
+      handler,
+      maxConnectionsPerListener: options.maxConnectionsPerListener ?? 16,
+    }),
+  );
+  listenerSets.push(set);
+  const listenResult = await set.listen();
+  expect(listenResult.ok).toBe(true);
+  return { instance, runtimeDir, agentCredential, operatorCredential, set };
+}
+
+function echoHandler(
+  counter?: { readonly calls: number[] },
+  overrides?: (message: unknown) => Promise<DaemonIpcResponse> | null,
+): DaemonIpcRequestHandler {
+  return async (message: unknown, role: DaemonIpcRole): Promise<DaemonIpcResponse> => {
+    counter?.calls.push(1);
+    const override = overrides?.(message);
+    if (override !== null && override !== undefined) {
+      return override;
+    }
+    return daemonIpcSuccessResponse(idOf(message), { role, echo: message });
+  };
+}
+
+async function connectClient(
+  path: string,
+  credential: Uint8Array,
+  options: { readonly responseTimeoutMs?: number } = {},
+): Promise<DaemonResult<DaemonIpcClient>> {
+  const result = await connectDaemonIpcClient({
+    path,
+    credential,
+    responseTimeoutMs: options.responseTimeoutMs ?? 5_000,
+  });
+  if (result.ok) {
+    clients.push(result.value);
+  }
+  return result;
+}
+
+function endpointPath(endpoint: DaemonIpcEndpoint | undefined): string {
+  if (endpoint === undefined) {
+    throw new Error('expected a bound endpoint');
+  }
+  return endpoint.path;
+}
+
+function requestMessage(id: string): Record<string, unknown> {
+  return {
+    v: 1,
+    id,
+    operation: 'getIntent',
+    args: { intentId: 'intent-ipc-0001' },
+  };
+}
+
+interface RawConnection {
+  readonly socket: Socket;
+  readonly frames: unknown[];
+  readonly closed: Promise<void>;
+  waitForFrame(): Promise<unknown>;
+}
+
+async function rawConnect(path: string): Promise<RawConnection> {
+  const socket = createConnection(path);
+  rawSockets.push(socket);
+  const decoder = new DaemonIpcFrameDecoder();
+  const frames: unknown[] = [];
+  const waiters: ((frame: unknown) => void)[] = [];
+  let consumed = 0;
+  const closed = new Promise<void>((resolveClosed) => {
+    socket.once('close', () => {
+      resolveClosed();
+    });
+  });
+  socket.on('data', (chunk: Buffer) => {
+    const decoded = decoder.push(chunk);
+    if (!decoded.ok) {
+      return;
+    }
+    for (const frame of decoded.value) {
+      frames.push(frame);
+      const waiter = waiters.shift();
+      waiter?.(frame);
+    }
+  });
+  socket.on('error', () => undefined);
+  await new Promise<void>((resolveConnect, rejectConnect) => {
+    socket.once('connect', () => {
+      resolveConnect();
+    });
+    socket.once('error', (error: Error) => {
+      rejectConnect(error);
+    });
+  });
+  return {
+    socket,
+    frames,
+    closed,
+    waitForFrame(): Promise<unknown> {
+      const ready = frames[consumed];
+      if (ready !== undefined) {
+        consumed += 1;
+        return Promise.resolve(ready);
+      }
+      return new Promise<unknown>((resolveFrame) => {
+        waiters.push((frame) => {
+          consumed += 1;
+          resolveFrame(frame);
+        });
+      });
+    },
+  };
+}
+
+function sendRaw(socket: Socket, value: unknown): void {
+  socket.write(`${JSON.stringify(value)}\n`);
+}
+
+describe('IPC transport round-trip', () => {
+  test('agent and operator clients reach their own listener with the listener role', async () => {
+    const setup = await createTestListenerSet(echoHandler());
+    const [agentEndpoint, operatorEndpoint] = setup.set.endpoints;
+    expect(agentEndpoint?.role).toBe('agent');
+    expect(operatorEndpoint?.role).toBe('operator');
+
+    const agent = unwrap(await connectClient(endpointPath(agentEndpoint), setup.agentCredential));
+    const agentResponse = unwrap(await agent.call(requestMessage('request-agent-01')));
+    expect(responseErrorCode(agentResponse)).toBe('OK');
+    if ('result' in agentResponse && agentResponse.result.ok) {
+      const value = agentResponse.result.value as { role: string };
+      expect(value.role).toBe('agent');
+    }
+
+    const operator = unwrap(
+      await connectClient(endpointPath(operatorEndpoint), setup.operatorCredential),
+    );
+    const operatorResponse = unwrap(await operator.call(requestMessage('request-oper-01')));
+    expect(responseErrorCode(operatorResponse)).toBe('OK');
+    if ('result' in operatorResponse && operatorResponse.result.ok) {
+      const value = operatorResponse.result.value as { role: string };
+      expect(value.role).toBe('operator');
+    }
+  });
+
+  test('a wrong role credential is unauthorized and never reaches the handler', async () => {
+    const counter = { calls: [] as number[] };
+    const setup = await createTestListenerSet(echoHandler(counter));
+    const agentEndpoint = setup.set.endpoints[0];
+    const client = unwrap(
+      await connectClient(endpointPath(agentEndpoint), setup.operatorCredential),
+    );
+    const result = await client.call(requestMessage('request-wrong-01'));
+    expect(errorCode(result)).toBe('E_DAEMON_UNAUTHORIZED');
+    await flush();
+    expect(counter.calls).toHaveLength(0);
+  });
+
+  test('credentials load from protected files before any listener exists', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-files-'));
+    directories.push(directory);
+    const agentPath = join(directory, 'agent.credential');
+    const operatorPath = join(directory, 'operator.credential');
+    unwrap(await writeDaemonIpcCredentialFile(agentPath, generateDaemonIpcCredential()));
+    unwrap(await writeDaemonIpcCredentialFile(operatorPath, generateDaemonIpcCredential()));
+    const loaded = unwrap(await loadDaemonIpcCredentialFiles({ agentPath, operatorPath }));
+    expect(loaded.agent).toHaveLength(32);
+    expect(loaded.operator).toHaveLength(32);
+  });
+
+  test('without an operator credential no operator endpoint exists', async () => {
+    const setup = await createTestListenerSet(echoHandler(), { withOperator: false });
+    expect(setup.set.endpoints).toHaveLength(1);
+    expect(setup.set.endpoints[0]?.role).toBe('agent');
+    const operatorEndpoint = unwrap(
+      resolveDaemonIpcEndpoint({
+        instance: setup.instance,
+        role: 'operator',
+        runtimeDir: setup.runtimeDir,
+      }),
+    );
+    expect(await probeDaemonIpcEndpoint(operatorEndpoint)).toBe('absent');
+  });
+});
+
+describe('IPC handshake and framing enforcement', () => {
+  test('a request before handshake is a protocol failure and handler is not called', async () => {
+    const counter = { calls: [] as number[] };
+    const setup = await createTestListenerSet(echoHandler(counter));
+    const raw = await rawConnect(endpointPath(setup.set.endpoints[0]));
+    sendRaw(raw.socket, requestMessage('request-early-01'));
+    const frame = (await raw.waitForFrame()) as DaemonIpcResponse;
+    expect(frame.id).toBe('handshake');
+    expect(responseErrorCode(frame)).toBe('E_DAEMON_PROTOCOL');
+    await raw.closed;
+    expect(counter.calls).toHaveLength(0);
+  });
+
+  test('a second credential frame mid-connection is rejected and the socket closes', async () => {
+    const setup = await createTestListenerSet(echoHandler());
+    const raw = await rawConnect(endpointPath(setup.set.endpoints[0]));
+    sendRaw(raw.socket, {
+      v: 1,
+      credential: encodeDaemonIpcCredential(setup.agentCredential),
+    });
+    sendRaw(raw.socket, requestMessage('request-first-01'));
+    const first = (await raw.waitForFrame()) as DaemonIpcResponse;
+    expect(responseErrorCode(first)).toBe('OK');
+
+    sendRaw(raw.socket, {
+      v: 1,
+      credential: encodeDaemonIpcCredential(setup.agentCredential),
+    });
+    const second = (await raw.waitForFrame()) as DaemonIpcResponse;
+    expect(responseErrorCode(second)).toBe('E_DAEMON_PROTOCOL');
+    await raw.closed;
+  });
+
+  test('malformed JSON and oversized frames close the connection with a protocol frame', async () => {
+    const setup = await createTestListenerSet(echoHandler());
+    const path = endpointPath(setup.set.endpoints[0]);
+
+    const malformed = await rawConnect(path);
+    sendRaw(malformed.socket, {
+      v: 1,
+      credential: encodeDaemonIpcCredential(setup.agentCredential),
+    });
+    malformed.socket.write('{not-json}\n');
+    const malformedFrame = (await malformed.waitForFrame()) as DaemonIpcResponse;
+    expect(responseErrorCode(malformedFrame)).toBe('E_DAEMON_PROTOCOL');
+    await malformed.closed;
+
+    const oversized = await rawConnect(path);
+    sendRaw(oversized.socket, {
+      v: 1,
+      credential: encodeDaemonIpcCredential(setup.agentCredential),
+    });
+    oversized.socket.write(Buffer.alloc(300_000, 0x61));
+    const oversizedFrame = (await oversized.waitForFrame()) as DaemonIpcResponse;
+    expect(responseErrorCode(oversizedFrame)).toBe('E_DAEMON_PROTOCOL');
+    await oversized.closed;
+  });
+
+  test('connections beyond the per-listener limit are destroyed without a frame', async () => {
+    const counter = { calls: [] as number[] };
+    const setup = await createTestListenerSet(echoHandler(counter), {
+      maxConnectionsPerListener: 2,
+    });
+    const path = endpointPath(setup.set.endpoints[0]);
+    const credential = encodeDaemonIpcCredential(setup.agentCredential);
+
+    for (const id of ['request-limit-1', 'request-limit-2']) {
+      const raw = await rawConnect(path);
+      sendRaw(raw.socket, { v: 1, credential });
+      sendRaw(raw.socket, requestMessage(id));
+      const frame = (await raw.waitForFrame()) as DaemonIpcResponse;
+      expect(responseErrorCode(frame)).toBe('OK');
+    }
+    expect(setup.set.activeConnectionCount('agent')).toBe(2);
+
+    const third = await rawConnect(path);
+    sendRaw(third.socket, { v: 1, credential });
+    sendRaw(third.socket, requestMessage('request-limit-3'));
+    await third.closed;
+    expect(third.frames).toHaveLength(0);
+    expect(counter.calls).toHaveLength(2);
+  });
+});
+
+describe('IPC client timeout and disconnect semantics', () => {
+  test('pipelined calls complete out of order by correlation id', async () => {
+    const gate = new Gate();
+    const setup = await createTestListenerSet(async (message: unknown, role: DaemonIpcRole) => {
+      if (idOf(message) === 'request-slow-01') {
+        await gate.promise;
+      }
+      return daemonIpcSuccessResponse(idOf(message), { role, echo: message });
+    });
+    const client = unwrap(
+      await connectClient(endpointPath(setup.set.endpoints[0]), setup.agentCredential),
+    );
+
+    let slowSettled = false;
+    const slow = client.call(requestMessage('request-slow-01')).then((result) => {
+      slowSettled = true;
+      return result;
+    });
+    const fast = unwrap(await client.call(requestMessage('request-fast-01')));
+    expect(responseErrorCode(fast)).toBe('OK');
+    await flush();
+    expect(slowSettled).toBe(false);
+
+    gate.release();
+    const slowResult = unwrap(await slow);
+    expect(responseErrorCode(slowResult)).toBe('OK');
+  });
+
+  test('a response timeout is outcome unknown, does not cancel the handler, and late frames are ignored', async () => {
+    const gate = new Gate();
+    let handlerCompleted = false;
+    const setup = await createTestListenerSet(async (message: unknown, role: DaemonIpcRole) => {
+      if (idOf(message) === 'request-gated-01') {
+        await gate.promise;
+        handlerCompleted = true;
+      }
+      return daemonIpcSuccessResponse(idOf(message), { role, echo: message });
+    });
+    const client = unwrap(
+      await connectClient(endpointPath(setup.set.endpoints[0]), setup.agentCredential, {
+        responseTimeoutMs: 50,
+      }),
+    );
+
+    const timedOut = await client.call(requestMessage('request-gated-01'));
+    expect(errorCode(timedOut)).toBe('E_DAEMON_OUTCOME_UNKNOWN');
+    expect(handlerCompleted).toBe(false);
+
+    gate.release();
+    await flush();
+    expect(handlerCompleted).toBe(true);
+
+    const after = unwrap(await client.call(requestMessage('request-after-01')));
+    expect(responseErrorCode(after)).toBe('OK');
+  });
+
+  test('disconnecting with a pending call resolves as outcome unknown', async () => {
+    const gate = new Gate();
+    const setup = await createTestListenerSet(async (message: unknown, role: DaemonIpcRole) => {
+      await gate.promise;
+      return daemonIpcSuccessResponse(idOf(message), { role, echo: message });
+    });
+    const client = unwrap(
+      await connectClient(endpointPath(setup.set.endpoints[0]), setup.agentCredential),
+    );
+    const pending = client.call(requestMessage('request-pending-01'));
+    await flush();
+    await setup.set.close();
+    const result = await pending;
+    expect(errorCode(result)).toBe('E_DAEMON_OUTCOME_UNKNOWN');
+    gate.release();
+    await flush();
+  });
+
+  test('connecting to a nonexistent endpoint fails without leaking the path', async () => {
+    const instance = `absent-${randomBytes(4).toString('hex')}`;
+    const endpoint = unwrap(
+      resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir: tmpdir() }),
+    );
+    const result = await connectDaemonIpcClient({
+      path: endpoint.path,
+      credential: generateDaemonIpcCredential(),
+    });
+    expect(errorCode(result)).toBe('E_DAEMON_PROTOCOL');
+    if (!result.ok) {
+      expect(JSON.stringify(result.error)).not.toContain(instance);
+    }
+  });
+});
+
+describe('IPC listener lifecycle', () => {
+  test('a live operator endpoint refuses the bind and rolls back the agent listener', async () => {
+    // Build a set on a fresh instance whose operator endpoint is pre-bound.
+    const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-bind-'));
+    directories.push(directory);
+    const runtimeDir = join(directory, 'run');
+    const instance = `test-${randomBytes(4).toString('hex')}`;
+    const operatorEndpoint = unwrap(
+      resolveDaemonIpcEndpoint({ instance, role: 'operator', runtimeDir }),
+    );
+    const agentEndpoint = unwrap(resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir }));
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+    const prebound = createServer();
+    rawServers.push(prebound);
+    await new Promise<void>((resolveListen, rejectListen) => {
+      prebound.once('error', (error: Error) => {
+        rejectListen(error);
+      });
+      prebound.listen(operatorEndpoint.path, () => {
+        resolveListen();
+      });
+    });
+
+    const set = unwrap(
+      createDaemonIpcListenerSet({
+        instance,
+        runtimeDir,
+        credentials: {
+          agent: generateDaemonIpcCredential(),
+          operator: generateDaemonIpcCredential(),
+        },
+        handler: echoHandler(),
+      }),
+    );
+    listenerSets.push(set);
+    const listenResult = await set.listen();
+    expect(errorCode(listenResult)).toBe('E_DAEMON_ALREADY_RUNNING');
+    expect(await probeDaemonIpcEndpoint(agentEndpoint)).toBe('absent');
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'a stale POSIX socket file is replaced on bind',
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-stale-'));
+      directories.push(directory);
+      const runtimeDir = join(directory, 'run');
+      const instance = `test-${randomBytes(4).toString('hex')}`;
+      const agentEndpoint = unwrap(
+        resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir }),
+      );
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+      const prebound = createServer();
+      await new Promise<void>((resolveListen, rejectListen) => {
+        prebound.once('error', (error: Error) => {
+          rejectListen(error);
+        });
+        prebound.listen(agentEndpoint.path, () => {
+          resolveListen();
+        });
+      });
+      await new Promise<void>((resolveClose) => {
+        prebound.close(() => {
+          resolveClose();
+        });
+      });
+      // Node leaves the socket file behind; it is now a stale endpoint.
+      expect(existsSync(agentEndpoint.path)).toBe(true);
+      expect(await probeDaemonIpcEndpoint(agentEndpoint)).toBe('stale');
+
+      const agentCredential = generateDaemonIpcCredential();
+      const set = unwrap(
+        createDaemonIpcListenerSet({
+          instance,
+          runtimeDir,
+          credentials: { agent: agentCredential },
+          handler: echoHandler(),
+        }),
+      );
+      listenerSets.push(set);
+      const listenResult = await set.listen();
+      expect(listenResult.ok).toBe(true);
+      const client = unwrap(await connectClient(agentEndpoint.path, agentCredential));
+      const response = unwrap(await client.call(requestMessage('request-stale-01')));
+      expect(responseErrorCode(response)).toBe('OK');
+    },
+  );
+
+  test.skipIf(process.platform === 'win32')(
+    'close removes only the socket file this process bound',
+    async () => {
+      const setup = await createTestListenerSet(echoHandler());
+      const endpoint = setup.set.endpoints[0];
+      if (endpoint === undefined) {
+        throw new Error('expected an agent endpoint');
+      }
+      const identity = await daemonIpcEndpointIdentity(endpoint);
+      expect(identity).not.toBeNull();
+      await unlink(endpoint.path);
+      await writeFile(endpoint.path, 'not-ours\n', 'utf8');
+      await setup.set.close();
+      expect(await readFile(endpoint.path, 'utf8')).toBe('not-ours\n');
+    },
+  );
+
+  test.skipIf(process.platform === 'win32')(
+    'close removes a normally bound socket file',
+    async () => {
+      const setup = await createTestListenerSet(echoHandler());
+      const endpoint = setup.set.endpoints[0];
+      if (endpoint === undefined) {
+        throw new Error('expected an agent endpoint');
+      }
+      expect(existsSync(endpoint.path)).toBe(true);
+      await setup.set.close();
+      expect(existsSync(endpoint.path)).toBe(false);
+    },
+  );
+});
