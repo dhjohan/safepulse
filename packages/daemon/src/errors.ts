@@ -23,6 +23,16 @@ export const DAEMON_ERROR_CODES = [
   'E_DAEMON_CONFIG',
   /** An internal invariant was violated. Never a success. */
   'E_DAEMON_INVARIANT',
+  /** The IPC credential was rejected. */
+  'E_DAEMON_UNAUTHORIZED',
+  /** An IPC message was malformed or violated the protocol. */
+  'E_DAEMON_PROTOCOL',
+  /** The operation is unknown or unavailable on this listener. */
+  'E_DAEMON_OPERATION_NOT_FOUND',
+  /** The daemon could not accept more work of this kind right now. */
+  'E_DAEMON_OVERLOADED',
+  /** The operation may have happened; its outcome is unknown. */
+  'E_DAEMON_OUTCOME_UNKNOWN',
 ] as const;
 
 export type DaemonErrorCode = (typeof DAEMON_ERROR_CODES)[number];

@@ -268,9 +268,10 @@ The heartbeat timer lives in the daemon, not in the ledger. A ledger timer would
 process alive, would have to be cancelled, and would fire during a sweep that should be fencing
 itself. The daemon owns the cadence; the ledger owns the fence.
 
-In E2 there are no listeners yet: step 5 is an explicit no-op, and `READY` follows the start of
-the heartbeat. The step remains in the contract so E3 cannot bind a listener earlier in the
-sequence without changing the contract deliberately.
+Through E3.1 there are still no real listeners: step 5 remains an explicit no-op in the Node
+adapter, and `READY` follows the start of the heartbeat. E3.1 adds only the pure protocol
+validator. The step remains in the contract so a later E3 transport step cannot bind a listener
+earlier in the sequence without changing the contract deliberately.
 
 ## Ownership
 
@@ -290,21 +291,35 @@ Initial timing: 15-second TTL, 5-second heartbeat, heartbeat ≤ TTL / 3.
 
 ### Transport
 
-- Windows: named pipe `\\.\pipe\safepulse-<instance>`.
-- POSIX: Unix domain socket in an owner-only runtime directory outside the repository.
+- Windows: named pipes `\\.\pipe\safepulse-<instance>-agent` and
+  `\\.\pipe\safepulse-<instance>-operator`.
+- POSIX: Unix domain sockets named `safepulse-<instance>-agent.sock` and
+  `safepulse-<instance>-operator.sock` in an owner-only runtime directory outside the repository.
+- `<instance>` is 1–48 characters matching `[A-Za-z0-9][A-Za-z0-9_-]*`. It is an endpoint
+  selector only; it carries no authority.
 - No TCP.
 
 ### Handshake
 
-The client sends the protocol version and its role credential once. The server compares
-in constant time and closes with `E_DAEMON_UNAUTHORIZED` on failure. Subsequent frames
-on that connection omit the credential.
+The first frame on a connection is exactly
+`{ "v": 1, "credential": "<43 chars>" }`. The credential text is the canonical unpadded
+base64url encoding of exactly 32 bytes. The server compares the decoded bytes in constant
+time and closes with `E_DAEMON_UNAUTHORIZED` on failure. A malformed handshake shape is
+`E_DAEMON_PROTOCOL`; a well-formed but wrong credential is authentication failure, not a
+second handshake.
+
+Subsequent frames omit the credential. A later `credential` or `role` field is an unknown
+field and is rejected as malformed. No request frame carries authority.
 
 The listener, not the request, determines authority.
 
 ### Framing
 
-One JSON object per line.
+One JSON object per line, terminated by LF or CRLF. The 256 KiB request limit counts the
+UTF-8 bytes of the JSON value before the terminator. Empty lines and duplicate JSON keys are
+malformed, even if a permissive parser would collapse duplicates. Frames may be pipelined;
+responses correlate by `id` and may complete out of order. Request IDs correlate only and do
+not deduplicate work.
 
 ```json
 { "v": 1, "id": "request-0001", "operation": "prepareIntent", "args": {} }
@@ -336,22 +351,31 @@ Ambiguous outcome:
   "v": 1,
   "id": "request-0001",
   "outcome": "UNKNOWN",
-  "error": { "code": "E_DAEMON_OUTCOME_UNKNOWN" }
+  "error": {
+    "code": "E_DAEMON_OUTCOME_UNKNOWN",
+    "message": "the operation outcome is unknown; establish the actual state with a read before retrying",
+    "details": {},
+    "agentActions": []
+  }
 }
 ```
 
 ### Limits
 
-| Limit                      | Value   |
-| :------------------------- | :------ |
-| Request size               | 256 KiB |
-| Connections per listener   | 16      |
-| Queued mutations, global   | 128     |
-| Default response timeout   | 30 s    |
-| Maximum operation duration | 5 min   |
+| Limit                        | Value                                  |
+| :--------------------------- | :------------------------------------- |
+| Request size                 | 256 KiB, excluding the line terminator |
+| Connections per listener     | 16                                     |
+| Unresolved mutations, global | 128, including the executing mutation  |
+| Default response timeout     | 30 s                                   |
+| Maximum operation duration   | 5 min                                  |
 
-Unknown fields are rejected. Unknown operations return
-`E_DAEMON_OPERATION_NOT_FOUND` and change nothing.
+Unknown fields are rejected before a facade is invoked. Unknown operations, cross-role
+operations, and host-only `start`/`close` return `E_DAEMON_OPERATION_NOT_FOUND` and change
+nothing. Overload classification is fixed by operation: `getIntent`, `listClaims`, `status`,
+`evaluateIntentCollision`, `inspectIntegrity`, and `describe` are safe reads; every other
+callable IPC operation, including `heartbeat` and lifecycle controls, is a mutation for queue
+accounting. Only safe reads may return retryable overload, and only before invocation.
 
 ### Timeouts and retries
 
@@ -405,6 +429,14 @@ daemon exists to keep singular.
 
 An operator operation attempted on the agent listener returns
 `E_DAEMON_OPERATION_NOT_FOUND` and changes nothing.
+
+Argument encoding is operation-specific and strict at every nesting level:
+`recordDispatchStart` carries its request fields plus `requestId`; `listClaims` carries
+`{ "intentId": "..." }`; `runRecovery` requires `recoveredAt`; and `quiesce`/`shutdown` carry
+either `{}` or `{ "timeoutMs": <positive safe integer> }`. Nested intent, evidence,
+resolution, and retry-authorization objects use the same validation as the in-process
+contract. E3.1 implements this validation purely; no socket or dispatcher is introduced by
+that step.
 
 ## Admission matrix
 

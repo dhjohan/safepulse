@@ -136,6 +136,11 @@ const REFUSAL_MESSAGES: Record<DaemonErrorCode, string> = {
   E_DAEMON_DRAIN_ABANDONED: 'the drain was abandoned before it completed',
   E_DAEMON_CONFIG: 'the daemon configuration was rejected',
   E_DAEMON_INVARIANT: 'an internal invariant was violated',
+  E_DAEMON_UNAUTHORIZED: 'the IPC credential was rejected',
+  E_DAEMON_PROTOCOL: 'the IPC message is malformed',
+  E_DAEMON_OPERATION_NOT_FOUND: 'the operation is not available on this listener',
+  E_DAEMON_OVERLOADED: 'the daemon could not accept this work right now',
+  E_DAEMON_OUTCOME_UNKNOWN: 'the operation outcome is unknown',
 };
 
 function refusal<T>(code: DaemonErrorCode): CoordinatorResult<T> {
