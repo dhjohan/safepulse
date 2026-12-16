@@ -7,7 +7,8 @@
  *
  * - success results and representative `E_LEDGER_*` errors are identical to the direct
  *   ledger's (the oracle test), never reshaped by the coordinator;
- * - every non-settlement mutation is refused before storage while QUIESCING, each proved
+ * - every new-work operation refused by the admission matrix is refused before storage while
+ *   QUIESCING; idempotent operations are proved absent directly, and the remainder are proved
  *   by the same request succeeding as a first-time operation after `resume`;
  * - the two facades expose exactly the surfaces ADR 0007 (as amended by ADR 0008) promises:
  *   no lifecycle or administration on the agent facade, no agent mutation path on the
@@ -39,6 +40,7 @@ import {
   prepareToReconciledAbsent,
   prepareToUnknown,
   retryGrant,
+  unwrap as unwrapDirect,
   type DaemonFixture,
 } from '../support/fixture.js';
 
@@ -461,25 +463,73 @@ describe('operator command success paths', () => {
     expect(registered.authorization.authorizationId).toBe('retry-auth-cp-0022');
   });
 
-  test('an unbound grant is refused with the ledger error unchanged', async () => {
+  test('an unbound grant is refused with the complete ledger error unchanged', async () => {
     const fx = await startedFixture();
-    const absent = await prepareToReconciledAbsent(fx.agent, {
-      intentId: 'intent-cp-0023',
-      naturalKey: keyFor('0023'),
-    });
-    const unbound = {
-      ...retryGrant({
-        authorizationId: 'retry-auth-cp-0023',
-        originalIntentId: absent.intentId,
-        supersedingIntentId: 'intent-cp-retry-0023',
-        naturalKeys: [keyFor('0023')],
-      }),
-      supersedingIntentId: null,
-    };
-    const refused = await fx.operator.registerRetryAuthorization({ authorization: unbound });
-    expect(refused.ok).toBe(false);
-    if (!refused.ok) {
-      expect(refused.error.code).toBe('E_RETRY_NOT_AUTHORIZED');
+    const intentId = 'intent-cp-0023';
+    const naturalKey = keyFor('0023');
+    await prepareToReconciledAbsent(fx.agent, { intentId, naturalKey });
+
+    const directDirectory = mkdtempSync(join(tmpdir(), 'safepulse-ledger-grant-error-'));
+    const directPath = join(directDirectory, 'ledger.db');
+    const opened = openLedgerStore({ databasePath: directPath }, ISO.created);
+    if (!opened.ok) {
+      throw new Error(`direct store could not open: ${opened.error.code}`);
+    }
+    const direct = opened.value;
+    try {
+      const directRecovered = await direct.runRecovery({ recoveredAt: ISO.created });
+      if (!directRecovered.ok) {
+        throw new Error(`direct recovery failed: ${directRecovered.error.code}`);
+      }
+      const directPrepared = unwrapDirect(
+        await direct.prepareIntent({ candidate: buildIntent({ intentId, naturalKey }) }),
+      );
+      const directDispatched = unwrapDirect(
+        await direct.recordDispatchStart({
+          intentId,
+          expectedRecordVersion: directPrepared.recordVersion,
+          dispatchedAt: ISO.dispatched,
+        }),
+      );
+      const directUnknown = unwrapDirect(
+        await direct.markUnknownOutcome({
+          intentId,
+          expectedRecordVersion: directDispatched.recordVersion,
+          occurredAt: ISO.unknown,
+          cause: 'COMMAND_FAILED_NONZERO',
+        }),
+      );
+      unwrapDirect(
+        await direct.reconcileAbsent({
+          intentId,
+          expectedRecordVersion: directUnknown.recordVersion,
+          evidence: absenceEvidence(),
+          occurredAt: ISO.reconciled,
+        }),
+      );
+
+      const unbound = {
+        ...retryGrant({
+          authorizationId: 'retry-auth-cp-0023',
+          originalIntentId: intentId,
+          supersedingIntentId: 'intent-cp-retry-0023',
+          naturalKeys: [naturalKey],
+        }),
+        supersedingIntentId: null,
+      };
+      const directRefused = await direct.registerRetryAuthorization({ authorization: unbound });
+      const coordinatorRefused = await fx.operator.registerRetryAuthorization({
+        authorization: unbound,
+      });
+      expect(directRefused.ok).toBe(false);
+      expect(coordinatorRefused.ok).toBe(false);
+      if (!directRefused.ok && !coordinatorRefused.ok) {
+        expect(coordinatorRefused.error).toEqual(directRefused.error);
+        expect(coordinatorRefused.error.code).toBe('E_RETRY_NOT_AUTHORIZED');
+      }
+    } finally {
+      await direct.close();
+      rmSync(directDirectory, { recursive: true, force: true });
     }
   });
 
@@ -598,7 +648,7 @@ describe('operator command success paths', () => {
 });
 
 describe('quiescence refusal parity', () => {
-  test('every non-settlement mutation is refused while QUIESCING and succeeds after resume', async () => {
+  test('every refused new-work operation leaves no write while QUIESCING', async () => {
     const fx = await startedFixture();
     const { agent, operator } = fx;
 
@@ -710,6 +760,13 @@ describe('quiescence refusal parity', () => {
       naturalKey: keyFor('q-new'),
     });
     expectRefused('prepareIntent', await agent.prepareIntent({ candidate: newCandidate }));
+    // An identical prepare is idempotent, so success after resume would not prove the
+    // refusal wrote nothing. Reads stay admitted while QUIESCING, so prove absence directly.
+    const absentDuringQuiescence = await agent.getIntent({ intentId: newCandidate.intentId });
+    expect(absentDuringQuiescence.ok).toBe(false);
+    if (!absentDuringQuiescence.ok) {
+      expect(absentDuringQuiescence.error.code).toBe('E_LEDGER_NOT_FOUND');
+    }
     expectRefused(
       'recordDispatchStart',
       await agent.recordDispatchStart(
@@ -911,9 +968,37 @@ describe('quiescence refusal parity', () => {
     );
     expect(resolved.record.state).toBe('RECONCILED_COMMIT');
 
+    // A repeated identical grant is idempotent, so success after resume would not prove the
+    // refusal wrote nothing. Supersession with an unregistered grant is a direct absence
+    // proof through the public API.
+    const unregisteredSuperseding = await operator.createSupersedingIntent(
+      supersedingRequest({
+        grant: grantForRegistration,
+        originalIntentId: grantRegistrationTarget.intentId,
+        intentId: 'intent-cp-q-retry-reg',
+        naturalKey: keyFor('q-grantreg'),
+      }),
+    );
+    expect(unregisteredSuperseding.ok).toBe(false);
+    if (!unregisteredSuperseding.ok) {
+      expect(unregisteredSuperseding.error.code).toBe('E_LEDGER_NOT_FOUND');
+    }
+
     unwrapCoordinator(
       await operator.registerRetryAuthorization({ authorization: grantForRegistration }),
     );
+    const registeredSuperseding = unwrapCoordinator(
+      await operator.createSupersedingIntent(
+        supersedingRequest({
+          grant: grantForRegistration,
+          originalIntentId: grantRegistrationTarget.intentId,
+          intentId: 'intent-cp-q-retry-reg',
+          naturalKey: keyFor('q-grantreg'),
+        }),
+      ),
+    );
+    expect(registeredSuperseding.record.state).toBe('INTENT_PREPARED');
+
     const superseding = unwrapCoordinator(
       await operator.createSupersedingIntent(
         supersedingRequest({
