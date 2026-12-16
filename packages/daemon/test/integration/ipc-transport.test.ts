@@ -4,8 +4,8 @@
  * The handler in this suite is an echo/gate seam only: no coordinator or
  * ledger is involved, because binder and dispatcher integration are E3.3 and
  * E3.4. Synchronization is event-based (decoded frames, socket close, gated
- * handler promises); the only wall-clock value is the client's own response
- * timeout under test, fired while the handler is provably blocked.
+ * handler promises) and every timeout under test is driven through an
+ * injected manual clock, so no assertion depends on wall-clock scheduling.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -704,14 +704,21 @@ describe('IPC client timeout and disconnect semantics', () => {
       }
       return daemonIpcSuccessResponse(idOf(message), { role, echo: message });
     });
+    const scheduler = new ManualScheduler();
     const client = unwrap(
       await connectClient(endpointPath(setup.set.endpoints[0]), setup.agentCredential, {
-        responseTimeoutMs: 50,
+        responseTimeoutMs: 30_000,
+        scheduler,
       }),
     );
 
-    const timedOut = await client.call(requestMessage('request-gated-01'));
-    expect(errorCode(timedOut)).toBe('E_DAEMON_OUTCOME_UNKNOWN');
+    const timedOut = client.call(requestMessage('request-gated-01'));
+    await flush();
+    // Drive the deadline through the injected clock; no wall-clock wait and
+    // no dependence on scheduler granularity.
+    expect(scheduler.scheduledCount).toBe(1);
+    scheduler.fireAll();
+    expect(errorCode(await timedOut)).toBe('E_DAEMON_OUTCOME_UNKNOWN');
     expect(handlerCompleted).toBe(false);
 
     gate.release();
@@ -720,6 +727,8 @@ describe('IPC client timeout and disconnect semantics', () => {
 
     const after = unwrap(await client.call(requestMessage('request-after-01')));
     expect(responseErrorCode(after)).toBe('OK');
+    // The settled call left no timer behind.
+    expect(scheduler.scheduledCount).toBe(0);
   });
 
   test('a timed-out correlation id can never be reused and its late response resolves nothing', async () => {
