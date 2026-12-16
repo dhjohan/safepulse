@@ -17,6 +17,7 @@ import { afterEach } from 'vitest';
 import { DAEMON_ERROR_CODES } from '@safepulse/daemon';
 import * as daemon from '@safepulse/daemon';
 import * as daemonNode from '@safepulse/daemon/node';
+import * as daemonNodeIpc from '@safepulse/daemon/node-ipc';
 
 const directories: string[] = [];
 
@@ -68,6 +69,25 @@ const ROOT_EXPORTS = [
 
 const NODE_EXPORTS = ['createCoordinator'] as const;
 
+const NODE_IPC_EXPORTS = [
+  'DAEMON_IPC_MAX_RETAINED_BYTES',
+  'connectDaemonIpcClient',
+  'createDaemonIpcListenerSet',
+  'daemonIpcCredentialsEqual',
+  'decodeDaemonIpcCredentialText',
+  'encodeDaemonIpcCredential',
+  'encodeDaemonIpcFrame',
+  'DaemonIpcFrameDecoder',
+  'generateDaemonIpcCredential',
+  'loadDaemonIpcCredentialFile',
+  'loadDaemonIpcCredentialFiles',
+  'probeDaemonIpcEndpoint',
+  'probeDaemonIpcEndpointDetailed',
+  'resolveDaemonIpcEndpoint',
+  'serveDaemonIpcConnection',
+  'writeDaemonIpcCredentialFile',
+] as const;
+
 describe('daemon root exports', () => {
   test('the pure root exports its model', () => {
     for (const name of ROOT_EXPORTS) {
@@ -79,6 +99,13 @@ describe('daemon root exports', () => {
     for (const name of NODE_EXPORTS) {
       expect(daemonNode, `missing export ${name}`).toHaveProperty(name);
     }
+  });
+
+  test('the node-ipc adapter exports the transport primitives', () => {
+    for (const name of NODE_IPC_EXPORTS) {
+      expect(daemonNodeIpc, `missing export ${name}`).toHaveProperty(name);
+    }
+    expect(daemonNodeIpc).not.toHaveProperty('createCoordinator');
   });
 
   test('the pure root imports no Node built-in', () => {

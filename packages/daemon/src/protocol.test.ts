@@ -224,6 +224,7 @@ describe('IPC protocol constants and operation surfaces', () => {
       queuedMutations: 128,
       defaultResponseTimeoutMs: 30_000,
       maxOperationDurationMs: 300_000,
+      handshakeTimeoutMs: 10_000,
     });
   });
 

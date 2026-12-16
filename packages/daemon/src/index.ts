@@ -61,6 +61,7 @@ export {
   daemonIpcUnknownOutcomeResponse,
   isDaemonIpcInstanceName,
   isDaemonIpcOperationForRole,
+  isDaemonIpcRequestId,
   parseDaemonIpcHandshake,
   parseDaemonIpcRequest,
   parseDaemonIpcResponse,

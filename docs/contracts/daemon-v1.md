@@ -268,10 +268,11 @@ The heartbeat timer lives in the daemon, not in the ledger. A ledger timer would
 process alive, would have to be cancelled, and would fire during a sweep that should be fencing
 itself. The daemon owns the cadence; the ledger owns the fence.
 
-Through E3.1 there are still no real listeners: step 5 remains an explicit no-op in the Node
-adapter, and `READY` follows the start of the heartbeat. E3.1 adds only the pure protocol
-validator. The step remains in the contract so a later E3 transport step cannot bind a listener
-earlier in the sequence without changing the contract deliberately.
+Through E3.2 there are still no coordinator-bound listeners: step 5 remains an explicit no-op
+in the Node adapter, and `READY` follows the start of the heartbeat. E3.1 added the pure
+protocol validator and E3.2 the standalone Node transport; wiring the transport into this
+step is a later E3 step. The step remains in the contract so that wiring cannot bind a
+listener earlier in the sequence without changing the contract deliberately.
 
 ## Ownership
 
@@ -298,6 +299,31 @@ Initial timing: 15-second TTL, 5-second heartbeat, heartbeat ≤ TTL / 3.
 - `<instance>` is 1–48 characters matching `[A-Za-z0-9][A-Za-z0-9_-]*`. It is an endpoint
   selector only; it carries no authority.
 - No TCP.
+- Agent and operator credentials are separate files outside the repository, each containing
+  the 43-character canonical credential text with at most one trailing newline. POSIX
+  credential files must grant nothing to group or other users (mode `0600`); on Windows the
+  file ACL is the deployer's responsibility. A deployment that provisions no operator
+  credential gets no operator listener — never an unauthenticated one. Credential files are
+  loaded and validated before the coordinator or database is created.
+- The POSIX runtime directory is created with mode `0700` when absent and refused when it is
+  a symlink, not a directory, accessible to group or other users, or the repository root
+  itself (equal to the current working directory). Socket paths over 100 UTF-8 bytes are
+  refused before binding.
+- A pre-existing POSIX socket file is probed before binding, and only after ledger ownership
+  has been acquired by the embedding process. Only a conclusive refused-connection probe
+  licenses removing it; timeouts, authentication failures, malformed responses, and every
+  other inconclusive result fail closed and remove nothing. The probe captures the socket
+  file's device/inode identity before it connects, and a stale result licenses removal only
+  against that exact identity: a file that replaced the path between probe and removal fails
+  the identity check and is left as found. On shutdown only the socket file whose
+  device/inode identity this process bound is removed; a replaced file is left alone.
+- Listener teardown never reports unconfirmed success: if a stash, restore, or removal
+  step during `close()` fails, `close()` returns a bounded failure, the set stays
+  retryable, and a later `close()` redoes only the unconfirmed steps - a stashed
+  replacement file is retried back to its path rather than lost. Concurrent `close()`
+  calls share one attempt. A failed bind rollback that cannot confirm endpoint cleanup
+  keeps the original bind failure and marks it `rollbackCleanup: "incomplete"`; no
+  endpoint path or credential appears in either error.
 
 ### Handshake
 
@@ -309,7 +335,23 @@ time and closes with `E_DAEMON_UNAUTHORIZED` on failure. A malformed handshake s
 second handshake.
 
 Subsequent frames omit the credential. A later `credential` or `role` field is an unknown
-field and is rejected as malformed. No request frame carries authority.
+field and is rejected as malformed. No request frame carries authority. Handshake failure is
+reported as one bounded failure frame with `id: "handshake"` carrying
+`E_DAEMON_UNAUTHORIZED` (wrong credential) or `E_DAEMON_PROTOCOL` (malformed handshake),
+after which the server closes the connection.
+
+Any session failure latches the connection: once a protocol or authentication failure has
+written its single bounded failure frame, the session decodes no further frames and starts
+no new handler invocation, even for requests already decoded and queued when the failure
+occurred. Operations already running are not cancelled; their responses may be lost with
+the closed connection, which clients treat as unknown outcome.
+
+An unauthenticated connection that does not complete its handshake within the contract's
+handshake timeout - 10 seconds by default, configurable per listener set and rejected as
+invalid configuration outside the positive-safe-integer range - is failed with the same
+bounded `id: "handshake"` failure frame carrying `E_DAEMON_PROTOCOL`, then closed. Idle
+connections therefore cannot occupy connection slots indefinitely. The deadline is cleared
+once the handshake is authenticated and by any session failure.
 
 The listener, not the request, determines authority.
 
@@ -317,9 +359,17 @@ The listener, not the request, determines authority.
 
 One JSON object per line, terminated by LF or CRLF. The 256 KiB request limit counts the
 UTF-8 bytes of the JSON value before the terminator. Empty lines and duplicate JSON keys are
-malformed, even if a permissive parser would collapse duplicates. Frames may be pipelined;
-responses correlate by `id` and may complete out of order. Request IDs correlate only and do
-not deduplicate work.
+malformed, even if a permissive parser would collapse duplicates. Buffering is bounded by
+the same byte limit: a peer that never sends a newline is refused as soon as its pending
+line proves it must exceed the limit. Frames may be pipelined; responses correlate by `id`
+and may complete out of order. The server enforces its 16 unanswered frames per connection
+as a hard budget at decode time: a chunk is accepted only up to the remaining capacity, and
+excess complete frames wait in the decoder's remainder instead of joining the queue,
+draining as in-flight work completes. No frame is dropped or failed merely for arriving in
+a burst; a peer is paused while it holds a backlog of complete frames, and the retained
+backlog is byte-capped (1 MiB), so a flood faster than the consumer drains fails closed
+rather than growing decoder memory. Request IDs correlate only and do not deduplicate work.
+The v1 client decodes responses under the same 256 KiB bound.
 
 ```json
 { "v": 1, "id": "request-0001", "operation": "prepareIntent", "args": {} }
@@ -391,6 +441,13 @@ Callers establish state with `getIntent`, `listClaims`, `inspectIntegrity`, or
 read-only reconciliation. Request identifiers are correlation-only; this version makes
 no exactly-once claim.
 
+On one IPC connection a correlation ID is single-use: once it has settled - answered,
+timed out, or failed to write - the client refuses to reuse it, and a response carrying
+an already-settled ID is ignored rather than matched to a newer call. Without that rule a
+late response for a timed-out mutation could resolve a different operation that recycled
+the same ID, reporting one operation's outcome as another's. IDs may be reused across
+connections; the guarantee is per connection lifetime.
+
 ## Operation surfaces
 
 In E2 these surfaces are the two in-process facades of ADR 0007 as amended by ADR 0008:
@@ -435,8 +492,9 @@ Argument encoding is operation-specific and strict at every nesting level:
 `{ "intentId": "..." }`; `runRecovery` requires `recoveredAt`; and `quiesce`/`shutdown` carry
 either `{}` or `{ "timeoutMs": <positive safe integer> }`. Nested intent, evidence,
 resolution, and retry-authorization objects use the same validation as the in-process
-contract. E3.1 implements this validation purely; no socket or dispatcher is introduced by
-that step.
+contract. E3.2 adds the Node transport primitives (framing, credential files, endpoint
+binding, connection sessions, client) without a dispatcher; mapping validated frames onto
+facades remains a later E3 step.
 
 ## Admission matrix
 

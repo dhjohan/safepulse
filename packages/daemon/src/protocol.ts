@@ -84,6 +84,8 @@ export const DAEMON_IPC_LIMITS = {
   defaultResponseTimeoutMs: 30_000,
   /** Maximum time the server waits before responding unknown. */
   maxOperationDurationMs: 5 * 60_000,
+  /** Maximum time the server waits for the handshake frame before failing a connection. */
+  handshakeTimeoutMs: 10_000,
 } as const;
 
 /** Length of one credential before base64url encoding. */
@@ -321,8 +323,13 @@ function parseTimestamp(value: unknown): UtcTimestamp | null {
   return parseWith(UtcTimestampSchema, value);
 }
 
+/** True when a value is a legal IPC request-correlation identifier. */
+export function isDaemonIpcRequestId(value: unknown): value is string {
+  return typeof value === 'string' && REQUEST_ID_PATTERN.test(value);
+}
+
 function parseRequestId(value: unknown): string | null {
-  return typeof value === 'string' && REQUEST_ID_PATTERN.test(value) ? value : null;
+  return isDaemonIpcRequestId(value) ? value : null;
 }
 
 function parseDispatchRequestId(value: unknown): string | null {

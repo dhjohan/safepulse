@@ -7,6 +7,7 @@
     "paths": {
       "@safepulse/daemon": ["./src/index.ts"],
       "@safepulse/daemon/node": ["./src/node-store.ts"],
+      "@safepulse/daemon/node-ipc": ["./src/node-ipc.ts"],
       "@safepulse/ledger": ["../ledger/src/index.ts"],
       "@safepulse/ledger/node": ["../ledger/src/node-store.ts"],
       "@safepulse/schema": ["../schema/src/index.ts"]

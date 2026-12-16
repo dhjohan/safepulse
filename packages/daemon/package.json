@@ -11,6 +11,10 @@
     "./node": {
       "types": "./dist/node-store.d.ts",
       "default": "./dist/node-store.js"
+    },
+    "./node-ipc": {
+      "types": "./dist/node-ipc.d.ts",
+      "default": "./dist/node-ipc.js"
     }
   },
   "files": [
