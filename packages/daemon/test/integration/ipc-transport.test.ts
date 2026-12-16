@@ -558,28 +558,37 @@ describe('IPC listener lifecycle', () => {
       );
       const { mkdir } = await import('node:fs/promises');
       await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
-      // A graceful server close unlinks its socket file, so manufacture the
-      // stale state the way crashed daemons leave it: bind in a worker and
-      // terminate the worker without cleanup.
-      const { Worker } = await import('node:worker_threads');
-      const worker = new Worker(
-        `const net = require('node:net');
-         const { parentPort } = require('node:worker_threads');
+      // A graceful server close (and even worker termination) unlinks its
+      // socket file, so manufacture the stale state the way a killed daemon
+      // leaves it: bind in a forked child and SIGKILL it before any cleanup
+      // code can run.
+      const { fork } = await import('node:child_process');
+      const scriptPath = join(directory, 'bind-socket.mjs');
+      await writeFile(
+        scriptPath,
+        `import net from 'node:net';
          const server = net.createServer();
          server.listen(${JSON.stringify(agentEndpoint.path)}, () => {
-           parentPort.postMessage('listening');
+           process.send?.('listening');
          });`,
-        { eval: true },
+        'utf8',
       );
+      const child = fork(scriptPath, [], { silent: true });
       await new Promise<void>((resolveListen, rejectListen) => {
-        worker.once('message', () => {
+        child.once('message', () => {
           resolveListen();
         });
-        worker.once('error', (error: Error) => {
+        child.once('error', (error: Error) => {
           rejectListen(error);
         });
       });
-      await worker.terminate();
+      const exited = new Promise<void>((resolveExit) => {
+        child.once('exit', () => {
+          resolveExit();
+        });
+      });
+      child.kill('SIGKILL');
+      await exited;
       expect(existsSync(agentEndpoint.path)).toBe(true);
       expect(await probeDaemonIpcEndpoint(agentEndpoint)).toBe('stale');
 
