@@ -311,8 +311,11 @@ Initial timing: 15-second TTL, 5-second heartbeat, heartbeat ≤ TTL / 3.
 - A pre-existing POSIX socket file is probed before binding, and only after ledger ownership
   has been acquired by the embedding process. Only a conclusive refused-connection probe
   licenses removing it; timeouts, authentication failures, malformed responses, and every
-  other inconclusive result fail closed and remove nothing. On shutdown only the socket file
-  whose device/inode identity this process bound is removed; a replaced file is left alone.
+  other inconclusive result fail closed and remove nothing. The probe captures the socket
+  file's device/inode identity before it connects, and a stale result licenses removal only
+  against that exact identity: a file that replaced the path between probe and removal fails
+  the identity check and is left as found. On shutdown only the socket file whose
+  device/inode identity this process bound is removed; a replaced file is left alone.
 
 ### Handshake
 

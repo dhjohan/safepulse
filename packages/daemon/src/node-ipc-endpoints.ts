@@ -204,32 +204,60 @@ function probeConnect(
 }
 
 /**
- * Classifies an endpoint without disturbing it. A successful probe
- * connection is destroyed immediately. `stale` is returned only for the
- * conclusive `ECONNREFUSED` case, which is the single result that licenses
- * removing a pre-existing POSIX socket file.
+ * Probe result: the classification plus the device/inode identity of the
+ * socket file observed at probe time. The identity is captured *before* the
+ * probe connect, so a caller that removes on `stale` can license removal
+ * only against this exact file: anything that replaced the path between the
+ * observation and the removal fails the identity check and survives.
  */
-export async function probeDaemonIpcEndpoint(
+export interface DaemonIpcEndpointProbe {
+  readonly status: DaemonIpcEndpointStatus;
+  /** Null for Windows pipes and whenever no socket file was observed. */
+  readonly identity: DaemonIpcEndpointIdentity | null;
+}
+
+/**
+ * Classifies an endpoint without disturbing it, reporting the observed file
+ * identity alongside the status. A successful probe connection is destroyed
+ * immediately. `stale` is returned only for the conclusive `ECONNREFUSED`
+ * case, which is the single result that licenses removing a pre-existing
+ * POSIX socket file.
+ */
+export async function probeDaemonIpcEndpointDetailed(
   endpoint: DaemonIpcEndpoint,
   options: DaemonIpcProbeOptions = {},
-): Promise<DaemonIpcEndpointStatus> {
+): Promise<DaemonIpcEndpointProbe> {
   const timeoutMs = options.connectTimeoutMs ?? 250;
   const connect = options.connect ?? ((path: string): Socket => createConnection(path));
   if (endpoint.platform === 'win32') {
     const status = await probeConnect(endpoint.path, timeoutMs, connect);
     // A missing pipe and a refused pipe are both simply "nothing bound";
     // there is no socket file whose removal a stale result could license.
-    return status === 'stale' ? 'absent' : status;
+    return { status: status === 'stale' ? 'absent' : status, identity: null };
   }
+  // Every early exit below returns before this point, so reaching the probe
+  // connect means the identity of the observed socket file is assigned.
+  let identity: DaemonIpcEndpointIdentity | null;
   try {
-    const info = await lstat(endpoint.path);
+    const info = await lstat(endpoint.path, { bigint: true });
     if (!info.isSocket()) {
-      return 'inconclusive';
+      return { status: 'inconclusive', identity: null };
     }
+    identity = { dev: info.dev, ino: info.ino };
   } catch (error) {
-    return errorCodeOf(error) === 'ENOENT' ? 'absent' : 'inconclusive';
+    const status = errorCodeOf(error) === 'ENOENT' ? 'absent' : 'inconclusive';
+    return { status, identity: null };
   }
-  return probeConnect(endpoint.path, timeoutMs, connect);
+  const status = await probeConnect(endpoint.path, timeoutMs, connect);
+  return { status, identity };
+}
+
+/** Classifies an endpoint; see {@link probeDaemonIpcEndpointDetailed} for the identity. */
+export async function probeDaemonIpcEndpoint(
+  endpoint: DaemonIpcEndpoint,
+  options: DaemonIpcProbeOptions = {},
+): Promise<DaemonIpcEndpointStatus> {
+  return (await probeDaemonIpcEndpointDetailed(endpoint, options)).status;
 }
 
 /** Device/inode identity of a bound POSIX socket file. */

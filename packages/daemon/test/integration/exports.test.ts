@@ -81,6 +81,7 @@ const NODE_IPC_EXPORTS = [
   'loadDaemonIpcCredentialFile',
   'loadDaemonIpcCredentialFiles',
   'probeDaemonIpcEndpoint',
+  'probeDaemonIpcEndpointDetailed',
   'resolveDaemonIpcEndpoint',
   'serveDaemonIpcConnection',
   'writeDaemonIpcCredentialFile',

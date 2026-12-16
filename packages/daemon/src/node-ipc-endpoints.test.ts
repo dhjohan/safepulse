@@ -1,11 +1,18 @@
-import { chmod, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, test } from 'vitest';
 
 import type { DaemonResult } from './errors.js';
-import { ensureDaemonIpcRuntimeDirectory, resolveDaemonIpcEndpoint } from './node-ipc-endpoints.js';
+import {
+  daemonIpcEndpointIdentity,
+  ensureDaemonIpcRuntimeDirectory,
+  probeDaemonIpcEndpointDetailed,
+  removeDaemonIpcEndpointFile,
+  resolveDaemonIpcEndpoint,
+} from './node-ipc-endpoints.js';
 
 const directories: string[] = [];
 
@@ -102,6 +109,57 @@ describe('IPC endpoint resolution', () => {
         resolveDaemonIpcEndpoint({ instance: 'local-1', role: 'agent', platform: 'linux' }),
       ),
     ).toBe('E_DAEMON_CONFIG');
+  });
+});
+
+describe('stale endpoint identity', () => {
+  async function posixEndpointIn(directory: string, instance: string) {
+    const runtimeDir = join(directory, 'run');
+    await mkdir(runtimeDir, { recursive: true });
+    // A cwd that is neither the runtime directory's ancestor nor equal to
+    // it, so the in-tree rejection does not interfere with these cases.
+    return unwrap(
+      resolveDaemonIpcEndpoint({
+        instance,
+        role: 'agent',
+        platform: 'linux',
+        runtimeDir,
+        cwd: join(directory, 'repo'),
+      }),
+    );
+  }
+
+  test('a non-socket file is inconclusive and an absent path has no identity', async () => {
+    const directory = await tempDirectory();
+    const endpoint = await posixEndpointIn(directory, 'probe-id-absent');
+    const absent = await probeDaemonIpcEndpointDetailed(endpoint);
+    expect(absent.status).toBe('absent');
+    expect(absent.identity).toBeNull();
+
+    await writeFile(endpoint.path, 'plain\n', 'utf8');
+    const plain = await probeDaemonIpcEndpointDetailed(endpoint);
+    expect(plain.status).toBe('inconclusive');
+    expect(plain.identity).toBeNull();
+  });
+
+  test('identity-checked removal keeps a replaced file and deletes a match', async () => {
+    const directory = await tempDirectory();
+    const endpoint = await posixEndpointIn(directory, 'probe-id-match');
+    await writeFile(endpoint.path, 'first\n', 'utf8');
+    const captured = await daemonIpcEndpointIdentity(endpoint);
+    expect(captured).not.toBeNull();
+
+    // A replacement appears between identity capture and removal: the
+    // mismatch must leave it exactly as found.
+    await unlink(endpoint.path);
+    await writeFile(endpoint.path, 'second\n', 'utf8');
+    expect(errorCode(await removeDaemonIpcEndpointFile(endpoint, captured))).toBe('OK');
+    expect(await readFile(endpoint.path, 'utf8')).toBe('second\n');
+
+    // The identity of the current file licenses removal.
+    const current = await daemonIpcEndpointIdentity(endpoint);
+    expect(errorCode(await removeDaemonIpcEndpointFile(endpoint, current))).toBe('OK');
+    expect(existsSync(endpoint.path)).toBe(false);
   });
 });
 

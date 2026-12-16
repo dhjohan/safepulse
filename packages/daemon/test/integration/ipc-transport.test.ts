@@ -9,9 +9,15 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
-import { createConnection, createServer, type Server, type Socket } from 'node:net';
+import {
+  createConnection,
+  createServer,
+  type AddressInfo,
+  type Server,
+  type Socket,
+} from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -30,6 +36,7 @@ import {
   encodeDaemonIpcCredential,
   generateDaemonIpcCredential,
   probeDaemonIpcEndpoint,
+  probeDaemonIpcEndpointDetailed,
   resolveDaemonIpcEndpoint,
   writeDaemonIpcCredentialFile,
   loadDaemonIpcCredentialFiles,
@@ -683,6 +690,112 @@ describe('IPC listener lifecycle', () => {
       const client = unwrap(await connectClient(agentEndpoint.path, agentCredential));
       const response = unwrap(await client.call(requestMessage('request-stale-01')));
       expect(responseErrorCode(response)).toBe('OK');
+    },
+  );
+
+  test.skipIf(process.platform === 'win32')(
+    'the stale probe captures the identity of the socket file it classified',
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-probeid-'));
+      directories.push(directory);
+      const runtimeDir = join(directory, 'run');
+      const instance = `test-${randomBytes(4).toString('hex')}`;
+      const endpoint = unwrap(resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir }));
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+      const server = createServer();
+      rawServers.push(server);
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server.once('error', (error: Error) => {
+          rejectListen(error);
+        });
+        server.listen(endpoint.path, () => {
+          resolveListen();
+        });
+      });
+      // A connect that refuses classifies the file stale even though a
+      // server is bound; the captured identity must still describe the
+      // socket file the probe observed before connecting.
+      const dead = createServer();
+      await new Promise<void>((resolveListen) => {
+        dead.listen(0, '127.0.0.1', () => {
+          resolveListen();
+        });
+      });
+      const deadAddress = dead.address() as AddressInfo;
+      await new Promise<void>((resolveClose) => {
+        dead.close(() => {
+          resolveClose();
+        });
+      });
+      const probe = await probeDaemonIpcEndpointDetailed(endpoint, {
+        connect: () => createConnection(deadAddress.port, '127.0.0.1'),
+      });
+      expect(probe.status).toBe('stale');
+      expect(probe.identity).not.toBeNull();
+      expect(probe.identity).toEqual(await daemonIpcEndpointIdentity(endpoint));
+    },
+  );
+
+  test.skipIf(process.platform === 'win32')(
+    'a replacement appearing during the stale probe survives removal',
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-interleave-'));
+      directories.push(directory);
+      const runtimeDir = join(directory, 'run');
+      const instance = `test-${randomBytes(4).toString('hex')}`;
+      const endpoint = unwrap(resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir }));
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+      // A live socket file sits at the endpoint path.
+      const server = createServer();
+      rawServers.push(server);
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server.once('error', (error: Error) => {
+          rejectListen(error);
+        });
+        server.listen(endpoint.path, () => {
+          resolveListen();
+        });
+      });
+      // A dead TCP port gives the injected connect a conclusive refusal.
+      const dead = createServer();
+      await new Promise<void>((resolveListen) => {
+        dead.listen(0, '127.0.0.1', () => {
+          resolveListen();
+        });
+      });
+      const deadAddress = dead.address() as AddressInfo;
+      await new Promise<void>((resolveClose) => {
+        dead.close(() => {
+          resolveClose();
+        });
+      });
+
+      const set = unwrap(
+        createDaemonIpcListenerSet({
+          instance,
+          runtimeDir,
+          credentials: { agent: generateDaemonIpcCredential() },
+          handler: echoHandler(),
+          probeConnect: (): Socket => {
+            // Interleaving: after the probe's lstat captured the socket's
+            // identity but before removal, another process replaces the path
+            // with a plain file and takes the directory's write access away
+            // so the follow-up bind must fail instead of taking the path.
+            unlinkSync(endpoint.path);
+            writeFileSync(endpoint.path, 'replacement\n', 'utf8');
+            chmodSync(runtimeDir, 0o500);
+            return createConnection(deadAddress.port, '127.0.0.1');
+          },
+        }),
+      );
+      listenerSets.push(set);
+      const listenResult = await set.listen();
+      expect(errorCode(listenResult)).toBe('E_DAEMON_CONFIG');
+      // The identity-checked removal refused the replacement; it survives.
+      expect(await readFile(endpoint.path, 'utf8')).toBe('replacement\n');
+      chmodSync(runtimeDir, 0o700);
     },
   );
 

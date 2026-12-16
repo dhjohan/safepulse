@@ -19,7 +19,7 @@ import { daemonIpcCredentialsEqual, type DaemonIpcCredentials } from './node-ipc
 import {
   daemonIpcEndpointIdentity,
   ensureDaemonIpcRuntimeDirectory,
-  probeDaemonIpcEndpoint,
+  probeDaemonIpcEndpointDetailed,
   removeDaemonIpcEndpointFile,
   resolveDaemonIpcEndpoint,
   type DaemonIpcEndpoint,
@@ -295,6 +295,8 @@ export interface DaemonIpcListenerSetOptions {
   readonly maxFrameBytes?: number;
   readonly maxPendingFramesPerConnection?: number;
   readonly probeTimeoutMs?: number;
+  /** Test seam: replaces the socket factory used while probing endpoints. */
+  readonly probeConnect?: (path: string) => Socket;
 }
 
 export interface DaemonIpcListenerSet {
@@ -439,10 +441,11 @@ export function createDaemonIpcListenerSet(
 
     const newlyBound: BoundListener[] = [];
     for (const endpoint of endpoints) {
-      const probe = await probeDaemonIpcEndpoint(endpoint, {
+      const probe = await probeDaemonIpcEndpointDetailed(endpoint, {
         connectTimeoutMs: options.probeTimeoutMs ?? 250,
+        ...(options.probeConnect === undefined ? {} : { connect: options.probeConnect }),
       });
-      if (probe === 'live') {
+      if (probe.status === 'live') {
         await closeBound(newlyBound);
         return transportFailure(
           'E_DAEMON_ALREADY_RUNNING',
@@ -450,7 +453,7 @@ export function createDaemonIpcListenerSet(
           'endpoint',
         );
       }
-      if (probe === 'inconclusive') {
+      if (probe.status === 'inconclusive') {
         await closeBound(newlyBound);
         return transportFailure(
           'E_DAEMON_CONFIG',
@@ -458,8 +461,10 @@ export function createDaemonIpcListenerSet(
           'endpoint',
         );
       }
-      if (probe === 'stale') {
-        const removed = await removeDaemonIpcEndpointFile(endpoint, null);
+      if (probe.status === 'stale') {
+        // The identity was captured before the probe connect; a replacement
+        // that appeared since then fails this check and is left as found.
+        const removed = await removeDaemonIpcEndpointFile(endpoint, probe.identity);
         if (!removed.ok) {
           await closeBound(newlyBound);
           return removed;
