@@ -412,6 +412,13 @@ Callers establish state with `getIntent`, `listClaims`, `inspectIntegrity`, or
 read-only reconciliation. Request identifiers are correlation-only; this version makes
 no exactly-once claim.
 
+On one IPC connection a correlation ID is single-use: once it has settled - answered,
+timed out, or failed to write - the client refuses to reuse it, and a response carrying
+an already-settled ID is ignored rather than matched to a newer call. Without that rule a
+late response for a timed-out mutation could resolve a different operation that recycled
+the same ID, reporting one operation's outcome as another's. IDs may be reused across
+connections; the guarantee is per connection lifetime.
+
 ## Operation surfaces
 
 In E2 these surfaces are the two in-process facades of ADR 0007 as amended by ADR 0008:

@@ -6,7 +6,10 @@
  * Correlation is not deduplication — a timed-out or disconnected call
  * resolves as `E_DAEMON_OUTCOME_UNKNOWN`, the server operation is not
  * cancelled by that fact, and the client never retries a mutation on its
- * own. Responses arriving after their call timed out are ignored.
+ * own. Correlation IDs are single-use for the lifetime of the connection:
+ * once an ID has settled (answered, timed out, or failed to write) it can
+ * never be reused, so a late response for a timed-out call can only ever
+ * be ignored, never resolve a newer call that happens to carry the same ID.
  */
 
 import { createConnection, type Socket } from 'node:net';
@@ -116,14 +119,29 @@ export async function connectDaemonIpcClient(
   );
   const socket: Socket = createConnection(options.path);
   const pending = new Map<string, PendingCall>();
+  // Every ID that has ever settled on this connection. Reuse after settlement
+  // is refused, which is what makes a late response for a timed-out call
+  // harmless: it can never land on a newer call that recycled the same ID.
+  const usedIds = new Set<string>();
   let closed = false;
   let authFailure: DaemonResult<never> | null = null;
 
+  /** Resolves and tombstones one pending call; false when no call is pending. */
+  const settlePending = (id: string, result: DaemonResult<DaemonIpcResponse>): boolean => {
+    const call = pending.get(id);
+    if (call === undefined) {
+      return false;
+    }
+    pending.delete(id);
+    scheduler.clearTimeout(call.timer);
+    usedIds.add(id);
+    call.resolve(result);
+    return true;
+  };
+
   const settleAll = (failure: DaemonResult<never>): void => {
-    for (const [id, call] of pending) {
-      scheduler.clearTimeout(call.timer);
-      call.resolve(failure);
-      pending.delete(id);
+    for (const id of [...pending.keys()]) {
+      settlePending(id, failure);
     }
   };
 
@@ -170,16 +188,13 @@ export async function connectDaemonIpcClient(
         }
         continue;
       }
-      const call = pending.get(response.id);
-      if (call === undefined) {
+      const settled = settlePending(response.id, daemonOk(response));
+      if (!settled) {
         // Late response for a timed-out call, or a response this client never
-        // asked for. Correlation IDs are not deduplication, so there is
-        // nothing safe to resolve here.
+        // asked for. Correlation IDs are single-use, so an unsettled ID here
+        // can never belong to a newer call; there is nothing safe to resolve.
         continue;
       }
-      scheduler.clearTimeout(call.timer);
-      pending.delete(response.id);
-      call.resolve(daemonOk(response));
     }
   });
   socket.once('error', () => {
@@ -248,21 +263,27 @@ export async function connectDaemonIpcClient(
           ),
         );
       }
+      if (usedIds.has(id)) {
+        return Promise.resolve(
+          clientFailure(
+            'E_DAEMON_PROTOCOL',
+            'this correlation id was already used on this connection',
+            'id',
+          ),
+        );
+      }
       const encoded = encodeDaemonIpcFrame(message);
       if (!encoded.ok) {
         return Promise.resolve(encoded);
       }
       return new Promise<DaemonResult<DaemonIpcResponse>>((resolveCall) => {
         const timer = scheduler.setTimeout(() => {
-          if (pending.delete(id)) {
-            resolveCall(outcomeUnknown());
-          }
+          settlePending(id, outcomeUnknown());
         }, timeoutMs);
         pending.set(id, { resolve: resolveCall, timer });
         socket.write(encoded.value, (error) => {
-          if (error && pending.delete(id)) {
-            scheduler.clearTimeout(timer);
-            resolveCall(outcomeUnknown());
+          if (error) {
+            settlePending(id, outcomeUnknown());
           }
         });
       });

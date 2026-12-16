@@ -37,6 +37,7 @@ import {
   type DaemonIpcEndpoint,
   type DaemonIpcListenerSet,
   type DaemonIpcRequestHandler,
+  type DaemonIpcTimerScheduler,
 } from '@safepulse/daemon/node-ipc';
 import { DaemonIpcFrameDecoder } from '@safepulse/daemon/node-ipc';
 
@@ -173,17 +174,55 @@ function echoHandler(
 async function connectClient(
   path: string,
   credential: Uint8Array,
-  options: { readonly responseTimeoutMs?: number } = {},
+  options: {
+    readonly responseTimeoutMs?: number;
+    readonly scheduler?: DaemonIpcTimerScheduler;
+  } = {},
 ): Promise<DaemonResult<DaemonIpcClient>> {
   const result = await connectDaemonIpcClient({
     path,
     credential,
     responseTimeoutMs: options.responseTimeoutMs ?? 5_000,
+    ...(options.scheduler === undefined ? {} : { scheduler: options.scheduler }),
   });
   if (result.ok) {
     clients.push(result.value);
   }
   return result;
+}
+
+/** A manual clock standing in for timers, so timeouts never depend on wall clock. */
+class ManualScheduler implements DaemonIpcTimerScheduler {
+  readonly #timers: {
+    readonly callback: () => void;
+    readonly delayMs: number;
+    readonly handle: number;
+  }[] = [];
+  #nextHandle = 1;
+
+  setTimeout(callback: () => void, delayMs: number): unknown {
+    const handle = this.#nextHandle;
+    this.#nextHandle += 1;
+    this.#timers.push({ callback, delayMs, handle });
+    return handle;
+  }
+
+  clearTimeout(handle: unknown): void {
+    const index = this.#timers.findIndex((timer) => timer.handle === handle);
+    if (index >= 0) {
+      this.#timers.splice(index, 1);
+    }
+  }
+
+  get scheduledCount(): number {
+    return this.#timers.length;
+  }
+
+  fireAll(): void {
+    for (const timer of this.#timers.splice(0)) {
+      timer.callback();
+    }
+  }
 }
 
 function endpointPath(endpoint: DaemonIpcEndpoint | undefined): string {
@@ -468,6 +507,43 @@ describe('IPC client timeout and disconnect semantics', () => {
     expect(handlerCompleted).toBe(true);
 
     const after = unwrap(await client.call(requestMessage('request-after-01')));
+    expect(responseErrorCode(after)).toBe('OK');
+  });
+
+  test('a timed-out correlation id can never be reused and its late response resolves nothing', async () => {
+    const gate = new Gate();
+    let handlerCompleted = false;
+    const setup = await createTestListenerSet(async (message: unknown, role: DaemonIpcRole) => {
+      if (idOf(message) === 'request-reuse-01') {
+        await gate.promise;
+        handlerCompleted = true;
+      }
+      return daemonIpcSuccessResponse(idOf(message), { role, echo: message });
+    });
+    const scheduler = new ManualScheduler();
+    const client = unwrap(
+      await connectClient(endpointPath(setup.set.endpoints[0]), setup.agentCredential, {
+        scheduler,
+      }),
+    );
+
+    const first = client.call(requestMessage('request-reuse-01'));
+    await flush();
+    expect(scheduler.scheduledCount).toBe(1);
+    scheduler.fireAll();
+    expect(errorCode(await first)).toBe('E_DAEMON_OUTCOME_UNKNOWN');
+
+    // The ID is now single-use: recycling it must be refused outright, so a
+    // late response for the first call can never resolve a second call.
+    const reuse = await client.call(requestMessage('request-reuse-01'));
+    expect(errorCode(reuse)).toBe('E_DAEMON_PROTOCOL');
+
+    gate.release();
+    await flush();
+    expect(handlerCompleted).toBe(true);
+
+    // A fresh ID on the same connection is unaffected.
+    const after = unwrap(await client.call(requestMessage('request-after-reuse-01')));
     expect(responseErrorCode(after)).toBe('OK');
   });
 
