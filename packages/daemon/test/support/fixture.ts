@@ -19,6 +19,8 @@ import {
   createCoordinator,
   type AgentCoordinator,
   type DaemonCoordinator,
+  type DaemonEffectGate,
+  type DaemonGatePoint,
   type HeartbeatScheduler,
   type OperatorCoordinator,
 } from '@safepulse/daemon/node';
@@ -56,6 +58,8 @@ export interface ManualScheduler extends HeartbeatScheduler {
   readonly stopCount: number;
   /** When set, the next start() throws and the flag clears itself. */
   failNextStart: boolean;
+  /** When set, the next stop() throws and the flag clears itself. */
+  failNextStop: boolean;
   /** Fires the registered tick, if any. */
   tick(): void;
 }
@@ -76,6 +80,7 @@ function createManualScheduler(): ManualScheduler {
   let startCount = 0;
   let stopCount = 0;
   let failNextStart = false;
+  let failNextStop = false;
   const scheduler: ManualScheduler = {
     // Closures over local state: no shared `this`, fully inspectable by tests.
     get running() {
@@ -93,6 +98,12 @@ function createManualScheduler(): ManualScheduler {
     set failNextStart(value: boolean) {
       failNextStart = value;
     },
+    get failNextStop(): boolean {
+      return failNextStop;
+    },
+    set failNextStop(value: boolean) {
+      failNextStop = value;
+    },
     start: (_intervalMs: number, onTick: () => void): void => {
       // Mirror the real contract: starting twice without a stop is not legal.
       if (tick !== null) {
@@ -108,6 +119,10 @@ function createManualScheduler(): ManualScheduler {
     },
     stop: (): void => {
       stopCount += 1;
+      if (failNextStop) {
+        failNextStop = false;
+        throw new Error('scheduler refused to stop');
+      }
       tick = null;
       running = false;
     },
@@ -116,6 +131,107 @@ function createManualScheduler(): ManualScheduler {
     },
   };
   return scheduler;
+}
+
+interface GateRule {
+  readonly predicate: (point: DaemonGatePoint) => boolean;
+  triggered: boolean;
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+  readonly reject: (error: Error) => void;
+  readonly hitResolve: () => void;
+}
+
+export interface ManualEffectGate extends DaemonEffectGate {
+  readonly hits: readonly DaemonGatePoint[];
+  holdNext(predicate: (point: DaemonGatePoint) => boolean): {
+    readonly hit: Promise<void>;
+    readonly release: () => void;
+  };
+  failNext(predicate: (point: DaemonGatePoint) => boolean): void;
+  waitForHit(predicate: (point: DaemonGatePoint) => boolean): Promise<void>;
+  releaseAll(): void;
+}
+
+function createManualEffectGate(): ManualEffectGate {
+  const rules: GateRule[] = [];
+  const hits: DaemonGatePoint[] = [];
+  const hitWaiters: {
+    readonly predicate: (point: DaemonGatePoint) => boolean;
+    readonly resolve: () => void;
+  }[] = [];
+
+  function addRule(
+    predicate: (point: DaemonGatePoint) => boolean,
+  ): GateRule & { readonly hit: Promise<void> } {
+    let resolvePromise!: () => void;
+    let rejectPromise!: (error: Error) => void;
+    const promise = new Promise<void>((resolve, reject) => {
+      resolvePromise = resolve;
+      rejectPromise = reject;
+    });
+    let resolveHit!: () => void;
+    const hit = new Promise<void>((resolve) => {
+      resolveHit = resolve;
+    });
+    const rule: GateRule & { readonly hit: Promise<void> } = {
+      predicate,
+      triggered: false,
+      promise,
+      resolve: resolvePromise,
+      reject: rejectPromise,
+      hitResolve: resolveHit,
+      hit,
+    };
+    rules.push(rule);
+    return rule;
+  }
+
+  return {
+    hits,
+    async wait(point: DaemonGatePoint): Promise<void> {
+      hits.push(point);
+      for (const waiter of [...hitWaiters]) {
+        if (waiter.predicate(point)) {
+          hitWaiters.splice(hitWaiters.indexOf(waiter), 1);
+          waiter.resolve();
+        }
+      }
+      const rule = rules.find((candidate) => !candidate.triggered && candidate.predicate(point));
+      if (rule === undefined) {
+        return;
+      }
+      rule.triggered = true;
+      rule.hitResolve();
+      await rule.promise;
+    },
+    holdNext(predicate) {
+      const rule = addRule(predicate);
+      return {
+        hit: rule.hit,
+        release: () => {
+          rule.resolve();
+        },
+      };
+    },
+    failNext(predicate) {
+      const rule = addRule(predicate);
+      rule.reject(new Error('effect gate fault injected'));
+    },
+    async waitForHit(predicate) {
+      if (hits.some(predicate)) {
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        hitWaiters.push({ predicate, resolve });
+      });
+    },
+    releaseAll() {
+      for (const rule of rules) {
+        rule.resolve();
+      }
+    },
+  };
 }
 
 export interface FixtureOptions {
@@ -129,6 +245,7 @@ export interface DaemonFixture {
   readonly databasePath: string;
   readonly clock: TestClock;
   readonly scheduler: ManualScheduler;
+  readonly gate: ManualEffectGate;
   readonly coordinator: DaemonCoordinator;
   readonly agent: AgentCoordinator;
   readonly operator: OperatorCoordinator;
@@ -149,6 +266,7 @@ export function createDaemonFixture(options: FixtureOptions = {}): DaemonFixture
   const databasePath = join(directory, 'ledger.db');
   const clock = createClock();
   const scheduler = createManualScheduler();
+  const gate = createManualEffectGate();
   const ownerId = options.ownerId ?? 'daemon-test-owner';
 
   const created = createCoordinator({
@@ -162,6 +280,7 @@ export function createDaemonFixture(options: FixtureOptions = {}): DaemonFixture
       : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
     nowMs: () => clock.now(),
     scheduler,
+    effectGate: gate,
   });
   if (!created.ok) {
     throw new Error(`fixture could not create the coordinator: ${created.error.code}`);
@@ -174,6 +293,7 @@ export function createDaemonFixture(options: FixtureOptions = {}): DaemonFixture
     databasePath,
     clock,
     scheduler,
+    gate,
     coordinator: created.value,
     agent: created.value.agent,
     operator: created.value.operator,
@@ -206,6 +326,7 @@ export function createDaemonFixture(options: FixtureOptions = {}): DaemonFixture
       return competitor;
     },
     cleanup: async (): Promise<void> => {
+      gate.releaseAll();
       try {
         await created.value.close();
       } catch {

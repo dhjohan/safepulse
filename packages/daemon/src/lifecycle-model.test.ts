@@ -471,7 +471,15 @@ describe('ordinary correlated lifecycle', () => {
       kind: 'dispatch-settled',
       intentId: 'intent-a',
     }).state;
-    const closing = transition(settled, { kind: 'shutdown-completed' });
+    const heartbeatStopped = transition(settled, {
+      kind: 'heartbeat-stopped',
+      attemptId: 1,
+    });
+    expect(heartbeatStopped.effects).toEqual([]);
+    expect(heartbeatStopped.state.store.phase).toBe('OPEN');
+    expect(heartbeatStopped.state.lifecycle).toBe('STOPPING');
+
+    const closing = transition(heartbeatStopped.state, { kind: 'shutdown-completed' });
     expect(closing.effects).toEqual([
       { effect: 'unbind-listeners', attemptId: 1 },
       { effect: 'close-store', attemptId: 1 },
