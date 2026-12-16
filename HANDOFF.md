@@ -1,12 +1,15 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-16, after the E3.2 corrective pass (re-audit findings fixed) on
-`feat/daemon-ipc-transport`, stacked on E3.1; the full local gate is green and CI is pending
-the PRs.
+**Last updated:** 2026-12-16, after the E3.2 corrective pass (re-audit findings fixed) and
+the post-#44 merge resolution on `feat/daemon-ipc-transport`; the full local gate is green
+and CI must pass on the merge commit before merge.
 
-**Merged `main` tip:** `8d4c5c1` (PR #43). Remote `main` is identical; PR #44 (E3.1) is open.
-**Active branch:** `feat/daemon-ipc-transport` — `feat/daemon-ipc-protocol` + E3.1 + E3.2. Do
-not start new feature work from `main` without a fresh branch per task.
+**Merged `main` tip:** `3b9720c` (PR #44, E3.1 squash-merged). PR #44's branch
+`feat/daemon-ipc-protocol` still exists remotely and is stale; PR #45 (E3.2 + corrective
+pass) is retargeted to `main` and carries a merge commit reconciling the squashed E3.1 with
+the branch's identical E3.1 content.
+**Active branch:** `feat/daemon-ipc-transport` — `main` (through E3.1) + E3.2. Do not start
+new feature work from `main` without a fresh branch per task.
 
 > This file was fully rewritten at the daemon-lifecycle handoff. The pre-daemon history is
 > compressed into "Merged history"; the per-PR detail lives in git log and
@@ -45,7 +48,7 @@ Purity guard: import-graph walk from each package's `src/index.ts` (comments str
 allowlist), enforced by `purity.test.ts` in each package. Only `*/node` subpaths may import
 Node built-ins.
 
-## 3. Merged history (PRs #1–#43, all on `main`)
+## 3. Merged history (PRs #1–#44, all on `main`)
 
 - **Phase 0 / foundations:** repo hardening, governance, workflows (SHA-pinned actions),
   gitleaks/pre-commit; schema + state machine; fingerprint (redaction/normalization/
@@ -64,6 +67,8 @@ Node built-ins.
   `61ccee5`), command/compat parity (#41 merged as `dd920db`), coordinator linearization
   (#42 merged as `daf4429`), settlement/admission teardown correctness (#43 merged as
   `8d4c5c1`).
+- **E3.1 (#44, squash-merged as `3b9720c`):** pure IPC protocol v1 envelopes, validation,
+  and endpoint naming (see section 4).
 
 Current test counts on the E3.2 branch (2026-12-16): **442 unit (Windows: 437 passed + 5
 platform-skipped; Ubuntu: all 442 run), 237 integration (Windows: 231 passed + 6
@@ -74,9 +79,9 @@ identity tests skip on Windows and run on Ubuntu CI.
 
 ## 4. Recent work and current state
 
-`main` (through PR #43) is merged and green. E3.1 (PR #44) and E3.2
-(`feat/daemon-ipc-transport`, stacked on E3.1) are implemented, unmerged, with the full local
-gate green (433 unit, 225 integration, 33 recovery); Windows + Ubuntu CI is pending the PRs.
+`main` (through PR #44, E3.1) is merged and green. E3.2 with its corrective pass
+(`feat/daemon-ipc-transport`, PR #45, base `main`) is implemented and awaits review, CI on
+the post-#44 merge commit, and merge; the full local gate is green on the branch.
 
 - **E2 Step 6 — coordinator linearization (merged, closes D-9/D-10):** the Node adapter
   now runs admitted operations, reducer transitions, and effects in one FIFO order (ADR 0009)
@@ -95,12 +100,13 @@ gate green (433 unit, 225 integration, 33 recovery); Windows + Ubuntu CI is pend
   entry waits for shutdown teardown, so two sequential settlements cannot deadlock. Recovery
   result semantics are pinned: a ledger recovery that committed before `resume`, `shutdown`,
   or `close` reports its actual result, and cancellation does not synthesize a failure.
-- **E3.1 — pure IPC protocol and validation (PR #44):** adds strict protocol-v1
+- **E3.1 — pure IPC protocol and validation (PR #44, merged as `3b9720c`):** adds strict protocol-v1
   envelopes, role-specific operation tables, typed argument validation, safe-read/mutation
   classification, response builders/parsers, and the IPC error codes. Endpoint naming,
   credential text shape, request-limit measurement, pipelining/correlation, queue accounting,
   and operation argument encodings are specified in `daemon-v1.md`.
-- **E3.2 — Node IPC transport primitives (this branch, stacked on E3.1):** adds the
+- **E3.2 — Node IPC transport primitives (this branch, PR #45, base `main` after the #44
+  merge):** adds the
   `@safepulse/daemon/node-ipc` entrypoint — bounded NDJSON framing with duplicate-key
   rejection, per-role credential generation/file loading (0600 on POSIX) with constant-time
   comparison, role endpoint resolution with owner-only runtime-directory enforcement,
@@ -209,11 +215,11 @@ Phase plan (each step needs approval; one branch/PR per step):
 - **E2 — daemon coordinator lifecycle.** Steps 1–7 merged (#32–#43). E2 is complete; no
   further E2 work is approved.
 - **E3 — local IPC transport** (named pipe on Windows, Unix socket POSIX; no TCP; 256 KiB
-  framing; credentials). E3.1 (pure protocol/validation) is PR #44; E3.2 (transport
-  primitives + re-audit corrective pass) is implemented on `feat/daemon-ipc-transport`,
-  stacked on E3.1, awaiting review/merge. E3.3 (coordinator binder) and E3.4
-  (dispatcher/limits) need separate approval and must not start before the corrective pass
-  merges with green two-platform CI.
+  framing; credentials). E3.1 (pure protocol/validation) is merged (PR #44, `3b9720c`).
+  E3.2 (transport primitives + re-audit corrective pass) is PR #45 on
+  `feat/daemon-ipc-transport` (base `main`), awaiting review/merge. E3.3 (coordinator
+  binder) and E3.4 (dispatcher/limits) need separate approval and must not start before the
+  corrective pass merges with green two-platform CI.
 - **E4 — crash/race matrix through IPC.** **STOP after E4.**
 - Later (not started, need approval): MCP/CLI/HTTP interception, reconcilers, sandbox
   anti-bypass, operator TUI.
@@ -321,8 +327,8 @@ pass.
 
 ## 12. Stop gate
 
-PRs through #43 are merged. E3.1 (PR #44) and E3.2 with its corrective pass
-(`feat/daemon-ipc-transport`) are implemented with the full local gate green; they still need
-review, two-platform CI, and merge (#44 first, then retarget and merge #45). Do not begin
+PRs through #44 are merged. E3.2 with its corrective pass (PR #45, base `main`) is
+implemented with the full local gate green and a merge commit reconciling the squashed E3.1;
+it still needs review and two-platform CI on the merge commit before merge. Do not begin
 E3.3+, E4, or any interception/reconciler/sandbox work without explicit approval of the next
 step. Stop after E4.
