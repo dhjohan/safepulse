@@ -10,6 +10,8 @@
  * arrived on, never from a frame.
  */
 
+import { randomBytes } from 'node:crypto';
+import { rename, unlink } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
 
 import { daemonFailure, daemonOk, type DaemonError, type DaemonResult } from './errors.js';
@@ -369,12 +371,40 @@ export function createDaemonIpcListenerSet(
       for (const session of listener.sessions) {
         await session.close();
       }
+      // Node's server close unlinks the socket path unconditionally, which
+      // would delete a replacement file that is not ours. Stash whatever
+      // currently sits at the path first: our own socket file is deleted
+      // afterwards, a replacement is renamed back untouched in content.
+      let stashPath: string | null = null;
+      let restoreReplacement = false;
+      if (listener.endpoint.platform === 'posix' && listener.identity !== null) {
+        const current = await daemonIpcEndpointIdentity(listener.endpoint);
+        if (current !== null) {
+          const candidate = `${listener.endpoint.path}.closing-${String(process.pid)}-${randomBytes(4).toString('hex')}`;
+          try {
+            await rename(listener.endpoint.path, candidate);
+            stashPath = candidate;
+            restoreReplacement =
+              current.dev !== listener.identity.dev || current.ino !== listener.identity.ino;
+          } catch {
+            stashPath = null;
+          }
+        }
+      }
       await new Promise<void>((resolveClose) => {
         listener.server.close(() => {
           resolveClose();
         });
       });
-      await removeDaemonIpcEndpointFile(listener.endpoint, listener.identity);
+      if (stashPath !== null) {
+        if (restoreReplacement) {
+          await rename(stashPath, listener.endpoint.path).catch(() => undefined);
+        } else {
+          await unlink(stashPath).catch(() => undefined);
+        }
+      } else {
+        await removeDaemonIpcEndpointFile(listener.endpoint, listener.identity);
+      }
     }
   };
 

@@ -558,21 +558,28 @@ describe('IPC listener lifecycle', () => {
       );
       const { mkdir } = await import('node:fs/promises');
       await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
-      const prebound = createServer();
+      // A graceful server close unlinks its socket file, so manufacture the
+      // stale state the way crashed daemons leave it: bind in a worker and
+      // terminate the worker without cleanup.
+      const { Worker } = await import('node:worker_threads');
+      const worker = new Worker(
+        `const net = require('node:net');
+         const { parentPort } = require('node:worker_threads');
+         const server = net.createServer();
+         server.listen(${JSON.stringify(agentEndpoint.path)}, () => {
+           parentPort.postMessage('listening');
+         });`,
+        { eval: true },
+      );
       await new Promise<void>((resolveListen, rejectListen) => {
-        prebound.once('error', (error: Error) => {
-          rejectListen(error);
-        });
-        prebound.listen(agentEndpoint.path, () => {
+        worker.once('message', () => {
           resolveListen();
         });
-      });
-      await new Promise<void>((resolveClose) => {
-        prebound.close(() => {
-          resolveClose();
+        worker.once('error', (error: Error) => {
+          rejectListen(error);
         });
       });
-      // Node leaves the socket file behind; it is now a stale endpoint.
+      await worker.terminate();
       expect(existsSync(agentEndpoint.path)).toBe(true);
       expect(await probeDaemonIpcEndpoint(agentEndpoint)).toBe('stale');
 
