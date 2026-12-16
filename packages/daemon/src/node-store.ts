@@ -127,7 +127,11 @@ function invariantError(message: string): CoordinatorError {
   };
 }
 
-/** Safe observations both roles may perform. They grant nothing and change nothing. */
+/**
+ * Shared health and read surface. `heartbeat` renews an already-healthy lease (and can
+ * discover ownership loss); it is not a read and is refused while DEGRADED. The remaining
+ * methods observe state and grant nothing.
+ */
 export interface SharedDaemonOperations {
   status(): DaemonStatus;
   heartbeat(): Promise<CoordinatorResult<DaemonStatus>>;

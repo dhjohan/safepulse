@@ -370,8 +370,10 @@ plus the lifecycle operations `quiesce`, `resume`, `reacquire`, and `shutdown`.
 
 ### Both facades
 
-`getIntent`, `listClaims`, `status`, and `heartbeat`. The reads stay available while degraded
-so an operator can inspect an intent before deciding to reacquire; `status` never refuses.
+`getIntent`, `listClaims`, `status`, and `heartbeat`. `getIntent`, `listClaims`, and `status`
+stay available while degraded so an operator can inspect an intent before deciding to
+reacquire; `status` never refuses. `heartbeat` renews an already-healthy lease — it is not a
+read, cannot reacquire ownership, and is refused while DEGRADED (the admission matrix governs).
 
 ### Host only
 
