@@ -70,6 +70,32 @@ import {
 } from './lifecycle-model.js';
 import type { DaemonStatus } from './index.js';
 
+/**
+ * A deterministic suspension point used to test coordinator interleavings against the real
+ * ledger. `after-store-operation` runs after the ledger call has returned but before the
+ * coordinator publishes its model event, which is exactly the window in which a dispatch must
+ * not be overtaken by quiescence or recovery.
+ */
+export type DaemonGatePoint =
+  | { readonly kind: 'before-effect'; readonly effect: CoordinatorEffect }
+  | { readonly kind: 'after-effect'; readonly effect: CoordinatorEffect }
+  | {
+      readonly kind: 'before-store-operation';
+      readonly action: DaemonAction;
+      readonly operationId: number;
+      readonly attemptId: number | null;
+    }
+  | {
+      readonly kind: 'after-store-operation';
+      readonly action: DaemonAction;
+      readonly operationId: number;
+      readonly attemptId: number | null;
+    };
+
+export interface DaemonEffectGate {
+  wait(point: DaemonGatePoint): Promise<void> | void;
+}
+
 /** Everything a coordinator needs to be started. */
 export interface DaemonOptions {
   readonly databasePath: string;
@@ -83,6 +109,8 @@ export interface DaemonOptions {
   readonly nowMs?: () => number;
   /** Drives renewal cadence. Injected so no test waits on a real timer. */
   readonly scheduler?: HeartbeatScheduler;
+  /** Optional deterministic suspension seam for race tests; never changes an outcome silently. */
+  readonly effectGate?: DaemonEffectGate;
 }
 
 /** Renewal scheduling, owned by the daemon rather than by the ledger. */
@@ -331,11 +359,6 @@ export function createCoordinator(options: DaemonOptions): DaemonResult<DaemonCo
 
 type WaitOutcome = 'settled' | 'timeout' | 'abandoned';
 
-type RecoveryOutcome = {
-  readonly recoveryId: number;
-  readonly result: CoordinatorResult<RecoveryReport>;
-} | null;
-
 interface Waiter {
   readonly predicate: () => boolean;
   readonly resolve: (outcome: WaitOutcome) => void;
@@ -369,7 +392,6 @@ function createDefaultScheduler(): HeartbeatScheduler {
  */
 class Coordinator {
   private state: CoordinatorState = initialState();
-  private store: LedgerStore | null = null;
   private readonly databasePath: string;
   private readonly ownerId: string | undefined;
   private readonly ttlMs: number;
@@ -377,20 +399,29 @@ class Coordinator {
   private readonly quiescenceTimeoutMs: number;
   private readonly now: () => number;
   private readonly scheduler: HeartbeatScheduler;
+  private readonly effectGate: DaemonEffectGate | undefined;
+
+  /** FIFO linearization tail. It never rejects; callers receive their own result. */
+  private tail: Promise<void> = Promise.resolve();
+  /** Admitted store operations that are queued or executing. Internal correlation only. */
+  private readonly pendingStoreRequests = new Set<number>();
+  private nextStoreOperationId = 1;
+  /** Store handles by the attempt that opened them. */
+  private readonly storesByAttempt = new Map<number, LedgerStore>();
+  private activeStore: { readonly attemptId: number; readonly store: LedgerStore } | null = null;
+  private readonly attemptOutcomes = new Map<
+    number,
+    { failure: CoordinatorError | null; done: boolean }
+  >();
+  private readonly recoveryRequests = new Map<number, string | null>();
+  private readonly recoveryOutcomes = new Map<number, CoordinatorResult<RecoveryReport>>();
+  private readonly teardownFailures = new Map<number, CoordinatorError>();
+  private heartbeatQueued = false;
+  private shutdownCompletionQueued = false;
 
   private readonly waiters = new Set<Waiter>();
   /** Bumped every time an abandoned drain is signalled; waiters snapshot it at registration. */
   private abandonGeneration = 0;
-  /** Set while a teardown store-close is failing; reset at the start of `close`/`shutdown`. */
-  private teardownError: CoordinatorError | null = null;
-  private heartbeatInFlight = false;
-  private completingShutdown = false;
-  /** Failure recorded during the current attempt/turn; read by start/reacquire/close. */
-  private lastAttemptFailure: CoordinatorError | null = null;
-  /** An explicit recovery request's timestamp, consumed by the recovery effect. */
-  private pendingRecoveryRequestedAt: string | null = null;
-  /** The recovery report from the recovery effect currently in flight, if any. */
-  private lastRecovery: RecoveryOutcome = null;
 
   constructor(options: DaemonOptions) {
     this.databasePath = options.databasePath;
@@ -401,6 +432,7 @@ class Coordinator {
     this.quiescenceTimeoutMs = options.quiescenceTimeoutMs ?? DEFAULT_QUIESCENCE_TIMEOUT_MS;
     this.now = options.nowMs ?? (() => Date.now());
     this.scheduler = options.scheduler ?? createDefaultScheduler();
+    this.effectGate = options.effectGate;
   }
 
   status(): DaemonStatus {
@@ -454,15 +486,129 @@ class Coordinator {
 
   // ------------------------------------------------------------- event pump
 
-  private async runEvent(event: DaemonEvent): Promise<void> {
+  private enqueue<T>(job: () => Promise<T> | T): Promise<T> {
+    const run = (): Promise<T> | T => job();
+    const result = this.tail.then(run, run);
+    this.tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  private schedule(job: () => Promise<void> | void): void {
+    void this.enqueue(job).catch(() => undefined);
+  }
+
+  private scheduleEvent(event: DaemonEvent): void {
+    this.schedule(() => {
+      this.transitionNow(event);
+    });
+  }
+
+  private scheduleEffect(effect: CoordinatorEffect): void {
+    this.schedule(async () => {
+      try {
+        await this.applyEffect(effect);
+      } catch {
+        this.recordEffectFailure(effect, invariantError('an effect failed unexpectedly'));
+      }
+    });
+  }
+
+  /**
+   * Applies one reducer step inside the current queue turn. Resulting effects are scheduled,
+   * never executed recursively, so a queued close can interleave between attempt effects.
+   */
+  private transitionNow(event: DaemonEvent): void {
     const { state, effects } = transition(this.state, event);
     this.state = state;
+    this.syncActiveStore();
     for (const effect of effects) {
-      await this.applyEffect(effect);
+      if (effect.effect === 'resolve-drain-abandoned') {
+        // Local waiter bookkeeping is part of this transition. Applying it now ensures a
+        // drain waiter observes abandonment rather than the lifecycle change alone.
+        this.abandonGeneration += 1;
+        continue;
+      }
+      this.scheduleEffect(effect);
     }
+    this.afterStateChange();
+  }
+
+  private afterStateChange(): void {
+    for (const [attemptId, outcome] of this.attemptOutcomes) {
+      if (!outcome.done && this.state.attempt?.id !== attemptId) {
+        outcome.done = true;
+      }
+    }
+    this.maybeCompleteShutdown();
     this.notifyWaiters();
-    await this.maybeCompleteShutdown();
-    this.notifyWaiters();
+  }
+
+  private async waitGate(point: DaemonGatePoint): Promise<boolean> {
+    if (this.effectGate === undefined) {
+      return true;
+    }
+    try {
+      await this.effectGate.wait(point);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private recordAttemptFailure(attemptId: number, error: CoordinatorError): void {
+    const outcome = this.attemptOutcomes.get(attemptId) ?? { failure: null, done: false };
+    outcome.failure ??= error;
+    this.attemptOutcomes.set(attemptId, outcome);
+  }
+
+  private recordEffectFailure(effect: CoordinatorEffect, error: CoordinatorError): void {
+    if ('attemptId' in effect) {
+      this.recordAttemptFailure(effect.attemptId, error);
+      this.teardownFailures.set(effect.attemptId, error);
+      return;
+    }
+    if ('recoveryId' in effect) {
+      this.recoveryOutcomes.set(effect.recoveryId, { ok: false, error });
+    }
+  }
+
+  private syncActiveStore(): void {
+    const store = this.state.store;
+    if (
+      (store.phase === 'OPEN' || store.phase === 'CLOSING') &&
+      this.storesByAttempt.has(store.attemptId)
+    ) {
+      const handle = this.storesByAttempt.get(store.attemptId);
+      if (handle !== undefined) {
+        this.activeStore = { attemptId: store.attemptId, store: handle };
+      }
+      return;
+    }
+    if (store.phase === 'NONE' || store.phase === 'OPENING') {
+      this.activeStore = null;
+    }
+  }
+
+  private currentStoreAttemptId(): number | null {
+    const store = this.state.store;
+    if (store.phase !== 'NONE') {
+      return store.attemptId;
+    }
+    return this.state.attempt?.id ?? null;
+  }
+
+  private currentStore(): LedgerStore | null {
+    if (this.state.store.phase !== 'OPEN') {
+      return null;
+    }
+    const attemptId = this.state.store.attemptId;
+    if (this.activeStore?.attemptId !== attemptId) {
+      return null;
+    }
+    return this.activeStore.store;
   }
 
   /**
@@ -496,37 +642,40 @@ class Coordinator {
     );
   }
 
-  private async verifyIntegrity(store: LedgerStore, attemptId: number): Promise<void> {
-    let report: LedgerResult<IntegrityReport> | null;
-    try {
-      report = await store.inspectIntegrity();
-    } catch {
-      report = null;
-    }
-    // The attempt may have been cancelled (close) or failed (lease loss) while the check ran.
-    // A stale verdict must not overwrite the reason the attempt actually died.
-    if (!this.isAttemptLive(attemptId, 'VERIFYING')) {
-      return;
-    }
-    if (report !== null && report.ok && report.value.ok) {
-      await this.runEvent({ kind: 'integrity-checked', attemptId });
-      return;
-    }
-    this.lastAttemptFailure =
-      report !== null && !report.ok
-        ? report.error
-        : {
-            code: 'E_DAEMON_INVARIANT',
-            message: 'the ledger failed its integrity check; refusing to start over it',
-            details: report?.ok ? { problemCount: String(report.value.problems.length) } : {},
-            agentActions: ['operator-action'],
-          };
-    await this.observeLedgerFailure(this.lastAttemptFailure);
-    await this.runEvent({ kind: 'attempt-failed', attemptId, phase: 'VERIFYING' });
+  private scheduleVerifyIntegrity(store: LedgerStore, attemptId: number): void {
+    this.schedule(async () => {
+      let report: LedgerResult<IntegrityReport> | null;
+      try {
+        report = await store.inspectIntegrity();
+      } catch {
+        report = null;
+      }
+      // The attempt may have been cancelled (close) or failed (lease loss) while the check ran.
+      // A stale verdict must not overwrite the reason the attempt actually died.
+      if (!this.isAttemptLive(attemptId, 'VERIFYING')) {
+        return;
+      }
+      if (report !== null && report.ok && report.value.ok) {
+        this.scheduleEvent({ kind: 'integrity-checked', attemptId });
+        return;
+      }
+      const failure: CoordinatorError =
+        report !== null && !report.ok
+          ? report.error
+          : {
+              code: 'E_DAEMON_INVARIANT',
+              message: 'the ledger failed its integrity check; refusing to start over it',
+              details: report?.ok ? { problemCount: String(report.value.problems.length) } : {},
+              agentActions: ['operator-action'],
+            };
+      this.recordAttemptFailure(attemptId, failure);
+      this.observeLedgerFailure(attemptId, failure, false);
+      this.scheduleEvent({ kind: 'attempt-failed', attemptId, phase: 'VERIFYING' });
+    });
   }
 
-  private async maybeCompleteShutdown(): Promise<void> {
-    if (this.completingShutdown) {
+  private maybeCompleteShutdown(): void {
+    if (this.shutdownCompletionQueued) {
       return;
     }
     const current = this.state;
@@ -535,24 +684,51 @@ class Coordinator {
       current.attempt === null &&
       isDrained(current) &&
       current.store.phase !== 'OPENING' &&
-      current.store.phase !== 'CLOSING'
+      current.store.phase !== 'CLOSING' &&
+      current.heartbeat.phase === 'STOPPED'
     ) {
-      this.completingShutdown = true;
+      this.shutdownCompletionQueued = true;
       try {
-        await this.runEvent({ kind: 'shutdown-completed' });
+        this.transitionNow({ kind: 'shutdown-completed' });
       } finally {
-        this.completingShutdown = false;
+        this.shutdownCompletionQueued = false;
       }
     }
   }
 
-  private async observeLedgerFailure(error: { readonly code: string }): Promise<void> {
-    if (isOwnershipLost(error)) {
-      await this.runEvent({ kind: 'lease-lost' });
+  private observeLedgerFailure(
+    sourceAttemptId: number,
+    error: { readonly code: string },
+    immediate: boolean,
+  ): void {
+    if (!isOwnershipLost(error)) {
+      return;
+    }
+    if (this.currentStoreAttemptId() !== sourceAttemptId) {
+      return;
+    }
+    if (immediate) {
+      this.transitionNow({ kind: 'lease-lost', attemptId: sourceAttemptId });
+    } else {
+      this.scheduleEvent({ kind: 'lease-lost', attemptId: sourceAttemptId });
     }
   }
 
+  private recoveryStore(recoveryId: number): LedgerStore | null {
+    if (this.state.attempt?.id === recoveryId) {
+      return this.storesByAttempt.get(recoveryId) ?? null;
+    }
+    const storeAttemptId = this.currentStoreAttemptId();
+    return storeAttemptId === null ? null : (this.storesByAttempt.get(storeAttemptId) ?? null);
+  }
+
   private async applyEffect(effect: CoordinatorEffect): Promise<void> {
+    const beforeOk = await this.waitGate({ kind: 'before-effect', effect });
+    if (!beforeOk) {
+      this.failEffectBefore(effect);
+      return;
+    }
+
     switch (effect.effect) {
       case 'open-store': {
         const ownership =
@@ -564,125 +740,205 @@ class Coordinator {
                 heartbeatIntervalMs: this.heartbeatIntervalMs,
                 nowMs: this.now,
               };
-        const result = openLedgerStore(
-          { databasePath: this.databasePath, ownership },
-          isoOf(this.now()),
-        );
+        let result: ReturnType<typeof openLedgerStore>;
+        try {
+          result = openLedgerStore(
+            { databasePath: this.databasePath, ownership },
+            isoOf(this.now()),
+          );
+        } catch {
+          const failure = invariantError('opening the store failed unexpectedly');
+          this.recordAttemptFailure(effect.attemptId, failure);
+          this.scheduleEvent({ kind: 'open-failed', attemptId: effect.attemptId });
+          return;
+        }
         if (result.ok) {
-          this.store = result.value;
+          this.storesByAttempt.set(effect.attemptId, result.value);
+          const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+          if (!afterOk) {
+            // The host gate faulted after a real open. Close that exact handle before
+            // reporting a definitive open failure; never leak it into the generation map.
+            this.recordAttemptFailure(
+              effect.attemptId,
+              invariantError('the effect gate failed after opening the store'),
+            );
+            this.storesByAttempt.delete(effect.attemptId);
+            try {
+              await result.value.close();
+            } catch {
+              // The open failure below is the outcome being reported.
+            }
+            this.scheduleEvent({ kind: 'open-failed', attemptId: effect.attemptId });
+            return;
+          }
           // openLedgerStore only succeeds for a store at LEDGER_SCHEMA_VERSION:
           // newer databases are refused, older ones are migrated up before return.
-          await this.runEvent({
+          this.scheduleEvent({
             kind: 'open-succeeded',
             attemptId: effect.attemptId,
             schemaVersion: LEDGER_SCHEMA_VERSION,
           });
-          await this.verifyIntegrity(result.value, effect.attemptId);
+          this.scheduleVerifyIntegrity(result.value, effect.attemptId);
         } else {
-          this.lastAttemptFailure = result.error;
-          await this.observeLedgerFailure(result.error);
-          await this.runEvent({ kind: 'open-failed', attemptId: effect.attemptId });
+          this.recordAttemptFailure(effect.attemptId, result.error);
+          this.observeLedgerFailure(effect.attemptId, result.error, false);
+          this.scheduleEvent({ kind: 'open-failed', attemptId: effect.attemptId });
         }
         return;
       }
       case 'close-store': {
-        const store = this.store;
+        const store = this.storesByAttempt.get(effect.attemptId) ?? null;
         if (store === null) {
-          // The model only emits close-store when it tracks a store. A missing handle means
-          // internal state diverged; surface that as a failed close, never as a silent success.
-          this.teardownError = invariantError('the store handle was lost during teardown');
-          await this.runEvent({ kind: 'store-close-failed', attemptId: effect.attemptId });
+          const failure = invariantError('the store handle was lost during teardown');
+          this.teardownFailures.set(effect.attemptId, failure);
+          this.scheduleEvent({ kind: 'store-close-failed', attemptId: effect.attemptId });
           return;
         }
+        let failure: CoordinatorError | null = null;
         try {
           const result = await store.close();
-          if (result.ok) {
-            this.store = null;
-            this.teardownError = null;
-            await this.runEvent({ kind: 'store-closed', attemptId: effect.attemptId });
-          } else {
-            this.teardownError = result.error;
-            await this.observeLedgerFailure(result.error);
-            await this.runEvent({ kind: 'store-close-failed', attemptId: effect.attemptId });
+          if (!result.ok) {
+            failure = result.error;
           }
         } catch {
-          this.teardownError = invariantError('closing the store failed unexpectedly');
-          await this.runEvent({ kind: 'store-close-failed', attemptId: effect.attemptId });
+          failure = invariantError('closing the store failed unexpectedly');
+        }
+        const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+        if (failure === null && !afterOk) {
+          failure = invariantError('the effect gate failed after closing the store');
+        }
+        if (failure === null) {
+          this.storesByAttempt.delete(effect.attemptId);
+          if (this.activeStore?.attemptId === effect.attemptId) {
+            this.activeStore = null;
+          }
+          this.teardownFailures.delete(effect.attemptId);
+          this.scheduleEvent({ kind: 'store-closed', attemptId: effect.attemptId });
+        } else {
+          this.teardownFailures.set(effect.attemptId, failure);
+          this.observeLedgerFailure(effect.attemptId, failure, false);
+          this.scheduleEvent({ kind: 'store-close-failed', attemptId: effect.attemptId });
         }
         return;
       }
       case 'run-recovery': {
-        const store = this.store;
+        const store = this.recoveryStore(effect.recoveryId);
         if (store === null) {
-          this.lastRecovery = {
-            recoveryId: effect.recoveryId,
-            result: daemonFailure(
-              'E_DAEMON_INVARIANT',
-              'recovery was requested without a store',
-              {},
-              ['operator-action'],
-            ),
-          };
-          await this.runEvent({ kind: 'recovery-failed', recoveryId: effect.recoveryId });
+          const failure = daemonFailure(
+            'E_DAEMON_INVARIANT',
+            'recovery was requested without a store',
+            {},
+            ['operator-action'],
+          );
+          this.recoveryOutcomes.set(effect.recoveryId, failure);
+          this.scheduleEvent({ kind: 'recovery-failed', recoveryId: effect.recoveryId });
           return;
         }
+        const recoveredAt = this.recoveryRequests.get(effect.recoveryId) ?? isoOf(this.now());
+        let result: CoordinatorResult<RecoveryReport>;
         try {
-          const recoveredAt = this.pendingRecoveryRequestedAt ?? isoOf(this.now());
-          this.pendingRecoveryRequestedAt = null;
-          const result = await store.runRecovery({ recoveredAt });
-          this.lastRecovery = { recoveryId: effect.recoveryId, result };
-          if (result.ok) {
-            await this.runEvent({
-              kind: 'recovery-completed-with',
-              recoveryId: effect.recoveryId,
-              recoveredIntentIds: result.value.recoveredIntentIds,
-            });
-          } else {
-            if (this.recoveryIsLive(effect.recoveryId)) {
-              this.lastAttemptFailure = result.error;
-            }
-            await this.observeLedgerFailure(result.error);
-            await this.runEvent({ kind: 'recovery-failed', recoveryId: effect.recoveryId });
-          }
+          const inner = await store.runRecovery({ recoveredAt });
+          result = inner.ok ? daemonOk(inner.value) : inner;
         } catch {
-          this.lastRecovery = {
+          result = daemonFailure('E_DAEMON_INVARIANT', 'recovery failed unexpectedly', {}, [
+            'operator-action',
+          ]);
+        }
+        const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+        if (!afterOk && result.ok) {
+          result = daemonFailure(
+            'E_DAEMON_INVARIANT',
+            'the effect gate failed after recovery',
+            {},
+            ['operator-action'],
+          );
+        }
+        this.recoveryOutcomes.set(effect.recoveryId, result);
+        if (result.ok) {
+          this.scheduleEvent({
+            kind: 'recovery-completed-with',
             recoveryId: effect.recoveryId,
-            result: daemonFailure('E_DAEMON_INVARIANT', 'recovery failed unexpectedly', {}, [
-              'operator-action',
-            ]),
-          };
-          await this.runEvent({ kind: 'recovery-failed', recoveryId: effect.recoveryId });
+            recoveredIntentIds: result.value.recoveredIntentIds,
+          });
+        } else {
+          if (this.recoveryIsLive(effect.recoveryId)) {
+            this.recordAttemptFailure(effect.recoveryId, result.error);
+          }
+          const sourceAttemptId = this.currentStoreAttemptId();
+          if (sourceAttemptId !== null) {
+            this.observeLedgerFailure(sourceAttemptId, result.error, false);
+          }
+          this.scheduleEvent({ kind: 'recovery-failed', recoveryId: effect.recoveryId });
         }
         return;
       }
-      case 'bind-listeners':
+      case 'bind-listeners': {
         // In E2 there are no listeners; the bind is an explicit no-op that still completes,
         // so readiness follows the same ordering it will in E3 with a real bind.
-        await this.runEvent({ kind: 'listeners-bound', attemptId: effect.attemptId });
+        const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+        this.scheduleEvent({
+          kind: afterOk ? 'listeners-bound' : 'listeners-bind-failed',
+          attemptId: effect.attemptId,
+        });
         return;
+      }
       case 'unbind-listeners':
         // Nothing is bound in E2; the unbind completes trivially.
-        await this.runEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
+        await this.waitGate({ kind: 'after-effect', effect });
+        this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
         return;
       case 'start-heartbeat': {
+        let failure: CoordinatorError | null = null;
         try {
-          this.scheduler.start(this.heartbeatIntervalMs, this.onHeartbeatTick);
-          await this.runEvent({ kind: 'heartbeat-started', attemptId: effect.attemptId });
+          this.scheduler.start(this.heartbeatIntervalMs, () => {
+            this.onHeartbeatTick(effect.attemptId);
+          });
         } catch {
-          this.lastAttemptFailure = invariantError('the heartbeat scheduler rejected start');
-          await this.runEvent({ kind: 'heartbeat-start-failed', attemptId: effect.attemptId });
+          failure = invariantError('the heartbeat scheduler rejected start');
+        }
+        const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+        if (failure === null && !afterOk) {
+          failure = invariantError('the effect gate failed after starting the heartbeat');
+          try {
+            this.scheduler.stop();
+          } catch {
+            // The failure below remains the reported outcome.
+          }
+        }
+        if (failure === null) {
+          this.scheduleEvent({ kind: 'heartbeat-started', attemptId: effect.attemptId });
+        } else {
+          this.recordAttemptFailure(effect.attemptId, failure);
+          this.scheduleEvent({ kind: 'heartbeat-start-failed', attemptId: effect.attemptId });
         }
         return;
       }
-      case 'stop-heartbeat':
-        // No completion event exists for this effect; a stop that throws surfaces through the
-        // calling operation as an E_DAEMON_INVARIANT failure rather than being swallowed.
-        this.scheduler.stop();
+      case 'stop-heartbeat': {
+        let failure: CoordinatorError | null = null;
+        try {
+          this.scheduler.stop();
+        } catch {
+          failure = invariantError('the heartbeat scheduler rejected stop');
+        }
+        const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+        if (failure === null && !afterOk) {
+          failure = invariantError('the effect gate failed after stopping the heartbeat');
+        }
+        if (failure === null) {
+          this.teardownFailures.delete(effect.attemptId);
+          this.scheduleEvent({ kind: 'heartbeat-stopped', attemptId: effect.attemptId });
+        } else {
+          this.teardownFailures.set(effect.attemptId, failure);
+          this.notifyWaiters();
+          this.scheduleEvent({ kind: 'heartbeat-stop-failed', attemptId: effect.attemptId });
+        }
         return;
+      }
       case 'settle-recovered-intent':
         // The ledger already promoted the record inside runRecovery; this effect only
         // releases the coordinator's own outstanding entry for exactly this intent.
-        await this.runEvent({
+        await this.waitGate({ kind: 'after-effect', effect });
+        this.scheduleEvent({
           kind: 'recovered-intent-settled',
           recoveryId: effect.recoveryId,
           intentId: effect.intentId,
@@ -695,42 +951,112 @@ class Coordinator {
     }
   }
 
-  private readonly onHeartbeatTick = (): void => {
-    void this.heartbeatOnce();
-  };
+  private failEffectBefore(effect: CoordinatorEffect): void {
+    const failure = invariantError('the effect gate failed before the effect ran');
+    switch (effect.effect) {
+      case 'open-store':
+        this.recordAttemptFailure(effect.attemptId, failure);
+        this.scheduleEvent({ kind: 'open-failed', attemptId: effect.attemptId });
+        return;
+      case 'close-store':
+        this.teardownFailures.set(effect.attemptId, failure);
+        this.scheduleEvent({ kind: 'store-close-failed', attemptId: effect.attemptId });
+        return;
+      case 'run-recovery':
+        this.recoveryOutcomes.set(effect.recoveryId, { ok: false, error: failure });
+        this.scheduleEvent({ kind: 'recovery-failed', recoveryId: effect.recoveryId });
+        return;
+      case 'bind-listeners':
+        this.recordAttemptFailure(effect.attemptId, failure);
+        this.scheduleEvent({ kind: 'listeners-bind-failed', attemptId: effect.attemptId });
+        return;
+      case 'unbind-listeners':
+        this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
+        return;
+      case 'start-heartbeat':
+        this.recordAttemptFailure(effect.attemptId, failure);
+        this.scheduleEvent({ kind: 'heartbeat-start-failed', attemptId: effect.attemptId });
+        return;
+      case 'stop-heartbeat':
+        this.teardownFailures.set(effect.attemptId, failure);
+        this.scheduleEvent({ kind: 'heartbeat-stop-failed', attemptId: effect.attemptId });
+        return;
+      case 'settle-recovered-intent':
+        this.scheduleEvent({
+          kind: 'recovered-intent-settled',
+          recoveryId: effect.recoveryId,
+          intentId: effect.intentId,
+        });
+        return;
+      case 'resolve-drain-abandoned':
+        this.abandonGeneration += 1;
+        this.notifyWaiters();
+        return;
+    }
+  }
 
-  private async heartbeatOnce(): Promise<void> {
-    if (this.heartbeatInFlight || this.state.heartbeat.phase !== 'RUNNING') {
+  private onHeartbeatTick(attemptId: number): void {
+    if (this.heartbeatQueued) {
       return;
     }
-    const store = this.store;
+    this.heartbeatQueued = true;
+    this.schedule(async () => {
+      try {
+        await this.heartbeatOnce(attemptId);
+      } finally {
+        this.heartbeatQueued = false;
+      }
+    });
+  }
+
+  private async heartbeatOnce(attemptId: number): Promise<void> {
+    if (this.state.heartbeat.phase !== 'RUNNING' || this.state.heartbeat.attemptId !== attemptId) {
+      return;
+    }
+    const store = this.storesByAttempt.get(attemptId) ?? null;
     if (store === null) {
-      await this.runEvent({ kind: 'lease-lost' });
+      this.observeLedgerFailure(attemptId, { code: 'E_LEDGER_OWNERSHIP_LOST' }, true);
       return;
     }
-    this.heartbeatInFlight = true;
+    const operationId = this.beginStoreOperation();
     try {
+      const beforeOk = await this.waitGate({
+        kind: 'before-store-operation',
+        action: 'heartbeat',
+        operationId,
+        attemptId,
+      });
+      if (!beforeOk) {
+        return;
+      }
       const result = await store.heartbeat();
+      await this.waitGate({
+        kind: 'after-store-operation',
+        action: 'heartbeat',
+        operationId,
+        attemptId,
+      });
       if (!result.ok) {
-        await this.observeLedgerFailure(result.error);
+        this.observeLedgerFailure(attemptId, result.error, true);
         // A transient non-ownership failure (busy, io) is not lease loss: the heartbeat
         // timer keeps running and the next tick retries. Only E_LEDGER_OWNERSHIP_LOST
         // degrades the coordinator, because only that means the fence is gone.
       }
     } finally {
-      this.heartbeatInFlight = false;
+      this.endStoreOperation(operationId);
     }
   }
 
-  /** Reads the current teardown error without TS narrowing it to stale null. */
-  private readTeardownError(): CoordinatorError | null {
-    return this.teardownError;
+  private beginStoreOperation(): number {
+    const operationId = this.nextStoreOperationId;
+    this.nextStoreOperationId += 1;
+    this.pendingStoreRequests.add(operationId);
+    return operationId;
   }
 
-  private takeRecoveryOutcome(): RecoveryOutcome {
-    const outcome = this.lastRecovery;
-    this.lastRecovery = null;
-    return outcome;
+  private endStoreOperation(operationId: number): void {
+    this.pendingStoreRequests.delete(operationId);
+    this.notifyWaiters();
   }
 
   private invariantFailure(): CoordinatorResult<never> {
@@ -745,7 +1071,6 @@ class Coordinator {
   private async runGuarded<T>(
     operation: () => Promise<CoordinatorResult<T>>,
   ): Promise<CoordinatorResult<T>> {
-    this.lastAttemptFailure = null;
     try {
       return await operation();
     } catch {
@@ -757,15 +1082,31 @@ class Coordinator {
 
   async start(): Promise<CoordinatorResult<DaemonStatus>> {
     return this.runGuarded(async () => {
-      const denied = this.deny('start');
-      if (denied) {
-        return denied;
+      const attemptId = await this.enqueue<number | CoordinatorResult<DaemonStatus>>(() => {
+        const denied = this.deny('start');
+        if (denied) {
+          return denied;
+        }
+        this.transitionNow({ kind: 'start-requested' });
+        const id = this.state.attempt?.id;
+        if (id === undefined) {
+          return refusal('E_DAEMON_NOT_READY');
+        }
+        this.attemptOutcomes.set(id, { failure: null, done: false });
+        return id;
+      });
+      if (typeof attemptId !== 'number') {
+        return attemptId;
       }
-      await this.runEvent({ kind: 'start-requested' });
-      const failure = this.lastAttemptFailure;
-      if (failure) {
-        this.lastAttemptFailure = null;
-        return { ok: false, error: failure };
+      await this.waitFor(
+        () => this.attemptOutcomes.get(attemptId)?.done === true,
+        undefined,
+        false,
+      );
+      const outcome = this.attemptOutcomes.get(attemptId);
+      this.attemptOutcomes.delete(attemptId);
+      if (outcome?.failure) {
+        return { ok: false, error: outcome.failure };
       }
       // Never report success without a completed startup. If a close cancelled the
       // attempt mid-flight there is no failure to report, but there is also no READY.
@@ -778,19 +1119,28 @@ class Coordinator {
 
   async close(): Promise<CoordinatorResult<DaemonStatus>> {
     return this.runGuarded(async () => {
-      this.teardownError = null;
-      const denied = this.deny('close');
-      if (denied) {
-        return denied;
+      const failureKey = await this.enqueue<number | CoordinatorResult<DaemonStatus>>(() => {
+        const denied = this.deny('close');
+        if (denied) {
+          return denied;
+        }
+        const key = this.currentStoreAttemptId() ?? 0;
+        // This explicit close owns any retry it initiates; do not let a prior failure for
+        // the same resource satisfy this caller's wait before the retry has run.
+        this.teardownFailures.delete(key);
+        this.transitionNow({ kind: 'close-requested' });
+        return key;
+      });
+      if (typeof failureKey !== 'number') {
+        return failureKey;
       }
-      await this.runEvent({ kind: 'close-requested' });
       await this.waitFor(
-        () => this.state.lifecycle === 'STOPPED' || this.readTeardownError() !== null,
+        () => this.state.lifecycle === 'STOPPED' || this.teardownFailures.has(failureKey),
         undefined,
         false,
       );
-      const closeFailure = this.readTeardownError();
-      if (closeFailure !== null) {
+      const closeFailure = this.teardownFailures.get(failureKey);
+      if (closeFailure !== undefined) {
         return { ok: false, error: closeFailure };
       }
       return daemonOk(this.status());
@@ -803,19 +1153,27 @@ class Coordinator {
       if (typeof timeout !== 'number') {
         return timeout;
       }
-      const denied = this.deny('quiesce');
-      if (denied) {
-        return denied;
+      const admitted = await this.enqueue<boolean | CoordinatorResult<DaemonStatus>>(() => {
+        const denied = this.deny('quiesce');
+        if (denied) {
+          return denied;
+        }
+        this.transitionNow({ kind: 'quiesce-requested' });
+        return this.state.lifecycle === 'QUIESCING' ? true : refusal('E_DAEMON_NOT_READY');
+      });
+      if (typeof admitted !== 'boolean') {
+        return admitted;
       }
-      await this.runEvent({ kind: 'quiesce-requested' });
-      if (this.state.lifecycle !== 'QUIESCING') {
+      if (!admitted) {
         return refusal('E_DAEMON_NOT_READY');
       }
-      if (isDrained(this.state)) {
+      const isRequestDrained = (): boolean =>
+        isDrained(this.state) && this.pendingStoreRequests.size === 0;
+      if (isRequestDrained()) {
         return daemonOk(this.status());
       }
       const outcome = await this.waitFor(
-        () => this.state.lifecycle !== 'QUIESCING' || isDrained(this.state),
+        () => this.state.lifecycle !== 'QUIESCING' || isRequestDrained(),
         timeout,
         true,
       );
@@ -830,28 +1188,45 @@ class Coordinator {
   }
 
   async resume(): Promise<CoordinatorResult<DaemonStatus>> {
-    return this.runGuarded(async () => {
-      const denied = this.deny('resume');
-      if (denied) {
-        return denied;
-      }
-      await this.runEvent({ kind: 'resume-requested' });
-      return daemonOk(this.status());
-    });
+    return this.runGuarded(async () =>
+      this.enqueue(() => {
+        const denied = this.deny('resume');
+        if (denied) {
+          return denied;
+        }
+        this.transitionNow({ kind: 'resume-requested' });
+        return daemonOk(this.status());
+      }),
+    );
   }
 
   async reacquire(): Promise<CoordinatorResult<DaemonStatus>> {
     return this.runGuarded(async () => {
-      const denied = this.deny('reacquire');
-      if (denied) {
-        return denied;
+      const attemptId = await this.enqueue<number | CoordinatorResult<DaemonStatus>>(() => {
+        const denied = this.deny('reacquire');
+        if (denied) {
+          return denied;
+        }
+        this.transitionNow({ kind: 'reacquire-requested' });
+        const id = this.state.attempt?.id;
+        if (id === undefined) {
+          return refusal('E_DAEMON_NOT_READY');
+        }
+        this.attemptOutcomes.set(id, { failure: null, done: false });
+        return id;
+      });
+      if (typeof attemptId !== 'number') {
+        return attemptId;
       }
-      await this.runEvent({ kind: 'reacquire-requested' });
-      await this.waitFor(() => this.state.attempt === null, undefined, false);
-      const failure = this.lastAttemptFailure;
-      if (failure) {
-        this.lastAttemptFailure = null;
-        return { ok: false, error: failure };
+      await this.waitFor(
+        () => this.attemptOutcomes.get(attemptId)?.done === true,
+        undefined,
+        false,
+      );
+      const outcome = this.attemptOutcomes.get(attemptId);
+      this.attemptOutcomes.delete(attemptId);
+      if (outcome?.failure) {
+        return { ok: false, error: outcome.failure };
       }
       // A cancelled reacquisition leaves no failure behind but also no healthy coordinator.
       if (this.state.health !== 'HEALTHY') {
@@ -867,21 +1242,26 @@ class Coordinator {
       if (typeof timeout !== 'number') {
         return timeout;
       }
-      this.teardownError = null;
-      const denied = this.deny('shutdown');
-      if (denied) {
-        return denied;
+      const failureKey = await this.enqueue<number | CoordinatorResult<DaemonStatus>>(() => {
+        const denied = this.deny('shutdown');
+        if (denied) {
+          return denied;
+        }
+        const key = this.currentStoreAttemptId() ?? 0;
+        this.transitionNow({ kind: 'shutdown-requested' });
+        if (this.state.lifecycle !== 'STOPPING' && this.state.lifecycle !== 'STOPPED') {
+          return refusal('E_DAEMON_NOT_READY');
+        }
+        return key;
+      });
+      if (typeof failureKey !== 'number') {
+        return failureKey;
       }
-      await this.runEvent({ kind: 'shutdown-requested' });
       if (this.state.lifecycle === 'STOPPED') {
-        // The drain was already empty, so the teardown completed synchronously.
         return daemonOk(this.status());
       }
-      if (this.state.lifecycle !== 'STOPPING') {
-        return refusal('E_DAEMON_NOT_READY');
-      }
       const outcome = await this.waitFor(
-        () => this.state.lifecycle === 'STOPPED' || this.readTeardownError() !== null,
+        () => this.state.lifecycle === 'STOPPED' || this.teardownFailures.has(failureKey),
         timeout,
         true,
       );
@@ -891,8 +1271,8 @@ class Coordinator {
       if (outcome === 'abandoned') {
         return refusal('E_DAEMON_DRAIN_ABANDONED');
       }
-      const closeFailure = this.readTeardownError();
-      if (closeFailure !== null) {
+      const closeFailure = this.teardownFailures.get(failureKey);
+      if (closeFailure !== undefined) {
         return { ok: false, error: closeFailure };
       }
       return daemonOk(this.status());
@@ -901,20 +1281,43 @@ class Coordinator {
 
   async heartbeat(): Promise<CoordinatorResult<DaemonStatus>> {
     return this.runGuarded(async () => {
-      const denied = this.deny('heartbeat');
-      if (denied) {
-        return denied;
+      const operationId = this.beginStoreOperation();
+      try {
+        return await this.enqueue(async () => {
+          const denied = this.deny('heartbeat');
+          if (denied) {
+            return denied;
+          }
+          const attemptId = this.currentStoreAttemptId();
+          const store = this.currentStore();
+          if (store === null || attemptId === null) {
+            return refusal('E_DAEMON_NOT_READY');
+          }
+          const beforeOk = await this.waitGate({
+            kind: 'before-store-operation',
+            action: 'heartbeat',
+            operationId,
+            attemptId,
+          });
+          if (!beforeOk) {
+            return this.invariantFailure();
+          }
+          const result = await store.heartbeat();
+          const afterOk = await this.waitGate({
+            kind: 'after-store-operation',
+            action: 'heartbeat',
+            operationId,
+            attemptId,
+          });
+          if (!result.ok) {
+            this.observeLedgerFailure(attemptId, result.error, true);
+            return { ok: false, error: result.error };
+          }
+          return afterOk ? daemonOk(this.status()) : this.invariantFailure();
+        });
+      } finally {
+        this.endStoreOperation(operationId);
       }
-      const store = this.store;
-      if (store === null) {
-        return refusal('E_DAEMON_NOT_READY');
-      }
-      const result = await store.heartbeat();
-      if (result.ok) {
-        return daemonOk(this.status());
-      }
-      await this.observeLedgerFailure(result.error);
-      return { ok: false, error: result.error };
     });
   }
 
@@ -933,36 +1336,61 @@ class Coordinator {
     meta: { readonly requestId: string },
   ): Promise<CoordinatorResult<LedgerIntent>> {
     return this.runGuarded(async () => {
-      const denied = this.deny('recordDispatchStart');
-      if (denied) {
-        return denied;
-      }
-      if (this.hasOutstanding(request.intentId)) {
-        return daemonFailure(
-          'E_DAEMON_ALREADY_RUNNING',
-          'a dispatch is already recorded for this intent',
-          { reason: 'DISPATCH_ALREADY_RECORDED' },
-          ['operator-action'],
-        );
-      }
-      const store = this.store;
-      if (store === null) {
-        return refusal('E_DAEMON_NOT_READY');
-      }
-      const result = await store.recordDispatchStart(request);
-      if (result.ok) {
-        await this.runEvent({
-          kind: 'dispatch-recorded',
-          entry: {
-            intentId: request.intentId,
-            requestId: meta.requestId,
-            startedAtMs: this.now(),
-          },
+      const operationId = this.beginStoreOperation();
+      try {
+        return await this.enqueue(async () => {
+          const denied = this.deny('recordDispatchStart');
+          if (denied) {
+            return denied;
+          }
+          if (this.hasOutstanding(request.intentId)) {
+            return daemonFailure(
+              'E_DAEMON_ALREADY_RUNNING',
+              'a dispatch is already recorded for this intent',
+              { reason: 'DISPATCH_ALREADY_RECORDED' },
+              ['operator-action'],
+            );
+          }
+          const attemptId = this.currentStoreAttemptId();
+          const store = this.currentStore();
+          if (store === null || attemptId === null) {
+            return refusal('E_DAEMON_NOT_READY');
+          }
+          const beforeOk = await this.waitGate({
+            kind: 'before-store-operation',
+            action: 'recordDispatchStart',
+            operationId,
+            attemptId,
+          });
+          if (!beforeOk) {
+            return this.invariantFailure();
+          }
+          const result = await store.recordDispatchStart(request);
+          const afterOk = await this.waitGate({
+            kind: 'after-store-operation',
+            action: 'recordDispatchStart',
+            operationId,
+            attemptId,
+          });
+          if (result.ok) {
+            // Publish the outstanding entry in this same queue turn: no later-arriving
+            // quiesce or recovery can observe the durable DISPATCHED row as undrained.
+            this.transitionNow({
+              kind: 'dispatch-recorded',
+              entry: {
+                intentId: request.intentId,
+                requestId: meta.requestId,
+                startedAtMs: this.now(),
+              },
+            });
+            return afterOk ? result : this.invariantFailure();
+          }
+          this.observeLedgerFailure(attemptId, result.error, true);
+          return result;
         });
-      } else {
-        await this.observeLedgerFailure(result.error);
+      } finally {
+        this.endStoreOperation(operationId);
       }
-      return result;
     });
   }
 
@@ -1048,18 +1476,37 @@ class Coordinator {
 
   async runRecovery(request?: RecoveryRequest): Promise<CoordinatorResult<RecoveryReport>> {
     return this.runGuarded(async () => {
-      const denied = this.deny('runRecovery');
-      if (denied) {
-        return denied;
+      const recoveryId = await this.enqueue<number | CoordinatorResult<RecoveryReport>>(() => {
+        const denied = this.deny('runRecovery');
+        if (denied) {
+          return denied;
+        }
+        if (this.pendingStoreRequests.size !== 0 || !isDrained(this.state)) {
+          return refusal('E_DAEMON_NOT_READY');
+        }
+        this.transitionNow({ kind: 'recovery-requested' });
+        const id = this.state.recovery?.id;
+        if (id === undefined) {
+          return this.invariantFailure();
+        }
+        this.recoveryRequests.set(id, request?.recoveredAt ?? null);
+        return id;
+      });
+      if (typeof recoveryId !== 'number') {
+        return recoveryId;
       }
-      this.pendingRecoveryRequestedAt = request?.recoveredAt ?? null;
-      this.lastRecovery = null;
-      await this.runEvent({ kind: 'recovery-requested' });
-      const outcome = this.takeRecoveryOutcome();
-      if (!outcome) {
+      await this.waitFor(
+        () => this.recoveryOutcomes.has(recoveryId) && this.state.recovery?.id !== recoveryId,
+        undefined,
+        false,
+      );
+      const outcome = this.recoveryOutcomes.get(recoveryId);
+      this.recoveryOutcomes.delete(recoveryId);
+      this.recoveryRequests.delete(recoveryId);
+      if (outcome === undefined) {
         return this.invariantFailure();
       }
-      return outcome.result.ok ? daemonOk(outcome.result.value) : outcome.result;
+      return outcome.ok ? daemonOk(outcome.value) : outcome;
     });
   }
 
@@ -1102,19 +1549,43 @@ class Coordinator {
     call: (store: LedgerStore) => Promise<LedgerResult<T>>,
   ): Promise<CoordinatorResult<T>> {
     return this.runGuarded(async () => {
-      const denied = this.deny(action, outstandingTarget);
-      if (denied) {
-        return denied;
+      const operationId = this.beginStoreOperation();
+      try {
+        return await this.enqueue(async () => {
+          const denied = this.deny(action, outstandingTarget);
+          if (denied) {
+            return denied;
+          }
+          const attemptId = this.currentStoreAttemptId();
+          const store = this.currentStore();
+          if (store === null || attemptId === null) {
+            return refusal('E_DAEMON_NOT_READY');
+          }
+          const beforeOk = await this.waitGate({
+            kind: 'before-store-operation',
+            action,
+            operationId,
+            attemptId,
+          });
+          if (!beforeOk) {
+            return this.invariantFailure();
+          }
+          const result = await call(store);
+          const afterOk = await this.waitGate({
+            kind: 'after-store-operation',
+            action,
+            operationId,
+            attemptId,
+          });
+          if (!result.ok) {
+            this.observeLedgerFailure(attemptId, result.error, true);
+            return result;
+          }
+          return afterOk ? result : this.invariantFailure();
+        });
+      } finally {
+        this.endStoreOperation(operationId);
       }
-      const store = this.store;
-      if (store === null) {
-        return refusal('E_DAEMON_NOT_READY');
-      }
-      const result = await call(store);
-      if (!result.ok) {
-        await this.observeLedgerFailure(result.error);
-      }
-      return result;
     });
   }
 
@@ -1124,22 +1595,56 @@ class Coordinator {
     call: (store: LedgerStore) => Promise<LedgerResult<LedgerIntent>>,
   ): Promise<CoordinatorResult<LedgerIntent>> {
     return this.runGuarded(async () => {
-      const outstanding = this.hasOutstanding(intentId);
-      const denied = this.deny(action, outstanding);
-      if (denied) {
-        return denied;
+      const operationId = this.beginStoreOperation();
+      try {
+        const result = await this.enqueue<CoordinatorResult<LedgerIntent>>(async () => {
+          const outstanding = this.hasOutstanding(intentId);
+          const denied = this.deny(action, outstanding);
+          if (denied) {
+            return denied;
+          }
+          const attemptId = this.currentStoreAttemptId();
+          const store = this.currentStore();
+          if (store === null || attemptId === null) {
+            return refusal('E_DAEMON_NOT_READY');
+          }
+          const beforeOk = await this.waitGate({
+            kind: 'before-store-operation',
+            action,
+            operationId,
+            attemptId,
+          });
+          if (!beforeOk) {
+            return this.invariantFailure();
+          }
+          const result = await call(store);
+          const afterOk = await this.waitGate({
+            kind: 'after-store-operation',
+            action,
+            operationId,
+            attemptId,
+          });
+          if (result.ok) {
+            this.transitionNow({ kind: 'dispatch-settled', intentId });
+            return afterOk ? result : this.invariantFailure();
+          }
+          this.observeLedgerFailure(attemptId, result.error, true);
+          return result;
+        });
+        if (result.ok && this.state.lifecycle === 'STOPPING') {
+          // Shutdown completion was initiated by this settlement. Wait outside the queue
+          // for its already-scheduled teardown so the caller observes the same terminal
+          // state the recursive pump used to publish before returning.
+          await this.waitFor(
+            () => this.state.lifecycle === 'STOPPED' || this.teardownFailures.size > 0,
+            undefined,
+            false,
+          );
+        }
+        return result;
+      } finally {
+        this.endStoreOperation(operationId);
       }
-      const store = this.store;
-      if (store === null) {
-        return refusal('E_DAEMON_NOT_READY');
-      }
-      const result = await call(store);
-      if (result.ok) {
-        await this.runEvent({ kind: 'dispatch-settled', intentId });
-      } else {
-        await this.observeLedgerFailure(result.error);
-      }
-      return result;
     });
   }
 }

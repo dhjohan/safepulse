@@ -53,13 +53,18 @@ function throughRecovering(state: CoordinatorState): CoordinatorState {
 function stopped(): CoordinatorState {
   return run(ready(), [
     { kind: 'close-requested' },
+    { kind: 'heartbeat-stopped', attemptId: 1 },
     { kind: 'store-closed', attemptId: 1 },
     { kind: 'listeners-unbound', attemptId: 1 },
   ]);
 }
 
 function reacquiringAfterLoss(state: CoordinatorState): CoordinatorState {
-  const degraded = transition(state, { kind: 'lease-lost' }).state;
+  const stoppingHeartbeat = transition(state, { kind: 'lease-lost', attemptId: 1 }).state;
+  const degraded = transition(stoppingHeartbeat, {
+    kind: 'heartbeat-stopped',
+    attemptId: 1,
+  }).state;
   const requested = transition(degraded, { kind: 'reacquire-requested' }).state;
   return run(requested, [
     { kind: 'store-closed', attemptId: 1 },
@@ -174,18 +179,26 @@ describe('close and shutdown are completion-based', () => {
   test('repeated close cannot bypass an in-flight close', () => {
     const first = transition(ready(), { kind: 'close-requested' });
     expect(first.state.lifecycle).toBe('STOPPING');
-    expect(first.effects).toEqual([
-      { effect: 'stop-heartbeat', attemptId: 1 },
-      { effect: 'unbind-listeners', attemptId: 1 },
-      { effect: 'close-store', attemptId: 1 },
-    ]);
+    expect(first.state.heartbeat.phase).toBe('STOPPING');
+    expect(first.effects).toEqual([{ effect: 'stop-heartbeat', attemptId: 1 }]);
 
     const second = transition(first.state, { kind: 'close-requested' });
     expect(second.state.lifecycle).toBe('STOPPING');
     expect(second.effects).toEqual([]);
     expect(second.state.store.phase).toBe('CLOSING');
 
-    const stillClosing = transition(second.state, { kind: 'store-closed', attemptId: 1 }).state;
+    const stoppedHeartbeat = transition(second.state, {
+      kind: 'heartbeat-stopped',
+      attemptId: 1,
+    });
+    expect(stoppedHeartbeat.effects).toEqual([
+      { effect: 'unbind-listeners', attemptId: 1 },
+      { effect: 'close-store', attemptId: 1 },
+    ]);
+    const stillClosing = transition(stoppedHeartbeat.state, {
+      kind: 'store-closed',
+      attemptId: 1,
+    }).state;
     expect(stillClosing.lifecycle).toBe('STOPPING');
     expect(
       transition(stillClosing, { kind: 'listeners-unbound', attemptId: 1 }).state.lifecycle,
@@ -212,7 +225,11 @@ describe('close and shutdown are completion-based', () => {
   });
 
   test('close during reacquisition never opens the replacement', () => {
-    const degraded = transition(ready(), { kind: 'lease-lost' }).state;
+    const stoppingHeartbeat = transition(ready(), { kind: 'lease-lost', attemptId: 1 }).state;
+    const degraded = transition(stoppingHeartbeat, {
+      kind: 'heartbeat-stopped',
+      attemptId: 1,
+    }).state;
     const reacquiring = transition(degraded, { kind: 'reacquire-requested' }).state;
     const closing = transition(reacquiring, { kind: 'close-requested' }).state;
     const oldClosed = transition(closing, { kind: 'store-closed', attemptId: 1 });
@@ -226,18 +243,57 @@ describe('close and shutdown are completion-based', () => {
 
   test('repeated shutdown completion and close cannot duplicate or skip close', () => {
     const stopping = transition(ready(), { kind: 'shutdown-requested' }).state;
-    const first = transition(stopping, { kind: 'shutdown-completed' });
+    const heartbeatStopped = transition(stopping, {
+      kind: 'heartbeat-stopped',
+      attemptId: 1,
+    });
+    expect(heartbeatStopped.state.store.phase).toBe('OPEN');
+    expect(heartbeatStopped.effects).toEqual([]);
+
+    const first = transition(heartbeatStopped.state, { kind: 'shutdown-completed' });
     const second = transition(first.state, { kind: 'shutdown-completed' });
     const close = transition(first.state, { kind: 'close-requested' });
 
     expect(first.state.store.phase).toBe('CLOSING');
+    expect(first.effects).toEqual([
+      { effect: 'unbind-listeners', attemptId: 1 },
+      { effect: 'close-store', attemptId: 1 },
+    ]);
     expect(second.effects).toEqual([]);
     expect(close.state.lifecycle).toBe('STOPPING');
     expect(close.effects).toEqual([]);
   });
 
+  test('a failed heartbeat stop stays STOPPING and only an explicit close retries it', () => {
+    const closing = transition(ready(), { kind: 'close-requested' });
+    expect(closing.state.heartbeat).toMatchObject({ phase: 'STOPPING', stopFailed: false });
+
+    const failed = transition(closing.state, { kind: 'heartbeat-stop-failed', attemptId: 1 });
+    expect(failed.state.lifecycle).toBe('STOPPING');
+    expect(failed.state.heartbeat).toMatchObject({ phase: 'STOPPING', stopFailed: true });
+    expect(failed.state.store.phase).toBe('CLOSING');
+    expect(failed.effects).toEqual([]);
+
+    const retried = transition(failed.state, { kind: 'close-requested' });
+    expect(retried.effects).toEqual([{ effect: 'stop-heartbeat', attemptId: 1 }]);
+    expect(retried.state.heartbeat).toMatchObject({ phase: 'STOPPING', stopFailed: false });
+
+    const stoppedHeartbeat = transition(retried.state, {
+      kind: 'heartbeat-stopped',
+      attemptId: 1,
+    });
+    expect(stoppedHeartbeat.effects).toEqual([
+      { effect: 'unbind-listeners', attemptId: 1 },
+      { effect: 'close-store', attemptId: 1 },
+    ]);
+  });
+
   test('a failed close stays STOPPING and only an explicit close retries it', () => {
-    const closing = transition(ready(), { kind: 'close-requested' }).state;
+    const stoppingHeartbeat = transition(ready(), { kind: 'close-requested' }).state;
+    const closing = transition(stoppingHeartbeat, {
+      kind: 'heartbeat-stopped',
+      attemptId: 1,
+    }).state;
     const failed = transition(closing, { kind: 'store-close-failed', attemptId: 1 });
     expect(failed.state.lifecycle).toBe('STOPPING');
     expect(failed.state.store).toMatchObject({ phase: 'CLOSING', closeFailed: true });
@@ -309,8 +365,10 @@ describe('attempt identity and late successes', () => {
 
     const lateHeartbeat = transition(failed.state, { kind: 'heartbeat-started', attemptId: 1 });
     expect(lateHeartbeat.effects).toEqual([{ effect: 'stop-heartbeat', attemptId: 1 }]);
+    expect(lateHeartbeat.state.heartbeat.phase).toBe('STOPPING');
 
     const finished = run(lateHeartbeat.state, [
+      { kind: 'heartbeat-stopped', attemptId: 1 },
       { kind: 'listeners-unbound', attemptId: 1 },
       { kind: 'store-closed', attemptId: 1 },
     ]);
@@ -368,7 +426,7 @@ describe('attempt identity and late successes', () => {
     const closing = transition(starting, { kind: 'close-requested' }).state;
     const late = transition(closing, { kind: 'heartbeat-started', attemptId: 1 });
     expect(late.effects).toEqual([{ effect: 'stop-heartbeat', attemptId: 1 }]);
-    expect(late.state.heartbeat.phase).toBe('STOPPED');
+    expect(late.state.heartbeat.phase).toBe('STOPPING');
   });
 });
 
@@ -491,7 +549,7 @@ describe('degradation and reacquisition preserve their contracts', () => {
       entry: entry('intent-a'),
     }).state;
     const quiescing = transition(dispatched, { kind: 'quiesce-requested' }).state;
-    const lost = transition(quiescing, { kind: 'lease-lost' });
+    const lost = transition(quiescing, { kind: 'lease-lost', attemptId: 1 });
 
     expect(lost.state.lifecycle).toBe('QUIESCING');
     expect(lost.state.health).toBe('DEGRADED');
@@ -505,7 +563,11 @@ describe('degradation and reacquisition preserve their contracts', () => {
   });
 
   test('reacquisition waits for old resources and completes with the new attempt id', () => {
-    const degraded = transition(ready(), { kind: 'lease-lost' }).state;
+    const stoppingHeartbeat = transition(ready(), { kind: 'lease-lost', attemptId: 1 }).state;
+    const degraded = transition(stoppingHeartbeat, {
+      kind: 'heartbeat-stopped',
+      attemptId: 1,
+    }).state;
     const requested = transition(degraded, { kind: 'reacquire-requested' });
     expect(requested.effects).toEqual([
       { effect: 'unbind-listeners', attemptId: 1 },
@@ -530,6 +592,29 @@ describe('degradation and reacquisition preserve their contracts', () => {
     expect(reacquired.store).toEqual({ phase: 'OPEN', attemptId: 2 });
     expect(reacquired.heartbeat).toEqual({ phase: 'RUNNING', attemptId: 2 });
     expect(reacquired.attempt).toBeNull();
+  });
+
+  test('a stale lease-loss observation cannot degrade the replacement generation', () => {
+    const stoppingHeartbeat = transition(ready(), { kind: 'lease-lost', attemptId: 1 }).state;
+    const degraded = transition(stoppingHeartbeat, {
+      kind: 'heartbeat-stopped',
+      attemptId: 1,
+    }).state;
+    const requested = transition(degraded, { kind: 'reacquire-requested' }).state;
+    const reacquired = run(requested, [
+      { kind: 'store-closed', attemptId: 1 },
+      { kind: 'listeners-unbound', attemptId: 1 },
+      { kind: 'open-succeeded', attemptId: 2, schemaVersion: 5 },
+      { kind: 'integrity-checked', attemptId: 2 },
+      { kind: 'recovery-completed-with', recoveryId: 2, recoveredIntentIds: [] },
+      { kind: 'listeners-bound', attemptId: 2 },
+      { kind: 'heartbeat-started', attemptId: 2 },
+    ]);
+
+    const stale = transition(reacquired, { kind: 'lease-lost', attemptId: 1 });
+    expect(stale.state).toBe(reacquired);
+    expect(stale.effects).toEqual([]);
+    expect(stale.state.health).toBe('HEALTHY');
   });
 });
 
@@ -557,7 +642,14 @@ describe('recovery settlement survives later lifecycle operations', () => {
     expect(settled.outstanding).toEqual([]);
     expect(settled.recovery).toBeNull();
 
-    const closing = transition(settled, { kind: 'shutdown-completed' });
+    const heartbeatStopped = transition(settled, {
+      kind: 'heartbeat-stopped',
+      attemptId: 2,
+    });
+    expect(heartbeatStopped.state.store.phase).toBe('OPEN');
+    expect(heartbeatStopped.effects).toEqual([]);
+
+    const closing = transition(heartbeatStopped.state, { kind: 'shutdown-completed' });
     expect(closing.state.store.phase).toBe('CLOSING');
     expect(closing.effects).toEqual([
       { effect: 'unbind-listeners', attemptId: 2 },
@@ -620,8 +712,8 @@ describe('bounded state-space invariants', () => {
 
     // Exact counts make adding an event or a resource state a deliberate test update. They
     // also prevent this walk from silently becoming a trivial sample of the model.
-    expect(seen.size).toBe(294);
-    expect(transitions).toBe(7_409);
+    expect(seen.size).toBe(314);
+    expect(transitions).toBe(7_854);
   });
 });
 

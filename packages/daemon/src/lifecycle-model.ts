@@ -207,6 +207,8 @@ export interface AttemptState {
   readonly disposition: AttemptDisposition;
 }
 
+export type CleanupReason = 'REACQUIRE' | 'FAILED_ATTEMPT' | 'SHUTDOWN' | 'CLOSE';
+
 export type StoreState =
   | { readonly phase: 'NONE' }
   | { readonly phase: 'OPENING'; readonly attemptId: number }
@@ -214,7 +216,7 @@ export type StoreState =
   | {
       readonly phase: 'CLOSING';
       readonly attemptId: number;
-      readonly reason: 'REACQUIRE' | 'FAILED_ATTEMPT' | 'SHUTDOWN' | 'CLOSE';
+      readonly reason: CleanupReason;
       /** A failed close may be retried explicitly; an ordinary repeated close may not. */
       readonly closeFailed: boolean;
     };
@@ -225,7 +227,15 @@ export type ListenerState =
 
 export type HeartbeatState =
   | { readonly phase: 'STOPPED' }
-  | { readonly phase: 'STARTING' | 'RUNNING'; readonly attemptId: number };
+  | { readonly phase: 'STARTING' | 'RUNNING'; readonly attemptId: number }
+  | {
+      readonly phase: 'STOPPING';
+      readonly attemptId: number;
+      /** A failed stop may be retried explicitly by close; ordinary cleanup may not. */
+      readonly stopFailed: boolean;
+      /** Why cleanup is waiting, so completion can resume the right teardown. */
+      readonly reason: CleanupReason;
+    };
 
 export interface RecoveryState {
   readonly id: number;
@@ -275,7 +285,9 @@ export type DaemonEvent =
   | { readonly kind: 'listeners-unbound'; readonly attemptId: number }
   | { readonly kind: 'heartbeat-started'; readonly attemptId: number }
   | { readonly kind: 'heartbeat-start-failed'; readonly attemptId: number }
-  | { readonly kind: 'lease-lost' }
+  | { readonly kind: 'heartbeat-stopped'; readonly attemptId: number }
+  | { readonly kind: 'heartbeat-stop-failed'; readonly attemptId: number }
+  | { readonly kind: 'lease-lost'; readonly attemptId: number }
   | { readonly kind: 'lease-available' }
   | { readonly kind: 'quiesce-requested' }
   | { readonly kind: 'quiesce-timed-out' }
@@ -304,7 +316,9 @@ export const DAEMON_EVENTS: readonly DaemonEvent[] = [
   { kind: 'listeners-unbound', attemptId: 1 },
   { kind: 'heartbeat-started', attemptId: 1 },
   { kind: 'heartbeat-start-failed', attemptId: 1 },
-  { kind: 'lease-lost' },
+  { kind: 'heartbeat-stopped', attemptId: 1 },
+  { kind: 'heartbeat-stop-failed', attemptId: 1 },
+  { kind: 'lease-lost', attemptId: 1 },
   { kind: 'lease-available' },
   { kind: 'quiesce-requested' },
   { kind: 'quiesce-timed-out' },
@@ -419,7 +433,8 @@ function resourceCleanupInFlight(state: CoordinatorState): boolean {
     state.store.phase === 'CLOSING' ||
     state.listeners.phase === 'BINDING' ||
     state.listeners.phase === 'UNBINDING' ||
-    state.heartbeat.phase === 'STARTING'
+    state.heartbeat.phase === 'STARTING' ||
+    state.heartbeat.phase === 'STOPPING'
   );
 }
 
@@ -438,14 +453,84 @@ function recoveryForContinuedSettlement(state: CoordinatorState): RecoveryState 
     : null;
 }
 
-function stopHeartbeat(state: CoordinatorState): TransitionResult {
-  if (state.heartbeat.phase !== 'RUNNING') {
-    return { state, effects: [] };
+function stopHeartbeat(
+  state: CoordinatorState,
+  reason: CleanupReason,
+  retryFailed = false,
+): TransitionResult {
+  if (state.heartbeat.phase === 'RUNNING') {
+    return {
+      state: changed(state, {
+        heartbeat: {
+          phase: 'STOPPING',
+          attemptId: state.heartbeat.attemptId,
+          stopFailed: false,
+          reason,
+        },
+      }),
+      effects: [{ effect: 'stop-heartbeat', attemptId: state.heartbeat.attemptId }],
+    };
   }
-  return {
-    state: changed(state, { heartbeat: { phase: 'STOPPED' } }),
-    effects: [{ effect: 'stop-heartbeat', attemptId: state.heartbeat.attemptId }],
-  };
+  if (state.heartbeat.phase === 'STOPPING' && state.heartbeat.stopFailed && retryFailed) {
+    return {
+      state: changed(state, {
+        heartbeat: { ...state.heartbeat, stopFailed: false, reason },
+      }),
+      effects: [{ effect: 'stop-heartbeat', attemptId: state.heartbeat.attemptId }],
+    };
+  }
+  return { state, effects: [] };
+}
+
+/** Emits listener/store teardown once the heartbeat is terminal or not yet started. */
+function resourceCleanup(
+  state: CoordinatorState,
+  reason: CleanupReason,
+  emitClosingStore = false,
+): TransitionResult {
+  let current = state;
+  const effects: CoordinatorEffect[] = [];
+
+  if (current.listeners.phase === 'BOUND') {
+    effects.push({ effect: 'unbind-listeners', attemptId: current.listeners.attemptId });
+    current = changed(current, {
+      listeners: { phase: 'UNBINDING', attemptId: current.listeners.attemptId },
+    });
+  }
+
+  if (current.store.phase === 'OPEN') {
+    const attemptId = current.store.attemptId;
+    effects.push({ effect: 'close-store', attemptId });
+    current = changed(current, {
+      store: { phase: 'CLOSING', attemptId, reason, closeFailed: false },
+    });
+  } else if (current.store.phase === 'CLOSING' && (current.store.closeFailed || emitClosingStore)) {
+    // Only an explicit close retries a failed close.
+    effects.push({ effect: 'close-store', attemptId: current.store.attemptId });
+    current = changed(current, {
+      store: { ...current.store, closeFailed: false, reason: 'CLOSE' },
+    });
+  }
+
+  return { state: current, effects };
+}
+
+/**
+ * Begins resource teardown. If a heartbeat stop is needed (or already failed and may not be
+ * retried), only the stop effect is emitted here; listener/store cleanup resumes from the
+ * `heartbeat-stopped` completion. A heartbeat that has not started yet does not block cleanup.
+ */
+function beginCleanup(
+  state: CoordinatorState,
+  reason: CleanupReason,
+  retryHeartbeatStop = false,
+): TransitionResult {
+  const stopped = stopHeartbeat(state, reason, retryHeartbeatStop);
+  if (stopped.effects.length > 0 || state.heartbeat.phase === 'STOPPING') {
+    return withEffects(stopped.state, stopped.effects);
+  }
+  const cleaned = resourceCleanup(stopped.state, reason);
+  return withEffects(cleaned.state, cleaned.effects);
 }
 
 /**
@@ -514,82 +599,47 @@ function withEffects(
 function cleanupAttempt(
   state: CoordinatorState,
   disposition: 'CLEANING_UP' | 'CANCELLED',
+  retryHeartbeatStop = false,
 ): TransitionResult {
   const attempt = state.attempt;
   if (attempt === null) {
     return { state, effects: [] };
   }
 
-  let current = changed(state, {
+  const current = changed(state, {
     attempt: { ...attempt, disposition },
     health: 'DEGRADED',
     recovery: null,
   });
-  const effects: CoordinatorEffect[] = [];
-
-  const stopped = stopHeartbeat(current);
-  current = stopped.state;
-  effects.push(...stopped.effects);
-
-  if (current.listeners.phase === 'BOUND') {
-    effects.push({ effect: 'unbind-listeners', attemptId: current.listeners.attemptId });
-    current = changed(current, {
-      listeners: { phase: 'UNBINDING', attemptId: current.listeners.attemptId },
-    });
-  }
-
-  if (current.store.phase === 'OPEN') {
-    const attemptId = current.store.attemptId;
-    effects.push({ effect: 'close-store', attemptId });
-    current = changed(current, {
-      store: {
-        phase: 'CLOSING',
-        attemptId,
-        reason: disposition === 'CANCELLED' ? 'CLOSE' : 'FAILED_ATTEMPT',
-        closeFailed: false,
-      },
-    });
-  } else if (current.store.phase === 'CLOSING' && current.store.closeFailed) {
-    // Only an explicit close retries a failed close. Ordinary repeated close requests stay
-    // inert while the first attempt is unresolved.
-    effects.push({ effect: 'close-store', attemptId: current.store.attemptId });
-    current = changed(current, {
-      store: { ...current.store, closeFailed: false, reason: 'CLOSE' },
-    });
-  }
-
-  return withEffects(current, effects);
+  return beginCleanup(
+    current,
+    disposition === 'CANCELLED' ? 'CLOSE' : 'FAILED_ATTEMPT',
+    retryHeartbeatStop,
+  );
 }
 
 function cleanupWithoutAttempt(
   state: CoordinatorState,
   reason: 'SHUTDOWN' | 'CLOSE',
+  retryHeartbeatStop = false,
 ): TransitionResult {
   let current = changed(state, { health: 'DEGRADED', recovery: null });
-  const effects: CoordinatorEffect[] = [];
-  const stopped = stopHeartbeat(current);
-  current = stopped.state;
-  effects.push(...stopped.effects);
-
-  if (current.listeners.phase === 'BOUND') {
-    effects.push({ effect: 'unbind-listeners', attemptId: current.listeners.attemptId });
+  // Record that teardown has begun before waiting for the heartbeat. This distinguishes a
+  // shutdown drain (store still OPEN) from teardown waiting on heartbeat termination.
+  if (
+    (current.heartbeat.phase === 'RUNNING' || current.heartbeat.phase === 'STOPPING') &&
+    current.store.phase === 'OPEN'
+  ) {
     current = changed(current, {
-      listeners: { phase: 'UNBINDING', attemptId: current.listeners.attemptId },
+      store: {
+        phase: 'CLOSING',
+        attemptId: current.store.attemptId,
+        reason,
+        closeFailed: false,
+      },
     });
   }
-  if (current.store.phase === 'OPEN') {
-    const attemptId = current.store.attemptId;
-    effects.push({ effect: 'close-store', attemptId });
-    current = changed(current, {
-      store: { phase: 'CLOSING', attemptId, reason, closeFailed: false },
-    });
-  } else if (current.store.phase === 'CLOSING' && current.store.closeFailed) {
-    effects.push({ effect: 'close-store', attemptId: current.store.attemptId });
-    current = changed(current, {
-      store: { ...current.store, closeFailed: false, reason },
-    });
-  }
-  return withEffects(current, effects);
+  return beginCleanup(current, reason, retryHeartbeatStop);
 }
 
 function partitionRecovery(
@@ -944,12 +994,56 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
       return withEffects(stopped, []);
     }
 
+    case 'heartbeat-stopped': {
+      if (state.heartbeat.phase !== 'STOPPING' || state.heartbeat.attemptId !== event.attemptId) {
+        return { state, effects: [] };
+      }
+      const reason = state.heartbeat.reason;
+      const stoppedState = changed(state, { heartbeat: { phase: 'STOPPED' } });
+      const attempt = stoppedState.attempt;
+      if (attempt !== null && attempt.disposition !== 'ACTIVE') {
+        return cleanupAttempt(stoppedState, attempt.disposition);
+      }
+      if (attempt?.kind === 'REACQUISITION' && attempt.disposition === 'ACTIVE') {
+        const cleaned = resourceCleanup(stoppedState, 'REACQUIRE');
+        return withEffects(cleaned.state, cleaned.effects);
+      }
+      if (attempt === null && stoppedState.lifecycle === 'STOPPING') {
+        // A shutdown drain stops the heartbeat at request time but must keep the store open
+        // for settlement. Teardown has begun only when shutdown-completed/close marked the
+        // store CLOSING while waiting for this completion.
+        if (stoppedState.store.phase === 'CLOSING') {
+          const cleaned = resourceCleanup(stoppedState, reason, true);
+          return withEffects(cleaned.state, cleaned.effects);
+        }
+        return withEffects(stoppedState, []);
+      }
+      return withEffects(stoppedState, []);
+    }
+
+    case 'heartbeat-stop-failed': {
+      if (state.heartbeat.phase !== 'STOPPING' || state.heartbeat.attemptId !== event.attemptId) {
+        return { state, effects: [] };
+      }
+      // The timer may still be live. Cleanup does not proceed and STOPPED is unreachable;
+      // only an explicit close may retry the stop.
+      return withEffects(
+        changed(state, { heartbeat: { ...state.heartbeat, stopFailed: true } }),
+        [],
+      );
+    }
+
     case 'lease-lost': {
+      const currentAttemptId =
+        state.store.phase !== 'NONE' ? state.store.attemptId : (state.attempt?.id ?? null);
+      if (event.attemptId !== currentAttemptId) {
+        return { state, effects: [] };
+      }
       if (state.attempt?.disposition === 'ACTIVE') {
         return cleanupAttempt(state, 'CLEANING_UP');
       }
       const degraded = changed(state, { health: 'DEGRADED' });
-      return stopHeartbeat(degraded);
+      return stopHeartbeat(degraded, state.lifecycle === 'STOPPING' ? 'CLOSE' : 'FAILED_ATTEMPT');
     }
 
     case 'lease-available':
@@ -998,7 +1092,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
         return { state, effects: [] };
       }
       const id = state.nextAttemptId;
-      let current = changed(state, {
+      const current = changed(state, {
         nextAttemptId: id + 1,
         attempt: {
           id,
@@ -1010,24 +1104,11 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
         recovery: null,
       });
       const effects: CoordinatorEffect[] = [...abandonedDrain(state)];
-      const stopped = stopHeartbeat(current);
-      current = stopped.state;
-      effects.push(...stopped.effects);
-      if (current.listeners.phase === 'BOUND') {
-        effects.push({ effect: 'unbind-listeners', attemptId: current.listeners.attemptId });
-        current = changed(current, {
-          listeners: { phase: 'UNBINDING', attemptId: current.listeners.attemptId },
-        });
-      }
-      if (current.store.phase === 'OPEN') {
-        const attemptId = current.store.attemptId;
-        effects.push({ effect: 'close-store', attemptId });
-        current = changed(current, {
-          store: { phase: 'CLOSING', attemptId, reason: 'REACQUIRE', closeFailed: false },
-        });
-      }
-      // settleResources opens the replacement only after old store and listeners are gone.
-      return withEffects(current, effects);
+      // An explicit reacquisition may retry a previously failed heartbeat stop. Listener and
+      // store teardown wait for the heartbeat to be terminal; settleResources then opens the
+      // replacement only after every old resource is gone.
+      const begun = beginCleanup(current, 'REACQUIRE', true);
+      return { state: begun.state, effects: [...effects, ...begun.effects] };
     }
 
     case 'shutdown-requested': {
@@ -1043,7 +1124,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
         lifecycle: 'STOPPING',
         recovery: recoveryForContinuedSettlement(state),
       });
-      const stopped = stopHeartbeat(stopping);
+      const stopped = stopHeartbeat(stopping, 'SHUTDOWN');
       return {
         state: stopped.state,
         effects: [...stopped.effects, ...abandonedDrain(state)],
@@ -1067,10 +1148,10 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
       const stopping = changed(state, { lifecycle: 'STOPPING', health: 'DEGRADED' });
       const drained = abandonedDrain(state);
       if (stopping.attempt !== null) {
-        const cleaned = cleanupAttempt(stopping, 'CANCELLED');
+        const cleaned = cleanupAttempt(stopping, 'CANCELLED', true);
         return { state: cleaned.state, effects: [...drained, ...cleaned.effects] };
       }
-      const cleaned = cleanupWithoutAttempt(stopping, 'CLOSE');
+      const cleaned = cleanupWithoutAttempt(stopping, 'CLOSE', true);
       return { state: cleaned.state, effects: [...drained, ...cleaned.effects] };
     }
 
