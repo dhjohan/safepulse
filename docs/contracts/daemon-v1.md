@@ -151,6 +151,13 @@ fully drained, and with no other recovery or resource cleanup in flight. Only th
 for that recovery id is accepted. It records evidence without changing the lifecycle, and a
 stale completion cannot replace newer evidence.
 
+The caller's result reports the **actual ledger operation**. If the store recovery commits but
+`resume`, `shutdown`, or `close` removes the coordinator's local recovery record before its
+completion event is applied, the completion is stale for lifecycle purposes while the report
+still describes a recovery that really happened. Cancellation does not retroactively turn a
+committed recovery into a failure, and no cancellation error is synthesized. A genuine ledger
+failure is returned unchanged.
+
 ### Degradation and reacquisition
 
 Ownership loss sets health to `DEGRADED` immediately and stops new writes, regardless of the
@@ -158,7 +165,10 @@ current lifecycle. A heartbeat that loses the lease is the same event as a write
 it: either one degrades the coordinator. There is no automatic restart.
 
 Reads stay available: an operator must be able to inspect an intent before deciding to
-recover.
+recover. This remains true while the lease-loss heartbeat stop is pending or has failed: the
+store is still open, so reads and admitted settlement do not wait for timer teardown. A failed
+stop leaves teardown pending and health `DEGRADED`; it does not revoke admission. The fence,
+not the coordinator's admission check, answers the settlement.
 
 **Settlement is admitted by the coordinator and refused by the fence.** The coordinator still
 admits `commitDispatchedIntent` and `markUnknownOutcome` for a recorded outstanding dispatch,
@@ -511,6 +521,12 @@ in every field and emits no effects, so no reacquisition or late event can reope
 A repeated `shutdown` while `STOPPING` is refused with `E_DAEMON_NOT_READY`: the first shutdown
 owns the drain, and a second call neither joins it nor reports its outcome.
 
+The shutdown heartbeat stop is not store teardown. While the stop is pending, and the store is
+still `OPEN`, settlement remains admitted for an outstanding `intentId`. A successful settlement
+that leaves other dispatches outstanding returns its own ledger result immediately; only the
+settlement that drains the final outstanding entry waits for the already-initiated shutdown
+teardown, so a sequential client cannot deadlock waiting on work it has not issued yet.
+
 Any transition that leaves a drain with work still outstanding emits `resolve-drain-abandoned`,
 and the pending drain resolves with `E_DAEMON_DRAIN_ABANDONED` — never with
 `E_DAEMON_DISPATCHES_OUTSTANDING`, because after a resume the coordinator is `READY` and is not
@@ -541,7 +557,8 @@ against an in-memory stand-in.
 6. Losing the lease mid-quiescence yields `QUIESCING + DEGRADED`, not a state that forgets the
    outstanding work.
 7. While degraded, settlement is attempted and fails with `E_LEDGER_OWNERSHIP_LOST`, which
-   arrives unchanged - never as `E_DAEMON_OUTCOME_UNKNOWN` or `E_DAEMON_NOT_READY`.
+   arrives unchanged - never as `E_DAEMON_OUTCOME_UNKNOWN` or `E_DAEMON_NOT_READY`. Reads and
+   settlement remain admitted while the lease-loss heartbeat stop is pending or has failed.
 8. The outstanding entry survives that failure and all retries.
 9. After reacquisition, recovery promotes the pinned record to `UNKNOWN_OUTCOME`, and
    `commitDispatchedIntent` is refused with a state error - never silently accepted.
@@ -559,7 +576,9 @@ against an in-memory stand-in.
 **Shutdown**
 
 14. `shutdown` with outstanding work enters `STOPPING` and stops the heartbeat; settlement is
-    still admitted.
+    still admitted, including while the stop is pending. Sequential settlement of two
+    outstanding dispatches returns the first result without waiting for the second, and the
+    final settlement still completes the shutdown.
 15. `shutdown` timing out leaves the coordinator in `STOPPING` and changes nothing on disk.
 16. `shutdown` with no outstanding work enters `STOPPING` directly.
 17. `resume` and `runRecovery` are refused from `STOPPING`; `status` is admitted.
@@ -585,7 +604,9 @@ against an in-memory stand-in.
 27. Recovery settles only matching outstanding `intentId`s, one at a time; empty or unmatched
     recovery evidence cannot drain work, and divergence survives later recoveries.
 28. Operator recovery requires a correlated request after a completed drain, and a stale
-    completion cannot overwrite newer evidence.
+    completion cannot overwrite newer evidence. A recovery whose ledger operation committed
+    before `resume`, `shutdown`, or `close` still reports that actual result; cancellation does
+    not synthesize a failure.
 29. A failed store close remains `STOPPING` and is retried only by an explicit later close.
 
 ## Limits on the daemon's own claims

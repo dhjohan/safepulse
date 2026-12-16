@@ -8,6 +8,8 @@
 
 import { afterEach, describe, expect, test } from 'vitest';
 
+import { openLedgerStoreReadOnly } from '@safepulse/ledger/node';
+
 import { buildIntent, createDaemonFixture, ISO, type DaemonFixture } from '../support/fixture.js';
 
 let fixture: DaemonFixture | null = null;
@@ -37,6 +39,31 @@ function unwrap<T>(
     throw new Error(`expected success, received ${result.error.code}`);
   }
   return result.value;
+}
+
+async function quiescedPreparedFixture(intentId: string): Promise<DaemonFixture> {
+  const fx = await startedFixture();
+  unwrap(
+    await fx.agent.prepareIntent({
+      candidate: buildIntent({
+        intentId,
+        naturalKey: `github:acme/widgets:pull-request-${intentId}`,
+      }),
+    }),
+  );
+  unwrap(await fx.operator.quiesce(1_000));
+  return fx;
+}
+
+/** Reads a record through an independent connection after the daemon store has closed. */
+async function readRecordState(databasePath: string, intentId: string): Promise<string> {
+  const reader = unwrap(openLedgerStoreReadOnly({ databasePath }));
+  try {
+    const read = unwrap(await reader.getIntent({ intentId }));
+    return read.record.state;
+  } finally {
+    await reader.close();
+  }
 }
 
 describe('coordinator linearization', () => {
@@ -222,6 +249,77 @@ describe('coordinator linearization', () => {
     }
     expect(fx.coordinator.status()).toMatchObject({ lifecycle: 'STOPPED', health: 'DEGRADED' });
     expect(fx.scheduler.running).toBe(false);
+  });
+
+  test('a recovery committed before resume keeps its actual report after cancellation', async () => {
+    const fx = await quiescedPreparedFixture('intent-lin-recovery-resume');
+    const intentId = 'intent-lin-recovery-resume';
+
+    const gate = fx.gate.holdNext(
+      (point) => point.kind === 'after-effect' && point.effect.effect === 'run-recovery',
+    );
+    const recoveryPromise = fx.operator.runRecovery({ recoveredAt: ISO.recovered });
+    await gate.hit;
+    const resumePromise = fx.operator.resume();
+    gate.release();
+
+    // The ledger recovery has already committed; resume cancels only the coordinator's
+    // local record before the completion event is applied. The caller still receives the
+    // real committed report, because that operation did happen.
+    const report = unwrap(await recoveryPromise);
+    expect(report.recoveredIntentIds).toEqual([intentId]);
+
+    const resumed = unwrap(await resumePromise);
+    expect(resumed.lifecycle).toBe('READY');
+
+    const read = unwrap(await fx.agent.getIntent({ intentId }));
+    expect(read.record.state).toBe('UNKNOWN_OUTCOME');
+
+    // A later independent recovery returns only its own (empty) report.
+    unwrap(await fx.operator.quiesce(1_000));
+    const later = unwrap(await fx.operator.runRecovery({ recoveredAt: ISO.recovered }));
+    expect(later.recoveredIntentIds).toEqual([]);
+  });
+
+  test('a recovery committed before shutdown keeps its actual report after cancellation', async () => {
+    const fx = await quiescedPreparedFixture('intent-lin-recovery-shutdown');
+    const intentId = 'intent-lin-recovery-shutdown';
+
+    const gate = fx.gate.holdNext(
+      (point) => point.kind === 'after-effect' && point.effect.effect === 'run-recovery',
+    );
+    const recoveryPromise = fx.operator.runRecovery({ recoveredAt: ISO.recovered });
+    await gate.hit;
+    const shutdownPromise = fx.operator.shutdown();
+    gate.release();
+
+    const report = unwrap(await recoveryPromise);
+    expect(report.recoveredIntentIds).toEqual([intentId]);
+
+    const shutdown = unwrap(await shutdownPromise);
+    expect(shutdown.lifecycle).toBe('STOPPED');
+    expect(await readRecordState(fx.databasePath, intentId)).toBe('UNKNOWN_OUTCOME');
+  });
+
+  test('a recovery committed before close keeps its actual report after cancellation', async () => {
+    const fx = await quiescedPreparedFixture('intent-lin-recovery-close');
+    const intentId = 'intent-lin-recovery-close';
+
+    const gate = fx.gate.holdNext(
+      (point) => point.kind === 'after-effect' && point.effect.effect === 'run-recovery',
+    );
+    const recoveryPromise = fx.operator.runRecovery({ recoveredAt: ISO.recovered });
+    await gate.hit;
+    const closePromise = fx.coordinator.close();
+    gate.release();
+
+    const report = unwrap(await recoveryPromise);
+    expect(report.recoveredIntentIds).toEqual([intentId]);
+
+    const closed = unwrap(await closePromise);
+    expect(closed.lifecycle).toBe('STOPPED');
+    expect(fx.scheduler.running).toBe(false);
+    expect(await readRecordState(fx.databasePath, intentId)).toBe('UNKNOWN_OUTCOME');
   });
 
   test('a failed heartbeat stop cannot reach STOPPED and is retried only by close', async () => {

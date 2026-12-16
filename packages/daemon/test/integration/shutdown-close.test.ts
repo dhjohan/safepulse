@@ -39,6 +39,13 @@ async function startedFixture(): Promise<DaemonFixture> {
   return fixture;
 }
 
+/** Flush the microtask queue so queued effects and real ledger calls can land. */
+async function flush(turns = 25): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 describe('shutdown', () => {
   test('14. shutdown with outstanding work enters STOPPING, stops the heartbeat, and still admits settlement', async () => {
     const fx = await startedFixture();
@@ -62,6 +69,88 @@ describe('shutdown', () => {
     expect(settled.ok).toBe(true);
 
     // The drain that was outstanding when shutdown timed out completes the shutdown itself.
+    expect(agent.status().lifecycle).toBe('STOPPED');
+    expect(agent.status().outstandingCount).toBe(0);
+  });
+
+  test('14b. settlement is admitted while the shutdown heartbeat stop is still pending', async () => {
+    const fx = await startedFixture();
+    const { agent, operator } = fx;
+    const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-s-0004' });
+
+    const gate = fx.gate.holdNext(
+      (point) => point.kind === 'before-effect' && point.effect.effect === 'stop-heartbeat',
+    );
+    const shutdownPromise = operator.shutdown(25);
+    await gate.hit;
+    const timedOut = await shutdownPromise;
+    expect(timedOut.ok).toBe(false);
+    if (!timedOut.ok) {
+      expect(timedOut.error.code).toBe('E_DAEMON_DISPATCHES_OUTSTANDING');
+    }
+    expect(agent.status().lifecycle).toBe('STOPPING');
+
+    // The gate is still held, so the settlement queues behind a heartbeat that is
+    // contracted to stop but has not completed termination yet. The store remains OPEN.
+    const settlementPromise = agent.commitDispatchedIntent({
+      intentId: dispatched.intentId,
+      expectedRecordVersion: dispatched.recordVersion,
+      occurredAt: ISO.dispatched,
+    });
+    gate.release();
+
+    const settled = await settlementPromise;
+    expect(settled.ok).toBe(true);
+    expect(agent.status().lifecycle).toBe('STOPPED');
+    expect(agent.status().outstandingCount).toBe(0);
+  });
+
+  test('14c. sequential settlement of two outstanding dispatches does not deadlock', async () => {
+    const fx = await startedFixture();
+    const { agent, operator } = fx;
+    const first = await prepareAndDispatch(agent, {
+      intentId: 'intent-s-0005',
+      naturalKey: 'github:acme/widgets:pull-request-5a',
+      targetId: 'target-pr-0005a',
+    });
+    const second = await prepareAndDispatch(agent, {
+      intentId: 'intent-s-0006',
+      naturalKey: 'github:acme/widgets:pull-request-5b',
+      targetId: 'target-pr-0005b',
+    });
+
+    const timedOut = await operator.shutdown(25);
+    expect(timedOut.ok).toBe(false);
+    if (!timedOut.ok) {
+      expect(timedOut.error.code).toBe('E_DAEMON_DISPATCHES_OUTSTANDING');
+    }
+    expect(agent.status()).toMatchObject({ lifecycle: 'STOPPING', outstandingCount: 2 });
+
+    let firstSettled = false;
+    const firstPromise = agent.commitDispatchedIntent({
+      intentId: first.intentId,
+      expectedRecordVersion: first.recordVersion,
+      occurredAt: ISO.dispatched,
+    });
+    void firstPromise.then(() => {
+      firstSettled = true;
+    });
+    await flush();
+
+    // The first settlement drained one of two entries, so it must return its own ledger
+    // result instead of waiting for a shutdown completion that still needs the second.
+    expect(firstSettled).toBe(true);
+    expect(agent.status()).toMatchObject({ lifecycle: 'STOPPING', outstandingCount: 1 });
+
+    const firstResult = await firstPromise;
+    expect(firstResult.ok).toBe(true);
+
+    const secondResult = await agent.commitDispatchedIntent({
+      intentId: second.intentId,
+      expectedRecordVersion: second.recordVersion,
+      occurredAt: ISO.dispatched,
+    });
+    expect(secondResult.ok).toBe(true);
     expect(agent.status().lifecycle).toBe('STOPPED');
     expect(agent.status().outstandingCount).toBe(0);
   });

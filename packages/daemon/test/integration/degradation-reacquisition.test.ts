@@ -87,6 +87,84 @@ describe('degradation', () => {
     }
   });
 
+  test('7b. degraded reads and settlement remain available while the heartbeat stop is pending', async () => {
+    const fx = await startedFixture();
+    const { agent } = fx;
+    const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-d-0008' });
+
+    const gate = fx.gate.holdNext(
+      (point) => point.kind === 'before-effect' && point.effect.effect === 'stop-heartbeat',
+    );
+    fx.acquireCompetitor();
+    fx.scheduler.tick();
+    await flush();
+    await gate.hit;
+    expect(agent.status().health).toBe('DEGRADED');
+    expect(agent.status().outstandingCount).toBe(1);
+
+    // Both operations queue behind the gated stop effect and therefore execute while the
+    // heartbeat is still STOPPING but the store is still OPEN.
+    const readPromise = agent.getIntent({ intentId: dispatched.intentId });
+    const settlementPromise = agent.commitDispatchedIntent({
+      intentId: dispatched.intentId,
+      expectedRecordVersion: dispatched.recordVersion,
+      occurredAt: ISO.dispatched,
+    });
+    gate.release();
+
+    const read = await readPromise;
+    expect(read.ok).toBe(true);
+    if (read.ok) {
+      expect(read.value.record.state).toBe('DISPATCHED');
+    }
+
+    const settled = await settlementPromise;
+    expect(settled.ok).toBe(false);
+    if (!settled.ok) {
+      // The coordinator admits the settlement; the fence refuses it unchanged.
+      expect(settled.error.code).toBe('E_LEDGER_OWNERSHIP_LOST');
+    }
+    expect(agent.status().outstandingCount).toBe(1);
+  });
+
+  test('7c. degraded reads and settlement survive a failed heartbeat stop; close retries it', async () => {
+    const fx = await startedFixture();
+    const { agent } = fx;
+    const dispatched = await prepareAndDispatch(agent, { intentId: 'intent-d-0009' });
+
+    fx.scheduler.failNextStop = true;
+    fx.acquireCompetitor();
+    fx.scheduler.tick();
+    await flush();
+    expect(agent.status().health).toBe('DEGRADED');
+    expect(fx.scheduler.running).toBe(true);
+
+    const read = await agent.getIntent({ intentId: dispatched.intentId });
+    expect(read.ok).toBe(true);
+    if (read.ok) {
+      expect(read.value.record.state).toBe('DISPATCHED');
+    }
+
+    const settled = await agent.commitDispatchedIntent({
+      intentId: dispatched.intentId,
+      expectedRecordVersion: dispatched.recordVersion,
+      occurredAt: ISO.dispatched,
+    });
+    expect(settled.ok).toBe(false);
+    if (!settled.ok) {
+      expect(settled.error.code).toBe('E_LEDGER_OWNERSHIP_LOST');
+    }
+    expect(agent.status().outstandingCount).toBe(1);
+
+    // The stop failure leaves teardown pending; only an explicit close retries it.
+    const closed = await fx.coordinator.close();
+    expect(closed.ok).toBe(true);
+    if (closed.ok) {
+      expect(closed.value.lifecycle).toBe('STOPPED');
+    }
+    expect(fx.scheduler.running).toBe(false);
+  });
+
   test('8. the outstanding entry survives the fence refusal and every retry', async () => {
     const fx = await startedFixture();
     const { agent } = fx;

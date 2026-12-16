@@ -56,6 +56,7 @@ function context(over: Partial<CoordinatorContext> = {}): CoordinatorContext {
     drained: false,
     recoveryInFlight: false,
     resourceCleanupInFlight: false,
+    heartbeatStopping: false,
     ...over,
   };
 }
@@ -70,16 +71,19 @@ function allContexts(): readonly CoordinatorContext[] {
             for (const drained of [false, true]) {
               for (const recoveryInFlight of [false, true]) {
                 for (const resourceCleanupInFlight of [false, true]) {
-                  contexts.push({
-                    lifecycle,
-                    startup,
-                    health,
-                    storePhase,
-                    outstandingTarget,
-                    drained,
-                    recoveryInFlight,
-                    resourceCleanupInFlight,
-                  });
+                  for (const heartbeatStopping of [false, true]) {
+                    contexts.push({
+                      lifecycle,
+                      startup,
+                      health,
+                      storePhase,
+                      outstandingTarget,
+                      drained,
+                      recoveryInFlight,
+                      resourceCleanupInFlight,
+                      heartbeatStopping,
+                    });
+                  }
                 }
               }
             }
@@ -126,7 +130,7 @@ describe('admission matrix', () => {
     { timeout: 10_000 },
     () => {
       // Compute the context product once; validating every (context, action) pair still
-      // covers every cell, but without re-allocating 3,840 contexts and issuing 107,520 expects.
+      // covers every cell, but without re-allocating 7,680 contexts and issuing 215,040 expects.
       const contexts = allContexts();
       const invalid: string[] = [];
       for (const ctx of contexts) {
@@ -143,11 +147,12 @@ describe('admission matrix', () => {
       }
       expect(invalid).toEqual([]);
 
-      // 5 lifecycles x 6 phases x 2 healths x 4 store phases x 2 target x 2 drain x 2 recovery x 2 cleanup.
-      expect(contexts).toHaveLength(3_840);
+      // 5 lifecycles x 6 phases x 2 healths x 4 store phases x 2 target x 2 drain x
+      // 2 recovery x 2 cleanup x 2 heartbeatStopping.
+      expect(contexts).toHaveLength(7_680);
       // `runRecovery` was previously absent from DAEMON_ACTIONS despite being a DaemonAction.
       // Its inclusion is why the corrected matrix has 28 actions, not 27.
-      expect(contexts.length * DAEMON_ACTIONS.length).toBe(107_520);
+      expect(contexts.length * DAEMON_ACTIONS.length).toBe(215_040);
       expect(DAEMON_ACTIONS).toHaveLength(28);
     },
   );
@@ -196,6 +201,77 @@ describe('admission matrix', () => {
         context({ lifecycle: 'STOPPING', outstandingTarget: true, storePhase: 'CLOSING' }),
       ).admissible,
     ).toBe(false);
+  });
+
+  test('a pending heartbeat stop does not refuse STOPPING settlement', () => {
+    const stopping = context({
+      lifecycle: 'STOPPING',
+      outstandingTarget: true,
+      heartbeatStopping: true,
+    });
+    for (const action of DAEMON_ACTIONS) {
+      const allowed =
+        action === 'status' ||
+        action === 'close' ||
+        action === 'commitDispatchedIntent' ||
+        action === 'markUnknownOutcome';
+      expect(admit(action, stopping).admissible, action).toBe(allowed);
+    }
+
+    const notOutstanding = admit(
+      'commitDispatchedIntent',
+      context({ ...stopping, outstandingTarget: false }),
+    );
+    expect(notOutstanding.admissible).toBe(false);
+    expect(notOutstanding.admissible ? null : notOutstanding.code).toBe(
+      'E_DAEMON_SETTLEMENT_NOT_OUTSTANDING',
+    );
+
+    // A store that is genuinely closing still refuses settlement.
+    expect(
+      admit('commitDispatchedIntent', context({ ...stopping, storePhase: 'CLOSING' })).admissible,
+    ).toBe(false);
+
+    // Hard cleanup is evaluated before the heartbeat exception.
+    expect(
+      admit('commitDispatchedIntent', context({ ...stopping, resourceCleanupInFlight: true }))
+        .admissible,
+    ).toBe(false);
+  });
+
+  test('a pending heartbeat stop keeps degraded reads and settlement available', () => {
+    const degraded = context({
+      health: 'DEGRADED',
+      outstandingTarget: true,
+      heartbeatStopping: true,
+    });
+    for (const action of ['getIntent', 'listClaims', 'inspectIntegrity', 'describe'] as const) {
+      expect(admit(action, degraded).admissible, action).toBe(true);
+    }
+    expect(admit('commitDispatchedIntent', degraded).admissible).toBe(true);
+    expect(admit('markUnknownOutcome', degraded).admissible).toBe(true);
+    for (const action of [
+      'prepareIntent',
+      'recordDispatchStart',
+      'reconcileCommit',
+      'reconcileAbsent',
+      'runRetention',
+    ] as const) {
+      expect(admit(action, degraded).admissible, action).toBe(false);
+    }
+
+    const notOutstanding = admit(
+      'markUnknownOutcome',
+      context({ ...degraded, outstandingTarget: false }),
+    );
+    expect(notOutstanding.admissible).toBe(false);
+    expect(notOutstanding.admissible ? null : notOutstanding.code).toBe(
+      'E_DAEMON_SETTLEMENT_NOT_OUTSTANDING',
+    );
+
+    const closing = context({ ...degraded, storePhase: 'CLOSING' });
+    expect(admit('getIntent', closing).admissible).toBe(false);
+    expect(admit('commitDispatchedIntent', closing).admissible).toBe(false);
   });
 
   test('READY + HEALTHY admits normal operation', () => {
@@ -371,6 +447,7 @@ describe('admission matrix', () => {
       drained: true,
       recoveryInFlight: false,
       resourceCleanupInFlight: false,
+      heartbeatStopping: false,
     });
   });
 });
