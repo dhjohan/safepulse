@@ -272,11 +272,17 @@ The heartbeat timer lives in the daemon, not in the ledger. A ledger timer would
 process alive, would have to be cancelled, and would fire during a sweep that should be fencing
 itself. The daemon owns the cadence; the ledger owns the fence.
 
-Through E3.2 there are still no coordinator-bound listeners: step 5 remains an explicit no-op
-in the Node adapter, and `READY` follows the start of the heartbeat. E3.1 added the pure
-protocol validator and E3.2 the standalone Node transport; wiring the transport into this
-step is a later E3 step. The step remains in the contract so that wiring cannot bind a
-listener earlier in the sequence without changing the contract deliberately.
+E3.3 wires the transport into this step. A coordinator created with an IPC configuration
+binds real listeners as the `bind-listeners` effect - after recovery, before the heartbeat -
+and unbinds them as the model directs, including the late-bind obligation. Credentials are
+loaded and validated before the coordinator or database is created; the factory itself stays
+synchronous. Each attempt binds its own listener set because a closed set cannot be
+re-listened, and reacquisition unbinds the old set before the replacement opens. A failed
+unbind is completion-based like the store and heartbeat (see resource completion above):
+`STOPPED` is never published over a listener whose unbind failed, and only an explicit later
+close retries it. Until the dispatcher exists (E3.4), bound listeners answer every request
+with `E_DAEMON_NOT_READY` and the request id; they never hang and never silently refuse.
+Without an IPC configuration, step 5 remains the explicit no-op it was through E2.
 
 ## Ownership
 
