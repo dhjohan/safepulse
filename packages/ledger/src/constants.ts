@@ -34,6 +34,7 @@ export const AGENT_LEDGER_OPERATIONS = [
   'reconcileAbsent',
   'applyTargetEvidence',
   'evaluateIntentCollision',
+  'listClaims',
 ] as const;
 
 export type AgentLedgerOperation = (typeof AGENT_LEDGER_OPERATIONS)[number];

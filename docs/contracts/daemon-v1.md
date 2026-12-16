@@ -351,19 +351,39 @@ no exactly-once claim.
 
 ## Operation surfaces
 
-### Agent listener
+In E2 these surfaces are the two in-process facades of ADR 0007 as amended by ADR 0008:
+`AgentCoordinator` and `OperatorCoordinator`. E3 maps agent-listener frames onto the agent
+facade and operator-listener frames onto the operator facade; the facade split below is the
+authority model either way, and no request ever carries a role.
 
-`prepareIntent`, `getIntent`, `recordDispatchStart`, `commitDispatchedIntent`,
-`markFailedSafe`, `markUnknownOutcome`, `recordInconclusiveProbe`, `reconcileCommit`,
-`reconcileAbsent`, `applyTargetEvidence`, `evaluateIntentCollision`, `listClaims`, and
-safe health reads.
+### Agent facade (E3: agent listener)
 
-### Operator listener
+`prepareIntent`, `recordDispatchStart`, `commitDispatchedIntent`, `markFailedSafe`,
+`markUnknownOutcome`, `recordInconclusiveProbe`, `reconcileCommit`, `reconcileAbsent`,
+`applyTargetEvidence`, `evaluateIntentCollision`, plus the shared safe reads below.
+
+### Operator facade (E3: operator listener)
 
 `requestHumanResolution`, `resolveHuman`, `registerRetryAuthorization`,
-`createSupersedingIntent`, `runRecovery`, `runRetention`, `inspectIntegrity`,
-`describe`, plus lifecycle operations: `quiesce`, `resume`, `reacquire`, `shutdown`, and
-`status`.
+`createSupersedingIntent`, `runRecovery`, `runRetention`, `inspectIntegrity`, `describe`,
+plus the lifecycle operations `quiesce`, `resume`, `reacquire`, and `shutdown`.
+
+### Both facades
+
+`getIntent`, `listClaims`, `status`, and `heartbeat`. `getIntent`, `listClaims`, and `status`
+stay available while degraded so an operator can inspect an intent before deciding to
+reacquire; `status` never refuses. `heartbeat` renews an already-healthy lease — it is not a
+read, cannot reacquire ownership, and is refused while DEGRADED (the admission matrix governs).
+
+### Host only
+
+`start()` and `close()` exist only on the coordinator returned by `createCoordinator`. They
+are on neither facade and on neither listener: whoever embeds or launches the daemon owns
+startup and teardown.
+
+The ledger's `describeMember` is deliberately not a daemon operation. It mints worker-isolate
+member connections for the owning process; exposing it would widen the ownership topology the
+daemon exists to keep singular.
 
 An operator operation attempted on the agent listener returns
 `E_DAEMON_OPERATION_NOT_FOUND` and changes nothing.

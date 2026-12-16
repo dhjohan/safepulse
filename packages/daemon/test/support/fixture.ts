@@ -13,7 +13,7 @@ import { join } from 'node:path';
 
 import { openLedgerStore } from '@safepulse/ledger/node';
 import type { LedgerResult, LedgerStore } from '@safepulse/ledger';
-import type { IntentRecord } from '@safepulse/schema';
+import type { IntentRecord, ReconciliationEvidence, RetryAuthorization } from '@safepulse/schema';
 
 import {
   createCoordinator,
@@ -298,4 +298,114 @@ export async function prepareAndDispatch(
 export const ISO = {
   created: CREATED_AT,
   dispatched: DISPATCHED_AT,
+  probed: '2026-02-01T10:00:10Z',
+  unknown: '2026-02-01T10:00:20Z',
+  humanRequested: '2026-02-01T10:00:30Z',
+  reconciled: '2026-02-01T10:01:00Z',
+  authorized: '2026-02-01T10:02:00Z',
+  resolved: '2026-02-01T10:02:00Z',
+  retryCreated: '2026-02-01T10:03:00Z',
+  recovered: '2026-02-01T10:04:00Z',
 } as const;
+
+const EVIDENCE_DIGEST = 'b'.repeat(64);
+
+/** Absence evidence anchored to the fixture intent's pre-dispatch observation. */
+export function absenceEvidence(evidenceId = 'evidence-absence-0001'): ReconciliationEvidence {
+  return {
+    evidenceId,
+    kind: 'absence',
+    adapter: 'github',
+    probedAt: ISO.probed,
+    absenceClassification: 'NOT_FOUND',
+    evidenceDigest: EVIDENCE_DIGEST,
+    anchorRef: ANCHOR,
+  };
+}
+
+/** Commit evidence anchored to the fixture intent's pre-dispatch observation. */
+export function commitEvidence(evidenceId = 'evidence-commit-0001'): ReconciliationEvidence {
+  return {
+    evidenceId,
+    kind: 'commit',
+    adapter: 'github',
+    observedAt: ISO.probed,
+    evidenceDigest: EVIDENCE_DIGEST,
+    upstreamResourceId: null,
+    provenance: 'AUTOMATED_PROBE',
+    anchorRef: ANCHOR,
+  };
+}
+
+/** Inconclusive evidence: proves neither commit nor absence. */
+export function inconclusiveEvidence(
+  evidenceId = 'evidence-inconclusive-0001',
+): ReconciliationEvidence {
+  return {
+    evidenceId,
+    kind: 'inconclusive',
+    adapter: 'github',
+    probedAt: ISO.probed,
+    reason: 'RATE_LIMITED_429',
+    upstreamStatus: 429,
+    anchorRef: ANCHOR,
+  };
+}
+
+/** A retry grant bound to exactly one superseding intent. */
+export function retryGrant(options: {
+  readonly authorizationId: string;
+  readonly originalIntentId: string;
+  readonly supersedingIntentId: string;
+  readonly naturalKeys: readonly string[];
+}): RetryAuthorization {
+  return {
+    authorizationId: options.authorizationId,
+    originalIntentId: options.originalIntentId,
+    originalTargetNaturalKeys: [...options.naturalKeys],
+    operatorId: 'operator-oncall-1',
+    authorizedAt: ISO.authorized,
+    justification: 'proven absent by an operator',
+    supersedingIntentId: options.supersedingIntentId,
+  };
+}
+
+/**
+ * Drives one intent to `UNKNOWN_OUTCOME` through the agent facade: prepare, record the
+ * dispatch start, then mark the ambiguous outcome (which also settles the coordinator's
+ * outstanding entry). Returns the ledger's current record version.
+ */
+export async function prepareToUnknown(
+  agent: AgentCoordinator,
+  options: IntentOptions,
+): Promise<{ readonly intentId: string; readonly recordVersion: number }> {
+  const dispatched = await prepareAndDispatch(agent, options);
+  const unknown = await agent.markUnknownOutcome({
+    intentId: dispatched.intentId,
+    expectedRecordVersion: dispatched.recordVersion,
+    occurredAt: ISO.unknown,
+    cause: 'COMMAND_FAILED_NONZERO',
+  });
+  if (!unknown.ok) {
+    throw new Error(`markUnknownOutcome failed: ${unknown.error.code}`);
+  }
+  return { intentId: dispatched.intentId, recordVersion: unknown.value.recordVersion };
+}
+
+/** Drives one intent all the way to `RECONCILED_ABSENT` through the agent facade. */
+export async function prepareToReconciledAbsent(
+  agent: AgentCoordinator,
+  options: IntentOptions & { readonly evidenceId?: string },
+): Promise<{ readonly intentId: string; readonly recordVersion: number }> {
+  const unknown = await prepareToUnknown(agent, options);
+  const reconciled = await agent.reconcileAbsent({
+    intentId: unknown.intentId,
+    expectedRecordVersion: unknown.recordVersion,
+    evidence: absenceEvidence(options.evidenceId),
+    occurredAt: ISO.reconciled,
+  });
+  if (!reconciled.ok) {
+    throw new Error(`reconcileAbsent failed: ${reconciled.error.code}`);
+  }
+  return { intentId: unknown.intentId, recordVersion: reconciled.value.recordVersion };
+}

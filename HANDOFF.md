@@ -1,12 +1,12 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-15, after E2 Step 4 (acceptance surface) merged as PR #39 and
-the admission-matrix test flake fix on `chore/handoff-and-test-flake`.
+**Last updated:** 2026-12-15, after E2 Step 5 (command/compatibility parity) was implemented
+on `feat/daemon-command-parity` (PR #41); the full local gate is green and Windows + Ubuntu
+CI pass on the PR.
 
-**Merged `main` tip:** `a3156a2` (PR #39, E2 Step 4 acceptance surface). Remote `main`
-is identical; no open PRs.
-**Active branch:** `chore/handoff-and-test-flake` — `main` + the HANDOFF refresh and the
-matrix-test deflake (see "Open work" below). Do not start new feature work from here.
+**Merged `main` tip:** `61ccee5` (PR #40). Remote `main` is identical; no open PRs.
+**Active branch:** `feat/daemon-command-parity` — `main` + E2 Step 5. Do not start new
+feature work from `main` without a fresh branch per task.
 
 > This file was fully rewritten at the daemon-lifecycle handoff. The pre-daemon history is
 > compressed into "Merged history"; the per-PR detail lives in git log and
@@ -45,7 +45,7 @@ Purity guard: import-graph walk from each package's `src/index.ts` (comments str
 allowlist), enforced by `purity.test.ts` in each package. Only `*/node` subpaths may import
 Node built-ins.
 
-## 3. Merged history (PRs #1–#39, all on `main`)
+## 3. Merged history (PRs #1–#40, all on `main`)
 
 - **Phase 0 / foundations:** repo hardening, governance, workflows (SHA-pinned actions),
   gitleaks/pre-commit; schema + state machine; fingerprint (redaction/normalization/
@@ -57,48 +57,76 @@ Node built-ins.
   (fence at start + checkpoints + pre-commit); process identity as schema v5 (v4 frozen);
   migrations frozen with SHA-256; renewal published only after commit via `afterCommit`;
   degraded settlement refused by fence with `E_LEDGER_OWNERSHIP_LOST` passthrough.
-- **Daemon (#32–#39):** lifecycle decisions (ADR 0006), daemon package scaffold with
+- **Daemon (#32–#40):** lifecycle decisions (ADR 0006), daemon package scaffold with
   purity guard (#34), lifecycle-model remediations (#35–#37 merged as `74cb779`),
   corrective rewrite (#38 merged as `2afbd40`), acceptance surface (#39 merged as
-  `a3156a2`).
+  `a3156a2`), admission-matrix test flake fix + HANDOFF refresh (#40 merged as
+  `61ccee5`).
 
-Current test counts on the working tree (2026-12-15): **388 unit, 168 integration,
-33 recovery**; daemon integration alone: 5 files, 39 tests (exports + four acceptance suites).
+Current test counts on the Step 5 branch (2026-12-15): **390 unit, 193 integration,
+33 recovery**; daemon integration alone: 6 files, 64 tests (exports, four acceptance suites,
+and command parity).
 
-## 4. Open work — chore/handoff-and-test-flake
+## 4. Recent work and current state
 
-Branch `chore/handoff-and-test-flake` branches from `a3156a2` and holds two
-housekeeping fixes only (no feature work):
+`main` (through PR #40) is merged and green. E2 Step 5 is implemented on
+`feat/daemon-command-parity` (PR #41), unmerged, with the full local gate green (390 unit,
+193 integration, 33 recovery) and Windows + Ubuntu CI passing. Note: three pre-existing
+ledger ownership tests timed out at the 5s default under Windows CI parallel load; the
+integration config now bounds tests at 30s (`chore(test)` commit on this branch).
 
-1. **Admission-matrix test flake fix.** The `every lifecycle, phase... is
-decided` test in `packages/daemon/src/lifecycle-model.test.ts` called
-   `allContexts()` three times and issued an `expect()` per cell (~107,520), so it
-   intermittently exceeded the 5s default timeout. The fix computes the context product
-   once, collects any invalid decisions, and asserts once; semantics are unchanged and
-   the test now runs in ~300ms. An explicit `timeout: 10_000` guards against
-   pathological machine load.
-2. **This HANDOFF refresh** — Section 4/5/12 now describe the merged state.
+- **E2 Step 5 — command/compat parity (this branch):** lifecycle operations moved to the
+  operator facade only (ADR 0008 amends ADR 0007; `daemon-v1.md` operation surfaces
+  rewritten); operator gained `getIntent`/`listClaims`; `command-parity.test.ts` (25 tests)
+  proves every facade command against the real ledger, a direct-ledger oracle for result and
+  error-envelope identity, the complete quiescence refusal table (each refused request then
+  succeeds as a first-time operation after `resume`), and exact runtime/compile-time facade
+  key sets. Ledger operation catalogs corrected (`listClaims` added to
+  `AGENT_LEDGER_OPERATIONS` with bidirectional port checks; `markFailedSafe` added to
+  `ledger-v1.md`). Asynchronous coordinator linearization and the repeated-`shutdown`
+  discrepancy are recorded as D-9/D-10, deliberately out of this step.
 
-E2 Step 4 (acceptance surface) is **merged** as PR #39 (`a3156a2`). It added
-`packages/daemon/src/node-store.ts` (the real coordinator: start drives
-open → integrity → recovery → (no-op) bind → heartbeat → READY; quiesce/resume/
-reacquire/shutdown/close/heartbeat; agent + operator facades with structural authority
-split per ADR 0007; E_LEDGER_* passes through unchanged), `CoordinatorError`/
-`CoordinatorResult<T>` in `errors.ts`, two admission corrections in
-`lifecycle-model.ts`, three contract alignments in `docs/contracts/daemon-v1.md`,
-`test/support/fixture.ts` (real ledger, injected clock, manual scheduler,
-competitor-store helper for forcing `E_LEDGER_OWNERSHIP_LOST`), and four integration
-suites covering daemon-v1.md items 1–29 (items 25/26-late-bind/29 are model-level only).
+The latest merged PRs:
 
-**Next:** review → full gate → commit → push → PR. **Commit/push requires explicit user
-approval.**
+- **PR #38 (`2afbd40`)** — corrective lifecycle rewrite: attempt/resource correlation,
+  completion-based teardown, identity-based recovery, new admission matrix (107,520 cells)
+  and a bounded state-space walk (294 states / 7,409 transitions).
+- **PR #39 (`a3156a2`)** — E2 Step 4 acceptance surface: `packages/daemon/src/node-store.ts`
+  (real coordinator: open → integrity → recovery → (no-op) bind → heartbeat → READY;
+  agent + operator facades per ADR 0007; `E_LEDGER_*` passes through unchanged),
+  `CoordinatorError` / `CoordinatorResult<T>`, two admission corrections in
+  `lifecycle-model.ts`, three contract alignments in `docs/contracts/daemon-v1.md`,
+  `test/support/fixture.ts` (real ledger, injected clock, manual scheduler,
+  competitor-store helper for forcing `E_LEDGER_OWNERSHIP_LOST`), and four integration
+  suites covering daemon-v1.md items 1–29 (items 25/26-late-bind/29 are model-level only).
+- **PR #40 (`61ccee5`)** — admission-matrix test flake fix (context product computed
+  once, ~300ms instead of intermittent >5s timeouts) and this document refresh.
+
+Current verification counts on the Step 5 branch: **390 unit, 193 integration, 33 recovery**
+— all green locally; CI green on Windows and Ubuntu for every merged PR.
+
+Behavioural notes future readers should not rediscover:
+
+- Shutdown auto-completes once the outstanding set drains: the store closes itself and
+  the coordinator reaches `STOPPED` without a second `shutdown()` call. (Verified in tests.)
+- `quiesce` is admitted (no-op) while already QUIESCING; `shutdown` is admitted only from
+  READY/QUIESCING; both pinned in the unit suite.
+- `E_DAEMON_INVARIANT` is used when the injected scheduler throws on start.
+- Divergence from recovery is not projected onto `status()` (contract lists only
+  lifecycle/health/startup/count/schemaVersion/origin); it is asserted at model level only.
+- Lifecycle controls are operator-only (ADR 0008): the agent facade carries dispatch,
+  settlement, reconciliation, reads, `status`, and `heartbeat` only. An unresolved claim
+  blocks collision queries as state `UNKNOWN_OUTCOME` / `E_INTENT_COLLISION_UNKNOWN_OUTCOME`
+  regardless of the blocking record's own state.
 
 ## 5. Roadmap and what is next
 
 Phase plan (each step needs approval; one branch/PR per step):
 
-- **E2 — daemon coordinator lifecycle.** Steps 1–4 merged (#32–#39). Next: Step 5 —
-  command/compat parity for the acceptance surface. Then Steps 6–7.
+- **E2 — daemon coordinator lifecycle.** Steps 1–4 merged (#32–#40); Step 5 (command/compat
+  parity) implemented on `feat/daemon-command-parity`, awaiting review/merge. The contents
+  of Steps 6–7 are **not yet scoped or approved** — ask before assuming any work. D-9
+  (async coordinator linearization) is the leading candidate to scope next, before E3.
 - **E3 — local IPC transport** (named pipe on Windows, Unix socket POSIX; no TCP; 256 KiB
   framing; credentials). Listener cleanup correctness is already modeled; E3 is out of
   current scope.
@@ -108,7 +136,7 @@ Phase plan (each step needs approval; one branch/PR per step):
 
 ## 6. Key decisions (do not relitigate without a new ADR)
 
-See `docs/adr/0001–0007`. The load-bearing ones:
+See `docs/adr/0001–0008`. The load-bearing ones:
 
 - `node:sqlite` rejected; `better-sqlite3@13.2.0` (verified registry/license).
 - Ownership enforced **inside SQLite**, not only in the daemon (D-7 closed): `BEGIN
@@ -195,6 +223,11 @@ pass.
 - **D-6** `@safepulse/core` vestigial.
 - **D-8** disk-capacity/power-loss/real-commit-fault coverage gaps (needs injectable fault
   point / bounded fs in CI).
+- **D-9** Node coordinator not linearized across Promise boundaries (shared failure/recovery
+  slots, no executing-request set, generation-unscoped store/lease-loss); must close before
+  or alongside E3's concurrent callers.
+- **D-10** repeated `shutdown` while `STOPPING`: contract matrix says no-op, model refuses;
+  decide and align matrix + model + tests together.
 - C-1…C-10 are corrections-to-earlier-findings (all resolved); D-5, D-7 closed.
 
 ## 11. Daemon error codes
@@ -207,8 +240,7 @@ pass.
 
 ## 12. Stop gate
 
-PR #38 (corrective lifecycle rewrite) and PR #39 (E2 Step 4 acceptance surface) are merged.
-`chore/handoff-and-test-flake` — a docs refresh plus the admission-matrix test flake fix —
-is implemented and awaiting review; it is **not committed or pushed**. Do not begin E2
-Step 5+, E3, E4, or any interception/reconciler/sandbox work without explicit approval of
+PRs #38, #39 and #40 are merged. E2 Step 5 is implemented on `feat/daemon-command-parity`
+with the full local gate green; it still needs review, CI, and merge. Do not begin E2
+Step 6+, E3, E4, or any interception/reconciler/sandbox work without explicit approval of
 the next step. Stop after E4.

@@ -35,6 +35,22 @@ type OperatorOperationsArePortMethods = [OperatorLedgerOperation] extends [keyof
 const agentOperationsArePortMethods: AgentOperationsArePortMethods = true;
 const operatorOperationsArePortMethods: OperatorOperationsArePortMethods = true;
 
+/**
+ * The reverse direction: every real port method must also be declared. The
+ * one-way checks alone let a method exist on a port while missing from the
+ * published operation list, which is exactly how `listClaims` drifted.
+ */
+type AgentPortMethodsAreOperations = [keyof AgentLedgerPort] extends [AgentLedgerOperation]
+  ? true
+  : never;
+
+type OperatorPortMethodsAreOperations = [keyof OperatorLedgerPort] extends [OperatorLedgerOperation]
+  ? true
+  : never;
+
+const agentPortMethodsAreOperations: AgentPortMethodsAreOperations = true;
+const operatorPortMethodsAreOperations: OperatorPortMethodsAreOperations = true;
+
 describe('agent and operator separation', () => {
   test('every declared agent operation is a real agent port method', () => {
     expect(agentOperationsArePortMethods).toBe(true);
@@ -42,6 +58,41 @@ describe('agent and operator separation', () => {
 
   test('every declared operator operation is a real operator port method', () => {
     expect(operatorOperationsArePortMethods).toBe(true);
+  });
+
+  test('every real port method is a declared operation', () => {
+    expect(agentPortMethodsAreOperations).toBe(true);
+    expect(operatorPortMethodsAreOperations).toBe(true);
+  });
+
+  test('the declared operation lists name exactly the port methods', () => {
+    expect([...AGENT_LEDGER_OPERATIONS].sort()).toEqual(
+      [
+        'applyTargetEvidence',
+        'commitDispatchedIntent',
+        'evaluateIntentCollision',
+        'getIntent',
+        'listClaims',
+        'markFailedSafe',
+        'markUnknownOutcome',
+        'prepareIntent',
+        'recordDispatchStart',
+        'reconcileAbsent',
+        'reconcileCommit',
+        'recordInconclusiveProbe',
+      ].sort(),
+    );
+    expect([...OPERATOR_LEDGER_OPERATIONS].sort()).toEqual(
+      [
+        'createSupersedingIntent',
+        'inspectIntegrity',
+        'registerRetryAuthorization',
+        'requestHumanResolution',
+        'resolveHuman',
+        'runRecovery',
+        'runRetention',
+      ].sort(),
+    );
   });
 
   test('the two operation sets are disjoint', () => {
