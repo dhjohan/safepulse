@@ -65,11 +65,12 @@ Node built-ins.
   (#42 merged as `daf4429`), settlement/admission teardown correctness (#43 merged as
   `8d4c5c1`).
 
-Current test counts on the E3.2 branch (2026-12-16): **442 unit (439 passed + 3 POSIX-only
-skipped), 237 integration (231 passed + 6 POSIX-only skipped), 33 recovery**; daemon
-integration alone: 8 files, 108 tests (exports, four acceptance suites, command parity,
-coordinator linearization, the Step 7 stop/settlement regressions, and IPC transport). Six
-POSIX-only transport tests skip on Windows and run on Ubuntu CI.
+Current test counts on the E3.2 branch (2026-12-16): **442 unit (Windows: 437 passed + 5
+platform-skipped; Ubuntu: all 442 run), 237 integration (Windows: 231 passed + 6
+POSIX-only skipped; Ubuntu: all 237 run), 33 recovery**; daemon integration alone: 8 files,
+108 tests (exports, four acceptance suites, command parity, coordinator linearization, the
+Step 7 stop/settlement regressions, and IPC transport). POSIX-only transport and endpoint
+identity tests skip on Windows and run on Ubuntu CI.
 
 ## 4. Recent work and current state
 
@@ -154,7 +155,7 @@ The latest merged PRs:
   integration-test 30s bound.
 
 Current verification counts on the E3.2 branch: **442 unit, 237 integration, 33 recovery**
-— all green locally; CI green on Windows and Ubuntu for every merged PR.
+— all green locally; CI must be green on Windows and Ubuntu before merge.
 
 Behavioural notes future readers should not rediscover:
 
@@ -192,9 +193,11 @@ Behavioural notes future readers should not rediscover:
   failed listener-set bind rolls back every partial bind, and listener `close()` reports
   bounded cleanup failures and stays retryable instead of claiming success.
 - Node's `server.close()` unlinks whatever file sits at a POSIX socket path, so listener
-  close stashes the path aside during teardown and restores replacements; the stale-socket
-  fixture must SIGKILL a forked child (graceful close and worker termination both unlink via
-  libuv). (Verified on Ubuntu CI.)
+  close stashes the path aside _before_ the server close and restores replacements after;
+  the stale-socket fixture must SIGKILL a forked child (graceful close and worker
+  termination both unlink via libuv). Also: unlink-then-create at one path can reuse the
+  inode, so replacement fixtures create the replacement while the original still exists
+  (guaranteed-distinct inodes) and rename it over the path. (Verified on Ubuntu CI.)
 - Integration tests run against built `dist/` artifacts: rebuild (`pnpm --filter
 @safepulse/daemon build`) before every integration run or stale artifacts produce confusing
   failures.
