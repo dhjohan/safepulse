@@ -81,6 +81,14 @@ failures and stale close completions are inert. An `open-failed`, `listeners-bin
 `heartbeat-start-failed` completion is definitive for that resource; a timeout while open is
 still possible is not a definitive `open-failed`.
 
+Stopping the heartbeat is likewise completion-based: the resource enters `STOPPING` when the
+stop is issued and `STOPPED` only on its correlated `heartbeat-stopped` completion. Listener
+and store cleanup waits for that terminal state. A `heartbeat-stop-failed` completion leaves the
+coordinator in `STOPPING`; only an explicit later `close` retries the stop (the same discipline
+as `store-close-failed`). The Node adapter linearizes admitted operations and completions in one
+FIFO order (ADR 0009), so a store call and its outstanding-set bookkeeping cannot be overtaken
+by a later-arriving quiesce or recovery.
+
 `READY + HEALTHY` requires an open store, bound listeners, a running heartbeat, and no active
 attempt. A failed attempt sets `DEGRADED`, cleans up every resource it created, and only then
 restores its origin lifecycle. `STOPPED` is absorbing in every field and emits no effects.
@@ -415,7 +423,7 @@ the table admits.
 | `runRecovery`                  | no              | after drain         | through `reacquire` only       | no                   | never while `READY`                            |
 | `quiesce`                      | yes             | no-op               | yes                            | no                   | idempotent                                     |
 | `resume`                       | yes             | yes                 | no                             | no                   | no recovery performed                          |
-| `shutdown`                     | yes             | yes                 | yes                            | no-op                | enters `STOPPING`; drains, then closes         |
+| `shutdown`                     | yes             | yes                 | yes                            | no                   | enters `STOPPING`; drains, then closes         |
 | `close`                        | yes             | yes                 | yes                            | no-op                | teardown; always available                     |
 | `reacquire`                    | no              | no                  | yes, count surfaced            | no                   | explicit operator action; not gated on a drain |
 | `status`                       | yes             | yes                 | yes                            | yes                  | never refuses a status read                    |
@@ -494,9 +502,14 @@ closed by its own attempt id.
 Close is completion-based. `STOPPING` reaches `STOPPED` only after the store, listeners, and
 heartbeat are terminal. A repeated close while cleanup is pending emits no duplicate effects
 and cannot skip the wait. `store-close-failed` leaves the coordinator `STOPPING`; only an
-explicit later `close` retries that close. Closing a coordinator with no live or pending
-resources reaches `STOPPED` directly. `STOPPED` is absorbing in every field and emits no effects,
-so no reacquisition or late event can reopen it.
+explicit later `close` retries that close. The same discipline applies to
+`heartbeat-stop-failed`: the stop is retried only by an explicit later `close`, and neither
+the store nor the listeners are torn down while heartbeat termination is uncertain. Closing a
+coordinator with no live or pending resources reaches `STOPPED` directly. `STOPPED` is absorbing
+in every field and emits no effects, so no reacquisition or late event can reopen it.
+
+A repeated `shutdown` while `STOPPING` is refused with `E_DAEMON_NOT_READY`: the first shutdown
+owns the drain, and a second call neither joins it nor reports its outcome.
 
 Any transition that leaves a drain with work still outstanding emits `resolve-drain-abandoned`,
 and the pending drain resolves with `E_DAEMON_DRAIN_ABANDONED` — never with

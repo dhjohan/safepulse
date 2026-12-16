@@ -285,76 +285,14 @@ the commit-fault case above, and is deferred with it rather than claimed as cove
 contract) or test against a bounded filesystem in CI, which needs a container or a
 loop device, plus fault injection below the SQLite driver.
 
-### D-9 — The Node coordinator is not linearized across Promise boundaries
-
-|          |                                                                                                 |
-| :------- | :---------------------------------------------------------------------------------------------- |
-| Where    | `packages/daemon/src/node-store.ts` (`runGuarded`, `runEvent`, `applyEffect`)                   |
-| Contract | `docs/contracts/daemon-v1.md` §Attempt identity and resource completion, §Quiescence, §Recovery |
-
-The pure lifecycle model correlates every attempt and recovery with an id, but the Node
-adapter does not fully preserve that correlation across `await` boundaries:
-
-- `runGuarded` clears one shared `lastAttemptFailure` slot for every operation, including
-  reads and settlements, so a concurrent call can erase a startup or reacquisition failure
-  before its owner consumes it.
-- `pendingRecoveryRequestedAt` and `lastRecovery` are singletons; `runRecovery` consumes
-  whichever outcome is present without checking that the recovery id is its own.
-- `recordDispatchStart` awaits the ledger result before recording the outstanding entry,
-  so during that gap the ledger row is already `DISPATCHED` while the coordinator reports
-  zero outstanding work — exactly the window in which a drained `runRecovery` must not run.
-- The drain predicate (`isDrained`) checks only the outstanding-dispatch set. The contract
-  also requires the request queue to be drained before operator recovery, but admitted,
-  still-executing requests are not tracked separately from outstanding dispatches.
-- One mutable `store` handle and one uncorrelated `lease-lost` event mean a delayed
-  failure from an old store generation could degrade a healthy replacement, and a throwing
-  `stop-heartbeat` effect can truncate the remaining cleanup effects in the same list.
-
-Today's SQLite adapter is synchronous under a `Promise.resolve` wrapper, which narrows the
-reachable interleavings, and the acceptance suites await operations sequentially. The gaps
-become reachable as soon as E3 admits many simultaneous callers, so they must be closed
-before or alongside E3 — but they are runtime-concurrency work, not command-parity work,
-and were deliberately kept out of E2 Step 5.
-
-**Why deferred:** closing this needs a linearization discipline (serialized admission and
-state turns, an executing-request set distinct from outstanding dispatches, and
-operation/attempt/recovery-scoped result slots) plus deterministic deferred-effect race
-tests against the real ledger. That is a step of its own.
-
-**To close:** introduce the serialized turn/effect discipline in `node-store.ts` without
-changing the pure model's rules; make recovery wait for both executing requests and
-outstanding dispatches (reacquisition must still not wait for outstanding dispatches —
-that is the ADR 0006 wedge); scope store handles and lease-loss observations by attempt
-id; and add real-ledger tests that force the dispatch-start/quiesce/recovery, duplicate
-start/reacquire/recovery, and stale-generation interleavings through an explicit effect
-gate rather than timer flushing.
-
-### D-10 — Repeated `shutdown` while `STOPPING` disagrees between contract and model
-
-|          |                                                                                            |
-| :------- | :----------------------------------------------------------------------------------------- |
-| Where    | `docs/contracts/daemon-v1.md` admission matrix vs `packages/daemon/src/lifecycle-model.ts` |
-| Contract | `docs/contracts/daemon-v1.md` §Admission matrix                                            |
-
-The admission matrix lists `shutdown` in `STOPPING` as a "no-op", parallel to `close`. The
-model instead refuses `shutdown` from `STOPPING` with `E_DAEMON_NOT_READY`, and that
-refusal is pinned by tests and was recorded as settled behaviour in `HANDOFF.md`. One of
-the two is wrong: either a repeated shutdown should wait for the in-flight drain and
-report its outcome, or the matrix should say "refused — the first shutdown owns the drain".
-
-**Why deferred:** E2 Step 5 was command/facade parity; changing admission semantics needs
-the transition-matrix tests and the contract updated together, and the choice interacts
-with D-9's waiter semantics.
-
-**To close:** decide the semantics, then align the matrix row, the model, and the pinned
-tests in a single change.
-
 ---
 
 ## Closed
 
 | Finding                                                                          | Closed by                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | :------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D-9 — Node coordinator was not linearized across Promise boundaries              | E2 Step 6 (ADR 0009): FIFO turn/effect runtime in `node-store.ts`, separate executing/queued request set, per-attempt/recovery/store-generation correlation, generation-tagged `lease-lost`, completion-based heartbeat stop in the pure model, and deterministic gated real-ledger race tests (`coordinator-linearization.test.ts`).                                                                                              |
+| D-10 — Repeated `shutdown` while `STOPPING` contradicted the admission matrix    | E2 Step 6: existing refusal preserved; `daemon-v1.md` matrix now says `no` instead of `no-op`, with the first shutdown owning the drain and an integration refusal test.                                                                                                                                                                                                                                                           |
 | `runRetention` failed with `E_LEDGER_IO` on a superseded `FAILED_SAFE` intent    | `ON DELETE SET NULL` on `retry_authorizations.consumed_by_intent_id`; a superseding intent now returns its borrowed claim to the original                                                                                                                                                                                                                                                                                          |
 | `inspectIntegrity` reported `MISSING_CLAIM` after a legitimate retry             | Integrity now models "exactly one live owner per natural key" and accepts a claim owned by a superseding intent                                                                                                                                                                                                                                                                                                                    |
 | Integrity ignored `record_json.intentId` and projection columns                  | `parseRow` refuses a row whose record names a different intent; integrity compares every projection column                                                                                                                                                                                                                                                                                                                         |
