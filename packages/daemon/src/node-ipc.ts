@@ -10,8 +10,10 @@
 
 export {
   DAEMON_IPC_MAX_FRAME_BYTES,
+  DAEMON_IPC_MAX_RETAINED_BYTES,
   DaemonIpcFrameDecoder,
   encodeDaemonIpcFrame,
+  type DaemonIpcBoundedPushResult,
   type DaemonIpcFrameDecoderOptions,
 } from './node-ipc-framing.js';
 export {
@@ -46,6 +48,7 @@ export {
   DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION,
   createDaemonIpcListenerSet,
   serveDaemonIpcConnection,
+  type DaemonIpcCleanupOps,
   type DaemonIpcConnectionOptions,
   type DaemonIpcConnectionSession,
   type DaemonIpcListenerSet,

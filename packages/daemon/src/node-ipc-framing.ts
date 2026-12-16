@@ -138,15 +138,38 @@ export interface DaemonIpcFrameDecoderOptions {
 }
 
 /**
+ * The ceiling for complete-but-unaccepted frames the bounded decode path
+ * retains between pushes. Four maximum-size frames of backlog is far beyond
+ * any legitimate pipeline burst; a chunk that would retain more than this is
+ * a flood faster than the consumer can drain, and fails closed instead of
+ * growing decoder memory without bound.
+ */
+export const DAEMON_IPC_MAX_RETAINED_BYTES = 4 * DAEMON_IPC_LIMITS.requestBytes;
+
+/** Result of a bounded push: accepted frames plus whether bytes remain. */
+export interface DaemonIpcBoundedPushResult {
+  readonly frames: readonly unknown[];
+  /** True when bytes remain buffered for the next push or flush. */
+  readonly hasRemainder: boolean;
+}
+
+/**
  * Incremental NDJSON decoder. Feed arbitrary socket chunks; each push returns
  * every complete frame value in order. The first framing failure latches: a
  * peer that desynchronizes the stream cannot resynchronize it, so later
  * pushes keep returning the same bounded failure until the decoder is dropped.
+ *
+ * A decoder instance uses either the unbounded `push`/`finish` pair or the
+ * bounded `pushBounded`/`flushBounded` pair, never both: the bounded path
+ * keeps unaccepted complete frames in a separate, byte-capped remainder so a
+ * consumer with a frame budget can stop accepting work without dropping or
+ * failing any frame.
  */
 export class DaemonIpcFrameDecoder {
   readonly #maxFrameBytes: number;
   readonly #chunks: Buffer[] = [];
   #pendingBytes = 0;
+  #retained: Buffer = Buffer.alloc(0);
   #failure: DaemonResult<never> | null = null;
   readonly #textDecoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -179,16 +202,23 @@ export class DaemonIpcFrameDecoder {
     while (offset < chunk.length) {
       const newlineIndex = chunk.indexOf(0x0a, offset);
       if (newlineIndex === -1) {
-        this.#chunks.push(Buffer.from(chunk.subarray(offset)));
-        this.#pendingBytes += chunk.length - offset;
         // A pending line longer than the limit plus a possible CR proves the
-        // finished frame will exceed the limit, whatever arrives next.
-        if (this.#pendingBytes > this.#maxFrameBytes + 1) {
+        // finished frame will exceed the limit, whatever arrives next. Prove
+        // it before copying the remainder so a flood fails without a large
+        // transient allocation.
+        if (this.#pendingBytes + (chunk.length - offset) > this.#maxFrameBytes + 1) {
           return this.#fail(framingFailure('oversized'));
         }
+        this.#chunks.push(Buffer.from(chunk.subarray(offset)));
+        this.#pendingBytes += chunk.length - offset;
         break;
       }
       const segment = chunk.subarray(offset, newlineIndex);
+      // Same proof before the concatenation copy: pending plus this segment
+      // already proves the line over the limit when it exceeds it by one.
+      if (this.#pendingBytes + segment.length > this.#maxFrameBytes + 1) {
+        return this.#fail(framingFailure('oversized'));
+      }
       const lineBytes =
         segment.length === 0 && this.#chunks.length === 0
           ? Buffer.alloc(0)
@@ -212,21 +242,88 @@ export class DaemonIpcFrameDecoder {
     return daemonOk(frames);
   }
 
+  /** True when the retained remainder holds at least one complete frame. */
+  get retainedHasCompleteFrame(): boolean {
+    return this.#retained.includes(0x0a);
+  }
+
+  /**
+   * Decodes at most `maxFrames` complete frames from the chunk, keeping any
+   * leftover bytes (complete frames and a possible partial line) in a
+   * byte-capped remainder for the next push or flush. This is how a consumer
+   * with a frame budget stops accepting work without dropping frames: the
+   * excess waits in the remainder instead of piling up in the queue.
+   */
+  pushBounded(chunk: Uint8Array, maxFrames: number): DaemonResult<DaemonIpcBoundedPushResult> {
+    if (this.#failure !== null) {
+      return this.#failure;
+    }
+    if (!Number.isSafeInteger(maxFrames) || maxFrames < 0) {
+      return this.#fail(framingFailure('maxFrames'));
+    }
+    const data: Uint8Array =
+      this.#retained.length === 0 ? chunk : Buffer.concat([this.#retained, Buffer.from(chunk)]);
+    const frames: unknown[] = [];
+    let offset = 0;
+    while (offset < data.length && frames.length < maxFrames) {
+      const newlineIndex = data.indexOf(0x0a, offset);
+      if (newlineIndex === -1) {
+        break;
+      }
+      const segment = data.subarray(offset, newlineIndex);
+      const content =
+        segment.length > 0 && segment[segment.length - 1] === 0x0d
+          ? segment.subarray(0, segment.length - 1)
+          : segment;
+      if (content.length > this.#maxFrameBytes) {
+        return this.#fail(framingFailure('oversized'));
+      }
+      const decoded = this.#decodeFrame(content);
+      if (!decoded.ok) {
+        return decoded;
+      }
+      frames.push(decoded.value);
+      offset = newlineIndex + 1;
+    }
+    // The remainder is what a later push or flush will see; capping it here
+    // is what bounds decoder memory for a consumer that stopped accepting.
+    if (data.length - offset > DAEMON_IPC_MAX_RETAINED_BYTES) {
+      return this.#fail(framingFailure('oversized'));
+    }
+    // Same proof as the unbounded path, on the retained tail: a partial line
+    // longer than the limit plus a possible CR proves the finished frame will
+    // exceed the limit, whatever arrives next. The last LF in the data is at
+    // or before the accepted boundary, so the tail is exactly what follows it.
+    const tailStart = data.lastIndexOf(0x0a) + 1;
+    if (data.length - tailStart > this.#maxFrameBytes + 1) {
+      return this.#fail(framingFailure('oversized'));
+    }
+    this.#retained = offset === data.length ? Buffer.alloc(0) : Buffer.from(data.subarray(offset));
+    return daemonOk({ frames, hasRemainder: offset < data.length });
+  }
+
+  /** Drains up to `maxFrames` retained frames; see {@link pushBounded}. */
+  flushBounded(maxFrames: number): DaemonResult<DaemonIpcBoundedPushResult> {
+    return this.pushBounded(Buffer.alloc(0), maxFrames);
+  }
+
   /**
    * Signals end of stream. A non-empty pending line at EOF is an incomplete
    * frame and therefore a protocol failure, never a silently dropped value.
+   * On the bounded path a non-empty remainder likewise means frames were
+   * accepted but never delivered, which end of stream must not hide.
    */
   finish(): DaemonResult<readonly unknown[]> {
     if (this.#failure !== null) {
       return this.#failure;
     }
-    if (this.#pendingBytes > 0) {
+    if (this.#pendingBytes > 0 || this.#retained.length > 0) {
       return this.#fail(framingFailure('incomplete'));
     }
     return daemonOk([]);
   }
 
-  #decodeFrame(content: Buffer): DaemonResult<unknown> {
+  #decodeFrame(content: Uint8Array): DaemonResult<unknown> {
     if (content.length === 0) {
       return this.#fail(framingFailure('frame'));
     }
@@ -251,6 +348,7 @@ export class DaemonIpcFrameDecoder {
     this.#failure = failure;
     this.#chunks.length = 0;
     this.#pendingBytes = 0;
+    this.#retained = Buffer.alloc(0);
     return failure;
   }
 }

@@ -70,6 +70,7 @@ const ROOT_EXPORTS = [
 const NODE_EXPORTS = ['createCoordinator'] as const;
 
 const NODE_IPC_EXPORTS = [
+  'DAEMON_IPC_MAX_RETAINED_BYTES',
   'connectDaemonIpcClient',
   'createDaemonIpcListenerSet',
   'daemonIpcCredentialsEqual',

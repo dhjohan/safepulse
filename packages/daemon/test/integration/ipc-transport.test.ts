@@ -10,7 +10,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import {
   createConnection,
   createServer,
@@ -25,11 +25,13 @@ import { afterEach, describe, expect, test } from 'vitest';
 
 import type { DaemonResult } from '@safepulse/daemon';
 import {
+  daemonFailure,
   daemonIpcSuccessResponse,
   type DaemonIpcResponse,
   type DaemonIpcRole,
 } from '@safepulse/daemon';
 import {
+  DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION,
   connectDaemonIpcClient,
   createDaemonIpcListenerSet,
   daemonIpcEndpointIdentity,
@@ -37,10 +39,13 @@ import {
   generateDaemonIpcCredential,
   probeDaemonIpcEndpoint,
   probeDaemonIpcEndpointDetailed,
+  removeDaemonIpcEndpointFile,
   resolveDaemonIpcEndpoint,
+  serveDaemonIpcConnection,
   writeDaemonIpcCredentialFile,
   loadDaemonIpcCredentialFiles,
   type DaemonIpcClient,
+  type DaemonIpcConnectionSession,
   type DaemonIpcEndpoint,
   type DaemonIpcListenerSet,
   type DaemonIpcRequestHandler,
@@ -459,6 +464,92 @@ describe('IPC handshake and framing enforcement', () => {
     expect(third.frames).toHaveLength(0);
     expect(counter.calls).toHaveLength(2);
   });
+
+  test('a single-chunk frame flood never exceeds the per-connection budget', async () => {
+    // Session-level so bufferedFrameCount is observable: the budget must
+    // hold at decode time, whatever chunking the wire applies to one write.
+    const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-flood-'));
+    directories.push(directory);
+    const runtimeDir = join(directory, 'run');
+    const instance = `test-${randomBytes(4).toString('hex')}`;
+    const endpoint = unwrap(resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir }));
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+    const credential = generateDaemonIpcCredential();
+    const counter = { calls: 0 };
+    const gate = new Gate();
+    let signalBudgetReached!: () => void;
+    const budgetReached = new Promise<void>((resolve) => {
+      signalBudgetReached = resolve;
+    });
+    let session: DaemonIpcConnectionSession | undefined;
+    const server = createServer((socket: Socket) => {
+      session = serveDaemonIpcConnection(socket, {
+        role: 'agent',
+        credential,
+        handler: async (message: unknown, role: DaemonIpcRole) => {
+          counter.calls += 1;
+          if (counter.calls >= DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION) {
+            signalBudgetReached();
+          }
+          await gate.promise;
+          return daemonIpcSuccessResponse(idOf(message), { role, echo: message });
+        },
+      });
+    });
+    rawServers.push(server);
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once('error', (error: Error) => {
+        rejectListen(error);
+      });
+      server.listen(endpoint.path, () => {
+        resolveListen();
+      });
+    });
+    const raw = await rawConnect(endpoint.path);
+    sendRaw(raw.socket, { v: 1, credential: encodeDaemonIpcCredential(credential) });
+    // Let the handshake fully settle so the flood arrives as its own chunk.
+    await flush();
+    expect(session).toBeDefined();
+    expect(session?.authenticated).toBe(true);
+
+    const budget = DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION;
+    raw.socket.write(
+      Buffer.concat(
+        Array.from({ length: 40 }, (_, index) =>
+          Buffer.from(
+            `${JSON.stringify(requestMessage(`request-flood-${String(index).padStart(2, '0')}`))}\n`,
+          ),
+        ),
+      ),
+    );
+    await budgetReached;
+    await flush();
+    // Exactly the budget was accepted and is executing; the excess waits in
+    // the decoder remainder. An unbounded queue would show 40 here.
+    expect(counter.calls).toBe(budget);
+    expect(session?.bufferedFrameCount).toBe(budget);
+    // No failure frame and no response yet: the gated handlers hold the budget.
+    expect(raw.frames).toHaveLength(0);
+
+    gate.release();
+    const responses = (await Promise.all(
+      Array.from({ length: 40 }, () => raw.waitForFrame()),
+    )) as DaemonIpcResponse[];
+    expect(responses).toHaveLength(40);
+    const ids = responses.map((response) => response.id).sort();
+    expect(ids).toEqual(
+      Array.from(
+        { length: 40 },
+        (_, index) => `request-flood-${String(index).padStart(2, '0')}`,
+      ).sort(),
+    );
+    for (const response of responses) {
+      expect(responseErrorCode(response)).toBe('OK');
+    }
+    await flush();
+    expect(session?.bufferedFrameCount).toBe(0);
+  });
 });
 
 describe('IPC client timeout and disconnect semantics', () => {
@@ -829,4 +920,197 @@ describe('IPC listener lifecycle', () => {
       expect(existsSync(endpoint.path)).toBe(false);
     },
   );
+
+  test('close reports a cleanup failure instead of success and stays retryable', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-closefail-'));
+    directories.push(directory);
+    const runtimeDir = join(directory, 'run');
+    const instance = `test-${randomBytes(4).toString('hex')}`;
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+    // The stash rename always fails and the first endpoint removal fails
+    // once; on both platforms that forces the first close to report a
+    // cleanup failure and the retry to confirm it.
+    let removalAttempts = 0;
+    const set = unwrap(
+      createDaemonIpcListenerSet({
+        instance,
+        runtimeDir,
+        credentials: { agent: generateDaemonIpcCredential() },
+        handler: echoHandler(),
+        cleanupOps: {
+          rename: (): Promise<void> => Promise.reject(new Error('injected rename failure')),
+          unlink: (path: string): Promise<void> => unlink(path),
+          removeEndpointFile: (endpoint, identity) => {
+            removalAttempts += 1;
+            if (removalAttempts === 1) {
+              return Promise.resolve(
+                daemonFailure(
+                  'E_DAEMON_CONFIG',
+                  'injected cleanup failure',
+                  { field: 'endpointCleanup' },
+                  ['operator-action'],
+                ),
+              );
+            }
+            return removeDaemonIpcEndpointFile(endpoint, identity);
+          },
+        },
+      }),
+    );
+    listenerSets.push(set);
+    expect((await set.listen()).ok).toBe(true);
+
+    const failed = await set.close();
+    expect(errorCode(failed)).toBe('E_DAEMON_CONFIG');
+    if (!failed.ok) {
+      expect(failed.error.details['field']).toBe('endpointCleanup');
+      expect(JSON.stringify(failed.error)).not.toContain(instance);
+    }
+    // While cleanup is unconfirmed the set is closing, not closed.
+    expect(errorCode(await set.listen())).toBe('E_DAEMON_CONFIG');
+
+    // The retry redoes only the failed steps and confirms the cleanup.
+    expect((await set.close()).ok).toBe(true);
+    expect(errorCode(await set.close())).toBe('OK');
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'a failed replacement restore is reported and retried, never lost',
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-restore-'));
+      directories.push(directory);
+      const runtimeDir = join(directory, 'run');
+      const instance = `test-${randomBytes(4).toString('hex')}`;
+      const endpoint = unwrap(resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir }));
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+      let restoreFails = 1;
+      const set = unwrap(
+        createDaemonIpcListenerSet({
+          instance,
+          runtimeDir,
+          credentials: { agent: generateDaemonIpcCredential() },
+          handler: echoHandler(),
+          cleanupOps: {
+            rename: async (from: string, to: string): Promise<void> => {
+              // The stash direction (endpoint path to candidate) works; the
+              // restore direction fails exactly once.
+              if (to === endpoint.path && restoreFails > 0) {
+                restoreFails -= 1;
+                throw new Error('injected restore failure');
+              }
+              await rename(from, to);
+            },
+            unlink: (path: string): Promise<void> => unlink(path),
+            removeEndpointFile: (target, identity) => removeDaemonIpcEndpointFile(target, identity),
+          },
+        }),
+      );
+      listenerSets.push(set);
+      expect((await set.listen()).ok).toBe(true);
+      // Replace the socket file with a foreign file before closing.
+      await unlink(endpoint.path);
+      await writeFile(endpoint.path, 'not-ours\n', 'utf8');
+
+      const failed = await set.close();
+      expect(errorCode(failed)).toBe('E_DAEMON_CONFIG');
+
+      // The replacement was stashed aside and its restore failed once; the
+      // retry restores it instead of losing track of the file.
+      expect((await set.close()).ok).toBe(true);
+      expect(await readFile(endpoint.path, 'utf8')).toBe('not-ours\n');
+    },
+  );
+
+  test('concurrent closes share one cleanup attempt', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-singleflight-'));
+    directories.push(directory);
+    const runtimeDir = join(directory, 'run');
+    let cleanupCalls = 0;
+    const set = unwrap(
+      createDaemonIpcListenerSet({
+        instance: `test-${randomBytes(4).toString('hex')}`,
+        runtimeDir,
+        credentials: { agent: generateDaemonIpcCredential() },
+        handler: echoHandler(),
+        cleanupOps: {
+          // Counted: POSIX cleans via the stash rename, Windows via the
+          // endpoint removal, so either way one attempt means one counted
+          // call and a double cleanup would mean two.
+          rename: async (from: string, to: string): Promise<void> => {
+            cleanupCalls += 1;
+            await rename(from, to);
+          },
+          unlink: (path: string): Promise<void> => unlink(path),
+          removeEndpointFile: (endpoint, identity) => {
+            cleanupCalls += 1;
+            return removeDaemonIpcEndpointFile(endpoint, identity);
+          },
+        },
+      }),
+    );
+    listenerSets.push(set);
+    expect((await set.listen()).ok).toBe(true);
+    const [first, second] = await Promise.all([set.close(), set.close()]);
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    expect(cleanupCalls).toBe(1);
+  });
+
+  test('a bind rollback that cannot confirm cleanup keeps the original failure and notes it', async () => {
+    // Agent binds, then a pre-bound operator endpoint forces rollback while
+    // the injected cleanup fails; the caller must still see the original
+    // ALREADY_RUNNING failure, now marked as having incomplete rollback.
+    const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-rollback-'));
+    directories.push(directory);
+    const runtimeDir = join(directory, 'run');
+    const instance = `test-${randomBytes(4).toString('hex')}`;
+    const operatorEndpoint = unwrap(
+      resolveDaemonIpcEndpoint({ instance, role: 'operator', runtimeDir }),
+    );
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+    const prebound = createServer();
+    rawServers.push(prebound);
+    await new Promise<void>((resolveListen, rejectListen) => {
+      prebound.once('error', (error: Error) => {
+        rejectListen(error);
+      });
+      prebound.listen(operatorEndpoint.path, () => {
+        resolveListen();
+      });
+    });
+    const set = unwrap(
+      createDaemonIpcListenerSet({
+        instance,
+        runtimeDir,
+        credentials: {
+          agent: generateDaemonIpcCredential(),
+          operator: generateDaemonIpcCredential(),
+        },
+        handler: echoHandler(),
+        cleanupOps: {
+          rename: (): Promise<void> => Promise.reject(new Error('injected rename failure')),
+          unlink: (path: string): Promise<void> => unlink(path),
+          removeEndpointFile: () =>
+            Promise.resolve(
+              daemonFailure(
+                'E_DAEMON_CONFIG',
+                'injected cleanup failure',
+                { field: 'endpointCleanup' },
+                ['operator-action'],
+              ),
+            ),
+        },
+      }),
+    );
+    listenerSets.push(set);
+    const listenResult = await set.listen();
+    expect(errorCode(listenResult)).toBe('E_DAEMON_ALREADY_RUNNING');
+    if (!listenResult.ok) {
+      expect(listenResult.error.details['rollbackCleanup']).toBe('incomplete');
+      expect(JSON.stringify(listenResult.error)).not.toContain(instance);
+    }
+  });
 });

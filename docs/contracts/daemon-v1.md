@@ -316,6 +316,13 @@ Initial timing: 15-second TTL, 5-second heartbeat, heartbeat ≤ TTL / 3.
   against that exact identity: a file that replaced the path between probe and removal fails
   the identity check and is left as found. On shutdown only the socket file whose
   device/inode identity this process bound is removed; a replaced file is left alone.
+- Listener teardown never reports unconfirmed success: if a stash, restore, or removal
+  step during `close()` fails, `close()` returns a bounded failure, the set stays
+  retryable, and a later `close()` redoes only the unconfirmed steps - a stashed
+  replacement file is retried back to its path rather than lost. Concurrent `close()`
+  calls share one attempt. A failed bind rollback that cannot confirm endpoint cleanup
+  keeps the original bind failure and marks it `rollbackCleanup: "incomplete"`; no
+  endpoint path or credential appears in either error.
 
 ### Handshake
 
@@ -341,9 +348,14 @@ UTF-8 bytes of the JSON value before the terminator. Empty lines and duplicate J
 malformed, even if a permissive parser would collapse duplicates. Buffering is bounded by
 the same byte limit: a peer that never sends a newline is refused as soon as its pending
 line proves it must exceed the limit. Frames may be pipelined; responses correlate by `id`
-and may complete out of order. The server pauses reading a connection once 16 frames are
-accepted but unanswered on it. Request IDs correlate only and do not deduplicate work. The
-v1 client decodes responses under the same 256 KiB bound.
+and may complete out of order. The server enforces its 16 unanswered frames per connection
+as a hard budget at decode time: a chunk is accepted only up to the remaining capacity, and
+excess complete frames wait in the decoder's remainder instead of joining the queue,
+draining as in-flight work completes. No frame is dropped or failed merely for arriving in
+a burst; a peer is paused while it holds a backlog of complete frames, and the retained
+backlog is byte-capped (1 MiB), so a flood faster than the consumer drains fails closed
+rather than growing decoder memory. Request IDs correlate only and do not deduplicate work.
+The v1 client decodes responses under the same 256 KiB bound.
 
 ```json
 { "v": 1, "id": "request-0001", "operation": "prepareIntent", "args": {} }

@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { daemonOk, type DaemonResult } from './errors.js';
 import {
   DAEMON_IPC_MAX_FRAME_BYTES,
+  DAEMON_IPC_MAX_RETAINED_BYTES,
   DaemonIpcFrameDecoder,
   encodeDaemonIpcFrame,
 } from './node-ipc-framing.js';
@@ -148,6 +149,86 @@ describe('IPC frame decoder', () => {
 
     const invalid = new DaemonIpcFrameDecoder({ maxFrameBytes: 0 });
     expect(errorCode(invalid.push(frameBytes({ a: 1 })))).toBe('E_DAEMON_PROTOCOL');
+  });
+});
+
+describe('IPC frame decoder bounded path', () => {
+  test('pushBounded stops at the frame budget and retains the rest', () => {
+    const decoder = new DaemonIpcFrameDecoder();
+    const chunk = Buffer.concat(
+      Array.from({ length: 40 }, (_, index) => frameBytes({ id: `request-${String(index)}` })),
+    );
+    const first = unwrap(decoder.pushBounded(chunk, 16));
+    expect(first.frames).toHaveLength(16);
+    expect(first.hasRemainder).toBe(true);
+    expect(decoder.retainedHasCompleteFrame).toBe(true);
+
+    const second = unwrap(decoder.flushBounded(16));
+    expect(second.frames).toHaveLength(16);
+    expect(second.hasRemainder).toBe(true);
+
+    const third = unwrap(decoder.flushBounded(16));
+    expect(third.frames).toHaveLength(8);
+    expect(third.hasRemainder).toBe(false);
+    expect(decoder.retainedHasCompleteFrame).toBe(false);
+    expect(unwrap(decoder.finish())).toEqual([]);
+  });
+
+  test('a partial tail is retained until its newline arrives', () => {
+    const decoder = new DaemonIpcFrameDecoder();
+    const partial = unwrap(decoder.pushBounded(Buffer.from('{"a":1', 'utf8'), 16));
+    expect(partial.frames).toHaveLength(0);
+    expect(partial.hasRemainder).toBe(true);
+    expect(decoder.retainedHasCompleteFrame).toBe(false);
+    const completed = unwrap(decoder.pushBounded(Buffer.from('}\n', 'utf8'), 16));
+    expect(completed.frames).toEqual([{ a: 1 }]);
+    expect(completed.hasRemainder).toBe(false);
+    expect(unwrap(decoder.finish())).toEqual([]);
+  });
+
+  test('finish rejects a stranded partial tail on the bounded path', () => {
+    const decoder = new DaemonIpcFrameDecoder();
+    unwrap(decoder.pushBounded(Buffer.from('{"a":1}', 'utf8'), 16));
+    expect(errorCode(decoder.finish())).toBe('E_DAEMON_PROTOCOL');
+    expect(decoder.failed).toBe(true);
+  });
+
+  test('a retained flood beyond the byte cap fails closed', () => {
+    const decoder = new DaemonIpcFrameDecoder();
+    // Accepted frames plus a partial tail larger than the retained cap: the
+    // push fails instead of keeping unbounded backlog in the decoder.
+    const flood = Buffer.concat([
+      Buffer.concat(Array.from({ length: 20 }, () => frameBytes({ id: 'x' }))),
+      Buffer.alloc(DAEMON_IPC_MAX_RETAINED_BYTES + 100_000, 0x61),
+    ]);
+    const result = decoder.pushBounded(flood, 5);
+    expect(errorCode(result)).toBe('E_DAEMON_PROTOCOL');
+    if (!result.ok) {
+      expect(result.error.details['field']).toBe('oversized');
+    }
+    expect(decoder.failed).toBe(true);
+  });
+
+  test('an oversized complete frame fails the bounded path', () => {
+    const decoder = new DaemonIpcFrameDecoder({ maxFrameBytes: 8 });
+    const result = decoder.pushBounded(Buffer.from('{"a":"0123456789"}\n', 'utf8'), 4);
+    expect(errorCode(result)).toBe('E_DAEMON_PROTOCOL');
+    if (!result.ok) {
+      expect(result.error.details['field']).toBe('oversized');
+    }
+  });
+
+  test('an invalid frame budget is a bounded failure, not a crash', () => {
+    const decoder = new DaemonIpcFrameDecoder();
+    expect(errorCode(decoder.pushBounded(frameBytes({ a: 1 }), -1))).toBe('E_DAEMON_PROTOCOL');
+    expect(decoder.failed).toBe(true);
+  });
+
+  test('a latched failure survives across bounded entry points', () => {
+    const decoder = new DaemonIpcFrameDecoder();
+    expect(errorCode(decoder.pushBounded(Buffer.from('\n', 'utf8'), 4))).toBe('E_DAEMON_PROTOCOL');
+    expect(errorCode(decoder.pushBounded(frameBytes({ a: 1 }), 4))).toBe('E_DAEMON_PROTOCOL');
+    expect(errorCode(decoder.flushBounded(4))).toBe('E_DAEMON_PROTOCOL');
   });
 });
 

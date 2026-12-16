@@ -89,10 +89,13 @@ export interface DaemonIpcConnectionOptions {
 
 /**
  * Serves one connected socket: handshake gate, bounded decoding, concurrent
- * per-connection handling with socket pausing beyond the pending-frame
- * budget, and drain-aware writes. Frames may complete out of order, as the
- * contract permits; pausing at the budget is what bounds a flooded
- * connection's accumulated handler work.
+ * per-connection handling with a hard pending-frame budget, and drain-aware
+ * writes. The budget is enforced at decode time: a chunk is accepted only up
+ * to the remaining capacity and any excess complete frames stay in the
+ * decoder's bounded remainder, draining as in-flight work completes. Frames
+ * may complete out of order, as the contract permits; the budget is what
+ * bounds a flooded connection's accumulated handler work, and no frame is
+ * dropped or failed merely for arriving in a burst.
  */
 export function serveDaemonIpcConnection(
   socket: Socket,
@@ -109,6 +112,13 @@ export function serveDaemonIpcConnection(
   let pumping = false;
   let inFlight = 0;
   let drainWaiter: (() => void) | null = null;
+  // True while the decoder holds complete-but-unaccepted frames (a chunk
+  // exceeded the per-connection budget). The socket stays paused until the
+  // remainder drains, so no frame is dropped and the budget is hard.
+  let remainderPending = false;
+  // Set once the peer has finished sending; end-of-stream bookkeeping for
+  // the remainder depends on it.
+  let ended = false;
 
   const closedPromise = new Promise<void>((resolveClosed) => {
     socket.once('close', () => {
@@ -154,9 +164,63 @@ export function serveDaemonIpcConnection(
   };
 
   const maybeResume = (): void => {
-    if (!closed && authenticated && inFlight + queue.length < maxPending) {
+    // A remainder holding complete frames drains on its own; resuming now
+    // would only invite more flood bytes into it. A remainder that is only a
+    // partial line, by contrast, must keep receiving its bytes.
+    const remainderBlocksResume = remainderPending && decoder.retainedHasCompleteFrame;
+    if (
+      !closed &&
+      authenticated &&
+      !remainderBlocksResume &&
+      inFlight + queue.length < maxPending
+    ) {
       socket.resume();
     }
+  };
+
+  /**
+   * Moves accepted frames out of the decoder remainder as capacity frees.
+   * When the remainder empties after the peer finished sending, the decoder
+   * finish check rejects a stranded partial line instead of stalling on it.
+   */
+  const drainRetained = (): void => {
+    if (!remainderPending || closed) {
+      return;
+    }
+    const capacity = maxPending - (queue.length + inFlight);
+    if (capacity <= 0) {
+      return;
+    }
+    const flushed = decoder.flushBounded(capacity);
+    if (!flushed.ok) {
+      remainderPending = false;
+      void failConnection(
+        daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', flushed.error),
+      );
+      return;
+    }
+    queue.push(...flushed.value.frames);
+    if (!flushed.value.hasRemainder) {
+      remainderPending = false;
+      if (ended) {
+        const finished = decoder.finish();
+        if (!finished.ok) {
+          void failConnection(
+            daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', finished.error),
+          );
+        }
+      }
+    } else if (ended && !decoder.retainedHasCompleteFrame) {
+      // Only a partial line remains and the peer is done sending: it can
+      // never complete, so the finish check rejects it now.
+      const finished = decoder.finish();
+      if (!finished.ok) {
+        void failConnection(
+          daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', finished.error),
+        );
+      }
+    }
+    void pump();
   };
 
   const pump = async (): Promise<void> => {
@@ -236,6 +300,9 @@ export function serveDaemonIpcConnection(
       await writeFrame(response);
     } finally {
       inFlight -= 1;
+      // Capacity just freed: move retained frames into the queue before
+      // pumping, so the decoder remainder drains as work completes.
+      drainRetained();
       void pump();
       maybeResume();
     }
@@ -245,26 +312,51 @@ export function serveDaemonIpcConnection(
     if (closed) {
       return;
     }
-    const decoded = decoder.push(chunk);
+    // The per-connection budget is hard: a chunk is decoded only up to the
+    // remaining capacity, and anything beyond it stays in the decoder's
+    // bounded remainder instead of joining the queue.
+    const capacity = maxPending - (queue.length + inFlight);
+    if (capacity <= 0) {
+      socket.pause();
+      return;
+    }
+    const decoded = decoder.pushBounded(chunk, capacity);
     if (!decoded.ok) {
       void failConnection(
         daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', decoded.error),
       );
       return;
     }
-    queue.push(...decoded.value);
-    if (queue.length + inFlight > maxPending) {
-      socket.pause();
+    queue.push(...decoded.value.frames);
+    if (decoded.value.hasRemainder) {
+      remainderPending = true;
+      // Pause only for a remainder that holds complete frames: that is the
+      // flood case where reading more grows the backlog. A partial line with
+      // no complete frames behind it must keep growing so it can complete or
+      // prove itself oversized, exactly as the unbounded path does.
+      if (decoder.retainedHasCompleteFrame) {
+        socket.pause();
+      }
     }
     void pump();
   });
   socket.on('end', () => {
-    const finished = decoder.finish();
-    if (!finished.ok) {
-      void failConnection(
-        daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', finished.error),
-      );
+    if (closed) {
+      return;
     }
+    ended = true;
+    if (!remainderPending) {
+      const finished = decoder.finish();
+      if (!finished.ok) {
+        void failConnection(
+          daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', finished.error),
+        );
+      }
+      return;
+    }
+    // Complete frames the peer already sent are drained as capacity frees;
+    // a stranded partial line in the remainder is rejected there.
+    drainRetained();
   });
 
   return {
@@ -297,6 +389,23 @@ export interface DaemonIpcListenerSetOptions {
   readonly probeTimeoutMs?: number;
   /** Test seam: replaces the socket factory used while probing endpoints. */
   readonly probeConnect?: (path: string) => Socket;
+  /** Test seam: replaces the filesystem operations used during teardown. */
+  readonly cleanupOps?: DaemonIpcCleanupOps;
+}
+
+/**
+ * The filesystem operations listener teardown performs on endpoint files.
+ * Production always uses the real `node:fs/promises` primitives and the
+ * identity-checked endpoint removal; the seam exists so tests can inject
+ * cleanup failures and observe that close reports them instead of success.
+ */
+export interface DaemonIpcCleanupOps {
+  readonly rename: (from: string, to: string) => Promise<void>;
+  readonly unlink: (path: string) => Promise<void>;
+  readonly removeEndpointFile: (
+    endpoint: DaemonIpcEndpoint,
+    identity: DaemonIpcEndpointIdentity | null,
+  ) => Promise<DaemonResult<void>>;
 }
 
 export interface DaemonIpcListenerSet {
@@ -312,6 +421,12 @@ interface BoundListener {
   readonly server: Server;
   readonly sessions: Set<DaemonIpcConnectionSession>;
   identity: DaemonIpcEndpointIdentity | null;
+  /** Set once server.close has been issued; a retry must not close again. */
+  serverClosed: boolean;
+  /** Set only when the endpoint file is confirmed cleaned or proven foreign. */
+  endpointCleaned: boolean;
+  /** A stashed replacement that failed to rename back, awaiting retry. */
+  strandedStash: string | null;
 }
 
 /**
@@ -320,7 +435,9 @@ interface BoundListener {
  * entrypoints the caller used), and endpoint resolution; `listen()` performs
  * runtime-directory creation, conservative stale-endpoint handling, and
  * binding, rolling back every partial bind on failure so a failed listen
- * never leaves one role accepting connections.
+ * never leaves one role accepting connections. `close()` reports bounded
+ * cleanup failures instead of success and stays retryable until every
+ * endpoint file is confirmed cleaned or proven foreign.
  */
 export function createDaemonIpcListenerSet(
   options: DaemonIpcListenerSetOptions,
@@ -363,51 +480,134 @@ export function createDaemonIpcListenerSet(
 
   const maxConnections = options.maxConnectionsPerListener ?? 16;
   const bound: BoundListener[] = [];
-  let state: 'created' | 'listening' | 'closed' = 'created';
+  let state: 'created' | 'listening' | 'closing' | 'closed' = 'created';
+  // Single-flight guard for close(): concurrent callers share one cleanup
+  // attempt instead of racing server.close and endpoint removal.
+  let closingPromise: Promise<DaemonResult<void>> | null = null;
+
+  const cleanupOps: DaemonIpcCleanupOps = options.cleanupOps ?? {
+    rename,
+    unlink,
+    removeEndpointFile: removeDaemonIpcEndpointFile,
+  };
 
   const credentialFor = (role: DaemonIpcRole): Uint8Array =>
     role === 'agent' ? options.credentials.agent : (options.credentials.operator as Uint8Array);
 
-  const closeBound = async (listeners: readonly BoundListener[]): Promise<void> => {
+  const endpointCleanupFailure = (): DaemonError => ({
+    code: 'E_DAEMON_CONFIG',
+    message: 'the IPC endpoint cleanup could not be completed',
+    details: { field: 'endpointCleanup' },
+    agentActions: ['operator-action'],
+  });
+
+  /**
+   * Cleans one listener's endpoint file, returning null when the file is
+   * confirmed gone or proven foreign, or the bounded failure that blocked
+   * confirmation. Node's server close unlinks the socket path unconditionally,
+   * which would delete a replacement file that is not ours, so whatever sits
+   * at the path is stashed aside first: our own socket file is deleted
+   * afterwards, a replacement is renamed back untouched in content.
+   */
+  const closeListenerEndpoint = async (listener: BoundListener): Promise<DaemonError | null> => {
+    if (listener.strandedStash !== null) {
+      // A previous attempt stashed a replacement but failed to rename it
+      // back. Retry the restore before anything else touches the path.
+      try {
+        await cleanupOps.rename(listener.strandedStash, listener.endpoint.path);
+        listener.strandedStash = null;
+        return null;
+      } catch {
+        return endpointCleanupFailure();
+      }
+    }
+    let stashPath: string | null = null;
+    let restoreReplacement = false;
+    if (listener.endpoint.platform === 'posix' && listener.identity !== null) {
+      const current = await daemonIpcEndpointIdentity(listener.endpoint);
+      if (current !== null) {
+        const candidate = `${listener.endpoint.path}.closing-${String(process.pid)}-${randomBytes(4).toString('hex')}`;
+        try {
+          await cleanupOps.rename(listener.endpoint.path, candidate);
+          stashPath = candidate;
+          restoreReplacement =
+            current.dev !== listener.identity.dev || current.ino !== listener.identity.ino;
+        } catch {
+          stashPath = null;
+        }
+      }
+    }
+    if (stashPath !== null) {
+      try {
+        if (restoreReplacement) {
+          await cleanupOps.rename(stashPath, listener.endpoint.path);
+        } else {
+          await cleanupOps.unlink(stashPath);
+        }
+      } catch {
+        if (restoreReplacement) {
+          // The replacement survives at the stash path; remember it so a
+          // retry can restore it instead of losing track of the file.
+          listener.strandedStash = stashPath;
+        }
+        return endpointCleanupFailure();
+      }
+      return null;
+    }
+    const removed = await cleanupOps.removeEndpointFile(listener.endpoint, listener.identity);
+    return removed.ok ? null : removed.error;
+  };
+
+  /**
+   * Closes the given listeners, reporting every cleanup failure that blocked
+   * confirmation instead of swallowing it. Listeners whose endpoint file is
+   * already confirmed cleaned are skipped, so a retry redoes only the failed
+   * steps. Returns one error per unconfirmed listener endpoint.
+   */
+  const closeBound = async (listeners: readonly BoundListener[]): Promise<DaemonError[]> => {
+    const failures: DaemonError[] = [];
     for (const listener of listeners) {
       for (const session of listener.sessions) {
         await session.close();
       }
-      // Node's server close unlinks the socket path unconditionally, which
-      // would delete a replacement file that is not ours. Stash whatever
-      // currently sits at the path first: our own socket file is deleted
-      // afterwards, a replacement is renamed back untouched in content.
-      let stashPath: string | null = null;
-      let restoreReplacement = false;
-      if (listener.endpoint.platform === 'posix' && listener.identity !== null) {
-        const current = await daemonIpcEndpointIdentity(listener.endpoint);
-        if (current !== null) {
-          const candidate = `${listener.endpoint.path}.closing-${String(process.pid)}-${randomBytes(4).toString('hex')}`;
-          try {
-            await rename(listener.endpoint.path, candidate);
-            stashPath = candidate;
-            restoreReplacement =
-              current.dev !== listener.identity.dev || current.ino !== listener.identity.ino;
-          } catch {
-            stashPath = null;
-          }
-        }
-      }
-      await new Promise<void>((resolveClose) => {
-        listener.server.close(() => {
-          resolveClose();
+      if (!listener.serverClosed) {
+        listener.serverClosed = true;
+        await new Promise<void>((resolveClose) => {
+          listener.server.close(() => {
+            resolveClose();
+          });
         });
-      });
-      if (stashPath !== null) {
-        if (restoreReplacement) {
-          await rename(stashPath, listener.endpoint.path).catch(() => undefined);
+      }
+      if (!listener.endpointCleaned) {
+        const failure = await closeListenerEndpoint(listener);
+        if (failure === null) {
+          listener.endpointCleaned = true;
         } else {
-          await unlink(stashPath).catch(() => undefined);
+          failures.push(failure);
         }
-      } else {
-        await removeDaemonIpcEndpointFile(listener.endpoint, listener.identity);
       }
     }
+    return failures;
+  };
+
+  /**
+   * Keeps the original bind failure but records that rollback cleanup could
+   * not confirm endpoint removal. The message, code, and actions stay those
+   * of the original failure; no path or credential appears in the note.
+   */
+  const withRollbackNote = (
+    failure: DaemonResult<never>,
+    rollbackFailures: readonly DaemonError[],
+  ): DaemonResult<never> => {
+    if (rollbackFailures.length === 0 || failure.ok) {
+      return failure;
+    }
+    return daemonFailure(
+      failure.error.code,
+      failure.error.message,
+      { ...failure.error.details, rollbackCleanup: 'incomplete' },
+      failure.error.agentActions,
+    );
   };
 
   const listen = async (): Promise<DaemonResult<void>> => {
@@ -417,6 +617,9 @@ export function createDaemonIpcListenerSet(
         'the IPC listeners are already bound',
         'endpoint',
       );
+    }
+    if (state === 'closing') {
+      return transportFailure('E_DAEMON_CONFIG', 'the IPC listener set is closing', 'endpoint');
     }
     if (state === 'closed') {
       return transportFailure('E_DAEMON_CONFIG', 'the IPC listener set is closed', 'endpoint');
@@ -446,28 +649,30 @@ export function createDaemonIpcListenerSet(
         ...(options.probeConnect === undefined ? {} : { connect: options.probeConnect }),
       });
       if (probe.status === 'live') {
-        await closeBound(newlyBound);
-        return transportFailure(
-          'E_DAEMON_ALREADY_RUNNING',
-          'the IPC endpoint is already bound',
-          'endpoint',
+        const rollback = await closeBound(newlyBound);
+        return withRollbackNote(
+          transportFailure(
+            'E_DAEMON_ALREADY_RUNNING',
+            'the IPC endpoint is already bound',
+            'endpoint',
+          ),
+          rollback,
         );
       }
       if (probe.status === 'inconclusive') {
-        await closeBound(newlyBound);
-        return transportFailure(
-          'E_DAEMON_CONFIG',
-          'the IPC endpoint state is inconclusive',
-          'endpoint',
+        const rollback = await closeBound(newlyBound);
+        return withRollbackNote(
+          transportFailure('E_DAEMON_CONFIG', 'the IPC endpoint state is inconclusive', 'endpoint'),
+          rollback,
         );
       }
       if (probe.status === 'stale') {
         // The identity was captured before the probe connect; a replacement
         // that appeared since then fails this check and is left as found.
-        const removed = await removeDaemonIpcEndpointFile(endpoint, probe.identity);
+        const removed = await cleanupOps.removeEndpointFile(endpoint, probe.identity);
         if (!removed.ok) {
-          await closeBound(newlyBound);
-          return removed;
+          const rollback = await closeBound(newlyBound);
+          return withRollbackNote(removed, rollback);
         }
       }
       const sessions = new Set<DaemonIpcConnectionSession>();
@@ -490,7 +695,15 @@ export function createDaemonIpcListenerSet(
           sessions.delete(session);
         });
       });
-      const listener: BoundListener = { endpoint, server, sessions, identity: null };
+      const listener: BoundListener = {
+        endpoint,
+        server,
+        sessions,
+        identity: null,
+        serverClosed: false,
+        endpointCleaned: false,
+        strandedStash: null,
+      };
       try {
         await new Promise<void>((resolveListen, rejectListen) => {
           const onError = (error: Error): void => {
@@ -506,8 +719,11 @@ export function createDaemonIpcListenerSet(
           server.listen(endpoint.path);
         });
       } catch {
-        await closeBound(newlyBound);
-        return transportFailure('E_DAEMON_CONFIG', 'binding the IPC endpoint failed', 'endpoint');
+        const rollback = await closeBound(newlyBound);
+        return withRollbackNote(
+          transportFailure('E_DAEMON_CONFIG', 'binding the IPC endpoint failed', 'endpoint'),
+          rollback,
+        );
       }
       server.on('error', () => {
         // Post-bind server errors must not crash the host process; existing
@@ -522,13 +738,36 @@ export function createDaemonIpcListenerSet(
     return daemonOk(undefined);
   };
 
+  /**
+   * Tears the listener set down. A cleanup failure never reports success:
+   * the set stays in `closing` and a later close retries only the endpoints
+   * whose files are not yet confirmed cleaned. Concurrent calls share one
+   * attempt; the set reaches `closed` only when every endpoint file is
+   * confirmed gone or proven to belong to someone else.
+   */
   const close = async (): Promise<DaemonResult<void>> => {
     if (state === 'closed') {
       return daemonOk(undefined);
     }
-    state = 'closed';
-    await closeBound(bound.splice(0));
-    return daemonOk(undefined);
+    if (closingPromise !== null) {
+      return closingPromise;
+    }
+    state = 'closing';
+    const attempt = (async (): Promise<DaemonResult<void>> => {
+      const failures = await closeBound(bound);
+      if (failures.length > 0) {
+        return { ok: false, error: failures[0] ?? endpointCleanupFailure() };
+      }
+      state = 'closed';
+      bound.length = 0;
+      return daemonOk(undefined);
+    })();
+    closingPromise = attempt;
+    try {
+      return await attempt;
+    } finally {
+      closingPromise = null;
+    }
   };
 
   return daemonOk({
