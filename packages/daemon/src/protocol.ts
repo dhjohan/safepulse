@@ -84,6 +84,8 @@ export const DAEMON_IPC_LIMITS = {
   defaultResponseTimeoutMs: 30_000,
   /** Maximum time the server waits before responding unknown. */
   maxOperationDurationMs: 5 * 60_000,
+  /** Maximum time the server waits for the handshake frame before failing a connection. */
+  handshakeTimeoutMs: 10_000,
 } as const;
 
 /** Length of one credential before base64url encoding. */

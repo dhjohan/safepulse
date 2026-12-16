@@ -59,5 +59,5 @@ export {
   connectDaemonIpcClient,
   type DaemonIpcClient,
   type DaemonIpcClientOptions,
-  type DaemonIpcTimerScheduler,
 } from './node-ipc-client.js';
+export { type DaemonIpcTimerScheduler } from './node-ipc-timers.js';

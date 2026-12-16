@@ -588,6 +588,82 @@ describe('IPC handshake and framing enforcement', () => {
     await flush();
     expect(counter.calls).toEqual(['request-latch-01']);
   });
+
+  test('an idle connection is failed by the handshake timeout', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-hstmo-'));
+    directories.push(directory);
+    const runtimeDir = join(directory, 'run');
+    const instance = `test-${randomBytes(4).toString('hex')}`;
+    const counter = { calls: [] as number[] };
+    const scheduler = new ManualScheduler();
+    const set = unwrap(
+      createDaemonIpcListenerSet({
+        instance,
+        runtimeDir,
+        credentials: { agent: generateDaemonIpcCredential() },
+        handler: echoHandler(counter),
+        scheduler,
+      }),
+    );
+    listenerSets.push(set);
+    expect((await set.listen()).ok).toBe(true);
+    const raw = await rawConnect(endpointPath(set.endpoints[0]));
+    await flush();
+    // The connection scheduled exactly its handshake deadline.
+    expect(scheduler.scheduledCount).toBe(1);
+    scheduler.fireAll();
+    const frame = (await raw.waitForFrame()) as DaemonIpcResponse;
+    expect(frame.id).toBe('handshake');
+    expect(responseErrorCode(frame)).toBe('E_DAEMON_PROTOCOL');
+    await raw.closed;
+    expect(counter.calls).toHaveLength(0);
+  });
+
+  test('a completed handshake clears the timeout timer', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-hsclr-'));
+    directories.push(directory);
+    const runtimeDir = join(directory, 'run');
+    const instance = `test-${randomBytes(4).toString('hex')}`;
+    const agentCredential = generateDaemonIpcCredential();
+    const scheduler = new ManualScheduler();
+    const set = unwrap(
+      createDaemonIpcListenerSet({
+        instance,
+        runtimeDir,
+        credentials: { agent: agentCredential },
+        handler: echoHandler(),
+        scheduler,
+      }),
+    );
+    listenerSets.push(set);
+    expect((await set.listen()).ok).toBe(true);
+    const raw = await rawConnect(endpointPath(set.endpoints[0]));
+    await flush();
+    expect(scheduler.scheduledCount).toBe(1);
+    sendRaw(raw.socket, { v: 1, credential: encodeDaemonIpcCredential(agentCredential) });
+    await flush();
+    // Authentication cleared the deadline; firing an empty clock changes nothing.
+    expect(scheduler.scheduledCount).toBe(0);
+    scheduler.fireAll();
+    await flush();
+    sendRaw(raw.socket, requestMessage('request-hsclr-01'));
+    const frame = (await raw.waitForFrame()) as DaemonIpcResponse;
+    expect(responseErrorCode(frame)).toBe('OK');
+  });
+
+  test('an invalid handshake timeout is rejected at listener-set creation', () => {
+    const result = createDaemonIpcListenerSet({
+      instance: `test-${randomBytes(4).toString('hex')}`,
+      runtimeDir: tmpdir(),
+      credentials: { agent: generateDaemonIpcCredential() },
+      handler: echoHandler(),
+      handshakeTimeoutMs: 0,
+    });
+    expect(errorCode(result)).toBe('E_DAEMON_CONFIG');
+    if (!result.ok) {
+      expect(result.error.details['field']).toBe('handshakeTimeoutMs');
+    }
+  });
 });
 
 describe('IPC client timeout and disconnect semantics', () => {

@@ -26,7 +26,9 @@ import {
   type DaemonIpcEndpointIdentity,
 } from './node-ipc-endpoints.js';
 import { DaemonIpcFrameDecoder, encodeDaemonIpcFrame } from './node-ipc-framing.js';
+import { unrefTimerScheduler, type DaemonIpcTimerScheduler } from './node-ipc-timers.js';
 import {
+  DAEMON_IPC_LIMITS,
   daemonIpcFailureResponse,
   isDaemonIpcRequestId,
   parseDaemonIpcHandshake,
@@ -85,6 +87,10 @@ export interface DaemonIpcConnectionOptions {
   readonly handler: DaemonIpcRequestHandler;
   readonly maxFrameBytes?: number;
   readonly maxPendingFramesPerConnection?: number;
+  /** Maximum wait for the handshake frame; defaults to the contract limit. */
+  readonly handshakeTimeoutMs?: number;
+  /** Test seam: timer scheduler for the handshake deadline. */
+  readonly scheduler?: DaemonIpcTimerScheduler;
 }
 
 /**
@@ -124,9 +130,29 @@ export function serveDaemonIpcConnection(
   // the remainder depends on it.
   let ended = false;
 
+  // An unauthenticated idle connection must not occupy a slot forever: the
+  // handshake deadline fails it with the bounded handshake frame. An invalid
+  // direct-use value falls back to the contract limit; the listener set
+  // rejects invalid configuration at creation.
+  const scheduler = options.scheduler ?? unrefTimerScheduler;
+  const handshakeTimeoutMs =
+    options.handshakeTimeoutMs !== undefined &&
+    Number.isSafeInteger(options.handshakeTimeoutMs) &&
+    options.handshakeTimeoutMs > 0
+      ? options.handshakeTimeoutMs
+      : DAEMON_IPC_LIMITS.handshakeTimeoutMs;
+  let handshakeTimer: unknown = null;
+  const clearHandshakeTimer = (): void => {
+    if (handshakeTimer !== null) {
+      scheduler.clearTimeout(handshakeTimer);
+      handshakeTimer = null;
+    }
+  };
+
   const closedPromise = new Promise<void>((resolveClosed) => {
     socket.once('close', () => {
       closed = true;
+      clearHandshakeTimer();
       drainWaiter?.();
       drainWaiter = null;
       resolveClosed();
@@ -169,6 +195,7 @@ export function serveDaemonIpcConnection(
       return;
     }
     closing = true;
+    clearHandshakeTimer();
     await writeFrame(response);
     socket.end();
   };
@@ -266,6 +293,7 @@ export function serveDaemonIpcConnection(
             return;
           }
           authenticated = true;
+          clearHandshakeTimer();
           continue;
         }
         if (inFlight >= maxPending) {
@@ -370,6 +398,21 @@ export function serveDaemonIpcConnection(
     drainRetained();
   });
 
+  handshakeTimer = scheduler.setTimeout(() => {
+    handshakeTimer = null;
+    if (closed || closing || authenticated) {
+      return;
+    }
+    void failConnection(
+      daemonIpcFailureResponse('handshake', {
+        code: 'E_DAEMON_PROTOCOL',
+        message: 'the IPC handshake timed out',
+        details: { field: 'handshakeTimeout' },
+        agentActions: ['operator-action'],
+      }),
+    );
+  }, handshakeTimeoutMs);
+
   return {
     socket,
     role: options.role,
@@ -398,10 +441,14 @@ export interface DaemonIpcListenerSetOptions {
   readonly maxFrameBytes?: number;
   readonly maxPendingFramesPerConnection?: number;
   readonly probeTimeoutMs?: number;
+  /** Maximum wait for a connection's handshake frame; defaults to the contract limit. */
+  readonly handshakeTimeoutMs?: number;
   /** Test seam: replaces the socket factory used while probing endpoints. */
   readonly probeConnect?: (path: string) => Socket;
   /** Test seam: replaces the filesystem operations used during teardown. */
   readonly cleanupOps?: DaemonIpcCleanupOps;
+  /** Test seam: timer scheduler for handshake deadlines. */
+  readonly scheduler?: DaemonIpcTimerScheduler;
 }
 
 /**
@@ -486,6 +533,16 @@ export function createDaemonIpcListenerSet(
       'E_DAEMON_CONFIG',
       'the IPC credential configuration was rejected',
       'credential',
+    );
+  }
+  if (
+    options.handshakeTimeoutMs !== undefined &&
+    (!Number.isSafeInteger(options.handshakeTimeoutMs) || options.handshakeTimeoutMs <= 0)
+  ) {
+    return transportFailure(
+      'E_DAEMON_CONFIG',
+      'the IPC handshake timeout configuration was rejected',
+      'handshakeTimeoutMs',
     );
   }
 
@@ -700,6 +757,10 @@ export function createDaemonIpcListenerSet(
           ...(options.maxPendingFramesPerConnection === undefined
             ? {}
             : { maxPendingFramesPerConnection: options.maxPendingFramesPerConnection }),
+          ...(options.handshakeTimeoutMs === undefined
+            ? {}
+            : { handshakeTimeoutMs: options.handshakeTimeoutMs }),
+          ...(options.scheduler === undefined ? {} : { scheduler: options.scheduler }),
         });
         sessions.add(session);
         void session.whenClosed.then(() => {

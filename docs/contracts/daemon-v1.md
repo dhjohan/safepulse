@@ -345,6 +345,13 @@ no new handler invocation, even for requests already decoded and queued when the
 occurred. Operations already running are not cancelled; their responses may be lost with
 the closed connection, which clients treat as unknown outcome.
 
+An unauthenticated connection that does not complete its handshake within the contract's
+handshake timeout - 10 seconds by default, configurable per listener set and rejected as
+invalid configuration outside the positive-safe-integer range - is failed with the same
+bounded `id: "handshake"` failure frame carrying `E_DAEMON_PROTOCOL`, then closed. Idle
+connections therefore cannot occupy connection slots indefinitely. The deadline is cleared
+once the handshake is authenticated and by any session failure.
+
 The listener, not the request, determines authority.
 
 ### Framing

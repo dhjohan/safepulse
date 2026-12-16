@@ -17,6 +17,7 @@ import { createConnection, type Socket } from 'node:net';
 import { daemonFailure, daemonOk, type DaemonResult } from './errors.js';
 import { encodeDaemonIpcCredential } from './node-ipc-credentials.js';
 import { DaemonIpcFrameDecoder, encodeDaemonIpcFrame } from './node-ipc-framing.js';
+import { globalTimerScheduler, type DaemonIpcTimerScheduler } from './node-ipc-timers.js';
 import {
   DAEMON_IPC_LIMITS,
   DAEMON_IPC_PROTOCOL_VERSION,
@@ -24,19 +25,6 @@ import {
   parseDaemonIpcResponse,
   type DaemonIpcResponse,
 } from './protocol.js';
-
-/** Timer seam so tests can drive response timeouts without wall-clock waits. */
-export interface DaemonIpcTimerScheduler {
-  setTimeout(callback: () => void, delayMs: number): unknown;
-  clearTimeout(handle: unknown): void;
-}
-
-const globalTimerScheduler: DaemonIpcTimerScheduler = {
-  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-  clearTimeout: (handle) => {
-    clearTimeout(handle as ReturnType<typeof setTimeout>);
-  },
-};
 
 export interface DaemonIpcClientOptions {
   /** Endpoint path from `resolveDaemonIpcEndpoint` (pipe name or socket path). */
