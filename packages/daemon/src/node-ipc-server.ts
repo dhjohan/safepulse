@@ -483,8 +483,10 @@ interface BoundListener {
   serverClosed: boolean;
   /** Set only when the endpoint file is confirmed cleaned or proven foreign. */
   endpointCleaned: boolean;
-  /** A stashed replacement that failed to rename back, awaiting retry. */
+  /** A stashed endpoint file awaiting restore-back or deletion, if any. */
   strandedStash: string | null;
+  /** True when the stash holds a replacement file, not our own socket file. */
+  restoreReplacement: boolean;
 }
 
 /**
@@ -570,57 +572,58 @@ export function createDaemonIpcListenerSet(
   });
 
   /**
-   * Cleans one listener's endpoint file, returning null when the file is
-   * confirmed gone or proven foreign, or the bounded failure that blocked
-   * confirmation. Node's server close unlinks the socket path unconditionally,
-   * which would delete a replacement file that is not ours, so whatever sits
-   * at the path is stashed aside first: our own socket file is deleted
-   * afterwards, a replacement is renamed back untouched in content.
+   * Stashes whatever sits at a listener's endpoint path aside, BEFORE the
+   * server close: Node's server close unlinks the socket path unconditionally,
+   * which would delete a replacement file that is not ours. Our own socket
+   * file is deleted afterwards, a replacement is renamed back untouched in
+   * content. A stash that cannot happen (no file, no identity, or a failed
+   * rename) leaves the close to unlink the path; the removal step afterwards
+   * can then no longer distinguish replacement from ours, which is the
+   * documented best-effort limit of this protection.
    */
-  const closeListenerEndpoint = async (listener: BoundListener): Promise<DaemonError | null> => {
+  const stashListenerEndpoint = async (listener: BoundListener): Promise<void> => {
     if (listener.strandedStash !== null) {
-      // A previous attempt stashed a replacement but failed to rename it
-      // back. Retry the restore before anything else touches the path.
+      return;
+    }
+    if (listener.endpoint.platform !== 'posix' || listener.identity === null) {
+      return;
+    }
+    const current = await daemonIpcEndpointIdentity(listener.endpoint);
+    if (current === null) {
+      return;
+    }
+    const candidate = `${listener.endpoint.path}.closing-${String(process.pid)}-${randomBytes(4).toString('hex')}`;
+    try {
+      await cleanupOps.rename(listener.endpoint.path, candidate);
+      listener.strandedStash = candidate;
+      listener.restoreReplacement =
+        current.dev !== listener.identity.dev || current.ino !== listener.identity.ino;
+    } catch {
+      // The stash could not happen; the server close will unlink the path.
+    }
+  };
+
+  /**
+   * Completes one listener's endpoint cleanup after the server close,
+   * returning null when the file is confirmed gone or proven foreign, or the
+   * bounded failure that blocked confirmation. A stashed replacement is
+   * renamed back to its path; a stashed copy of our own socket file is
+   * deleted. A stashed file that fails to complete is remembered so a retry
+   * restores or deletes it instead of losing track of it.
+   */
+  const finishListenerEndpoint = async (listener: BoundListener): Promise<DaemonError | null> => {
+    if (listener.strandedStash !== null) {
       try {
-        await cleanupOps.rename(listener.strandedStash, listener.endpoint.path);
+        if (listener.restoreReplacement) {
+          await cleanupOps.rename(listener.strandedStash, listener.endpoint.path);
+        } else {
+          await cleanupOps.unlink(listener.strandedStash);
+        }
         listener.strandedStash = null;
         return null;
       } catch {
         return endpointCleanupFailure();
       }
-    }
-    let stashPath: string | null = null;
-    let restoreReplacement = false;
-    if (listener.endpoint.platform === 'posix' && listener.identity !== null) {
-      const current = await daemonIpcEndpointIdentity(listener.endpoint);
-      if (current !== null) {
-        const candidate = `${listener.endpoint.path}.closing-${String(process.pid)}-${randomBytes(4).toString('hex')}`;
-        try {
-          await cleanupOps.rename(listener.endpoint.path, candidate);
-          stashPath = candidate;
-          restoreReplacement =
-            current.dev !== listener.identity.dev || current.ino !== listener.identity.ino;
-        } catch {
-          stashPath = null;
-        }
-      }
-    }
-    if (stashPath !== null) {
-      try {
-        if (restoreReplacement) {
-          await cleanupOps.rename(stashPath, listener.endpoint.path);
-        } else {
-          await cleanupOps.unlink(stashPath);
-        }
-      } catch {
-        if (restoreReplacement) {
-          // The replacement survives at the stash path; remember it so a
-          // retry can restore it instead of losing track of the file.
-          listener.strandedStash = stashPath;
-        }
-        return endpointCleanupFailure();
-      }
-      return null;
     }
     const removed = await cleanupOps.removeEndpointFile(listener.endpoint, listener.identity);
     return removed.ok ? null : removed.error;
@@ -628,9 +631,11 @@ export function createDaemonIpcListenerSet(
 
   /**
    * Closes the given listeners, reporting every cleanup failure that blocked
-   * confirmation instead of swallowing it. Listeners whose endpoint file is
-   * already confirmed cleaned are skipped, so a retry redoes only the failed
-   * steps. Returns one error per unconfirmed listener endpoint.
+   * confirmation instead of swallowing it. The endpoint stash happens before
+   * the server close, because the close unlinks the path unconditionally.
+   * Listeners whose endpoint file is already confirmed cleaned are skipped,
+   * so a retry redoes only the failed steps. Returns one error per
+   * unconfirmed listener endpoint.
    */
   const closeBound = async (listeners: readonly BoundListener[]): Promise<DaemonError[]> => {
     const failures: DaemonError[] = [];
@@ -639,6 +644,7 @@ export function createDaemonIpcListenerSet(
         await session.close();
       }
       if (!listener.serverClosed) {
+        await stashListenerEndpoint(listener);
         listener.serverClosed = true;
         await new Promise<void>((resolveClose) => {
           listener.server.close(() => {
@@ -647,7 +653,7 @@ export function createDaemonIpcListenerSet(
         });
       }
       if (!listener.endpointCleaned) {
-        const failure = await closeListenerEndpoint(listener);
+        const failure = await finishListenerEndpoint(listener);
         if (failure === null) {
           listener.endpointCleaned = true;
         } else {
@@ -775,6 +781,7 @@ export function createDaemonIpcListenerSet(
         serverClosed: false,
         endpointCleaned: false,
         strandedStash: null,
+        restoreReplacement: false,
       };
       try {
         await new Promise<void>((resolveListen, rejectListen) => {
