@@ -658,6 +658,125 @@ describe('recovery settlement survives later lifecycle operations', () => {
   });
 });
 
+describe('listener unbind failure', () => {
+  test('a failed unbind keeps the listener pending and never reaches STOPPED', () => {
+    const first = transition(ready(), { kind: 'close-requested' });
+    const heartbeatStopped = transition(first.state, { kind: 'heartbeat-stopped', attemptId: 1 });
+    const storeClosed = transition(heartbeatStopped.state, {
+      kind: 'store-closed',
+      attemptId: 1,
+    }).state;
+
+    const failed = transition(storeClosed, { kind: 'listeners-unbind-failed', attemptId: 1 });
+    expect(failed.state.lifecycle).toBe('STOPPING');
+    expect(failed.state.health).toBe('DEGRADED');
+    expect(failed.state.listeners).toEqual({
+      phase: 'UNBINDING',
+      attemptId: 1,
+      unbindFailed: true,
+    });
+    expect(failed.effects).toEqual([]);
+  });
+
+  test('a repeated close retries the failed unbind exactly once and STOPPED waits for it', () => {
+    const first = transition(ready(), { kind: 'close-requested' });
+    const heartbeatStopped = transition(first.state, { kind: 'heartbeat-stopped', attemptId: 1 });
+    const storeClosed = transition(heartbeatStopped.state, {
+      kind: 'store-closed',
+      attemptId: 1,
+    }).state;
+    const failed = transition(storeClosed, { kind: 'listeners-unbind-failed', attemptId: 1 }).state;
+
+    const retry = transition(failed, { kind: 'close-requested' });
+    expect(retry.effects).toEqual([{ effect: 'unbind-listeners', attemptId: 1 }]);
+    expect(retry.state.listeners).toEqual({
+      phase: 'UNBINDING',
+      attemptId: 1,
+      unbindFailed: false,
+    });
+
+    // The flag is cleared: a second close must not duplicate the unbind.
+    expect(transition(retry.state, { kind: 'close-requested' }).effects).toEqual([]);
+
+    const unbound = transition(retry.state, { kind: 'listeners-unbound', attemptId: 1 });
+    expect(unbound.state.lifecycle).toBe('STOPPED');
+    expect(unbound.state.listeners.phase).toBe('NONE');
+    expect(unbound.effects).toEqual([]);
+  });
+
+  test('a failed unbind during attempt cleanup delays finalization until an explicit close retries it', () => {
+    const starting = run(throughRecovering(initialState()), [
+      { kind: 'recovery-completed-with', recoveryId: 1, recoveredIntentIds: [] },
+      { kind: 'listeners-bound', attemptId: 1 },
+    ]);
+    const failed = transition(starting, { kind: 'heartbeat-start-failed', attemptId: 1 });
+    // Cleanup emits the unbind and the store close together.
+    expect(failed.effects).toEqual([
+      { effect: 'unbind-listeners', attemptId: 1 },
+      { effect: 'close-store', attemptId: 1 },
+    ]);
+    const storeClosed = transition(failed.state, { kind: 'store-closed', attemptId: 1 }).state;
+    const unbindFailed = transition(storeClosed, {
+      kind: 'listeners-unbind-failed',
+      attemptId: 1,
+    }).state;
+
+    // The attempt cannot finalize while the listener is pending, and an ordinary
+    // repeat does not re-issue; only an explicit close retries it. The close has
+    // already committed the lifecycle to STOPPING, so STOPPED becomes reachable
+    // exactly when the retried unbind completes - never before.
+    expect(unbindFailed.attempt?.disposition).toBe('CLEANING_UP');
+    expect(unbindFailed.lifecycle).toBe('CREATED');
+    const closing = transition(unbindFailed, { kind: 'close-requested' });
+    expect(closing.effects).toEqual([{ effect: 'unbind-listeners', attemptId: 1 }]);
+    expect(closing.state.lifecycle).toBe('STOPPING');
+    const unbound = transition(closing.state, { kind: 'listeners-unbound', attemptId: 1 });
+    expect(unbound.state.attempt).toBeNull();
+    expect(unbound.state.health).toBe('DEGRADED');
+    expect(unbound.state.lifecycle).toBe('STOPPED');
+  });
+
+  test('a failed unbind of a late bind is retried like any other', () => {
+    const late = transition(initialState(), { kind: 'listeners-bound', attemptId: 7 });
+    expect(late.effects).toEqual([{ effect: 'unbind-listeners', attemptId: 7 }]);
+    expect(late.state.listeners).toEqual({
+      phase: 'UNBINDING',
+      attemptId: 7,
+      unbindFailed: false,
+    });
+
+    const failed = transition(late.state, { kind: 'listeners-unbind-failed', attemptId: 7 });
+    expect(failed.state.listeners).toEqual({
+      phase: 'UNBINDING',
+      attemptId: 7,
+      unbindFailed: true,
+    });
+
+    const retry = transition(failed.state, { kind: 'close-requested' });
+    expect(retry.effects).toEqual([{ effect: 'unbind-listeners', attemptId: 7 }]);
+    const unbound = transition(retry.state, { kind: 'listeners-unbound', attemptId: 7 });
+    expect(unbound.state.listeners.phase).toBe('NONE');
+  });
+
+  test('a stale unbind-failed is inert in every phase and attempt', () => {
+    const readyState = ready();
+    // BOUND is not UNBINDING: inert.
+    expect(transition(readyState, { kind: 'listeners-unbind-failed', attemptId: 1 }).state).toBe(
+      readyState,
+    );
+
+    const stopping = transition(readyState, { kind: 'close-requested' }).state;
+    const heartbeatStopped = transition(stopping, {
+      kind: 'heartbeat-stopped',
+      attemptId: 1,
+    }).state;
+    // UNBINDING but a foreign attempt id: inert.
+    expect(
+      transition(heartbeatStopped, { kind: 'listeners-unbind-failed', attemptId: 99 }).state,
+    ).toBe(heartbeatStopped);
+  });
+});
+
 describe('bounded state-space invariants', () => {
   test('an eight-event walk preserves resource, terminal, and identity invariants', () => {
     let frontier = [initialState()];
@@ -712,8 +831,8 @@ describe('bounded state-space invariants', () => {
 
     // Exact counts make adding an event or a resource state a deliberate test update. They
     // also prevent this walk from silently becoming a trivial sample of the model.
-    expect(seen.size).toBe(314);
-    expect(transitions).toBe(7_854);
+    expect(seen.size).toBe(448);
+    expect(transitions).toBe(11_458);
   });
 });
 

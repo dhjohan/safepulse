@@ -257,7 +257,13 @@ export type StoreState =
 
 export type ListenerState =
   | { readonly phase: 'NONE' }
-  | { readonly phase: 'BINDING' | 'BOUND' | 'UNBINDING'; readonly attemptId: number };
+  | { readonly phase: 'BINDING' | 'BOUND'; readonly attemptId: number }
+  | {
+      readonly phase: 'UNBINDING';
+      readonly attemptId: number;
+      /** A failed unbind is retried like a failed store close; the listener may still be bound. */
+      readonly unbindFailed: boolean;
+    };
 
 export type HeartbeatState =
   | { readonly phase: 'STOPPED' }
@@ -317,6 +323,7 @@ export type DaemonEvent =
   | { readonly kind: 'listeners-bound'; readonly attemptId: number }
   | { readonly kind: 'listeners-bind-failed'; readonly attemptId: number }
   | { readonly kind: 'listeners-unbound'; readonly attemptId: number }
+  | { readonly kind: 'listeners-unbind-failed'; readonly attemptId: number }
   | { readonly kind: 'heartbeat-started'; readonly attemptId: number }
   | { readonly kind: 'heartbeat-start-failed'; readonly attemptId: number }
   | { readonly kind: 'heartbeat-stopped'; readonly attemptId: number }
@@ -348,6 +355,7 @@ export const DAEMON_EVENTS: readonly DaemonEvent[] = [
   { kind: 'listeners-bound', attemptId: 1 },
   { kind: 'listeners-bind-failed', attemptId: 1 },
   { kind: 'listeners-unbound', attemptId: 1 },
+  { kind: 'listeners-unbind-failed', attemptId: 1 },
   { kind: 'heartbeat-started', attemptId: 1 },
   { kind: 'heartbeat-start-failed', attemptId: 1 },
   { kind: 'heartbeat-stopped', attemptId: 1 },
@@ -537,7 +545,18 @@ function resourceCleanup(
   if (current.listeners.phase === 'BOUND') {
     effects.push({ effect: 'unbind-listeners', attemptId: current.listeners.attemptId });
     current = changed(current, {
-      listeners: { phase: 'UNBINDING', attemptId: current.listeners.attemptId },
+      listeners: {
+        phase: 'UNBINDING',
+        attemptId: current.listeners.attemptId,
+        unbindFailed: false,
+      },
+    });
+  } else if (current.listeners.phase === 'UNBINDING' && current.listeners.unbindFailed) {
+    // A failed unbind is retried like a failed store close: the listener may
+    // still be bound, and cleanup cannot finish until it is gone.
+    effects.push({ effect: 'unbind-listeners', attemptId: current.listeners.attemptId });
+    current = changed(current, {
+      listeners: { ...current.listeners, unbindFailed: false },
     });
   }
 
@@ -968,7 +987,9 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
       return {
         state:
           state.listeners.phase === 'NONE'
-            ? changed(state, { listeners: { phase: 'UNBINDING', attemptId: event.attemptId } })
+            ? changed(state, {
+                listeners: { phase: 'UNBINDING', attemptId: event.attemptId, unbindFailed: false },
+              })
             : state,
         effects: [{ effect: 'unbind-listeners', attemptId: event.attemptId }],
       };
@@ -991,6 +1012,21 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
         return { state, effects: [] };
       }
       return withEffects(changed(state, { listeners: { phase: 'NONE' } }), []);
+    }
+
+    case 'listeners-unbind-failed': {
+      if (state.listeners.phase !== 'UNBINDING' || state.listeners.attemptId !== event.attemptId) {
+        return { state, effects: [] };
+      }
+      // The listener may still be bound. Cleanup does not proceed and STOPPED
+      // is unreachable; the failed unbind is retried like a failed store close.
+      return {
+        state: changed(state, {
+          listeners: { ...state.listeners, unbindFailed: true },
+          health: 'DEGRADED',
+        }),
+        effects: [],
+      };
     }
 
     case 'heartbeat-started': {

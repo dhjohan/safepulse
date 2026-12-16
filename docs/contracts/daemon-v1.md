@@ -85,9 +85,13 @@ Stopping the heartbeat is likewise completion-based: the resource enters `STOPPI
 stop is issued and `STOPPED` only on its correlated `heartbeat-stopped` completion. Listener
 and store cleanup waits for that terminal state. A `heartbeat-stop-failed` completion leaves the
 coordinator in `STOPPING`; only an explicit later `close` retries the stop (the same discipline
-as `store-close-failed`). The Node adapter linearizes admitted operations and completions in one
-FIFO order (ADR 0009), so a store call and its outstanding-set bookkeeping cannot be overtaken
-by a later-arriving quiesce or recovery.
+as `store-close-failed`). Listener unbind is completion-based in the same shape: a
+`listeners-unbind-failed` completion keeps the listener `UNBINDING`, leaves cleanup pending, and
+never publishes `STOPPED` over a still-bound listener; the failed unbind is retried like a failed
+store close - any explicit cleanup that reaches resource teardown re-emits it - and only a
+correlated `listeners-unbound` completion clears the obligation. The Node adapter linearizes
+admitted operations and completions in one FIFO order (ADR 0009), so a store call and its
+outstanding-set bookkeeping cannot be overtaken by a later-arriving quiesce or recovery.
 
 `READY + HEALTHY` requires an open store, bound listeners, a running heartbeat, and no active
 attempt. A failed attempt sets `DEGRADED`, cleans up every resource it created, and only then
