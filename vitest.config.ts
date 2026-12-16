@@ -17,6 +17,9 @@ export default defineConfig({
       '@safepulse/schema': fileURLToPath(
         new URL('./packages/schema/src/index.ts', import.meta.url),
       ),
+      '@safepulse/ledger': fileURLToPath(
+        new URL('./packages/ledger/src/index.ts', import.meta.url),
+      ),
     },
   },
   test: {
