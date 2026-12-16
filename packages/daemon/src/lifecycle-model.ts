@@ -74,6 +74,37 @@ function isReadOnly(action: DaemonAction): boolean {
 }
 
 /**
+ * Admission while the heartbeat timer is stopping. The store is deliberately still available:
+ * a shutdown drain must settle outstanding work before it can close, and a degraded
+ * coordinator must let reads inspect and settlement reach the fence. Everything else remains
+ * a new operation and waits for a completed stop or is refused.
+ */
+function admitDuringHeartbeatStop(
+  action: DaemonAction,
+  context: CoordinatorContext,
+): AdmissionDecision {
+  const { lifecycle, health, storePhase } = context;
+  if (action === 'start' || action === 'reacquire' || action === 'shutdown') {
+    return refused('E_DAEMON_ALREADY_RUNNING');
+  }
+  if (lifecycle === 'STOPPING') {
+    if (!isSettlement(action) || storePhase !== 'OPEN') {
+      return NOT_READY;
+    }
+    return context.outstandingTarget ? admitted : refused('E_DAEMON_SETTLEMENT_NOT_OUTSTANDING');
+  }
+  if (health === 'DEGRADED' && storePhase === 'OPEN') {
+    if (isReadOnly(action)) {
+      return admitted;
+    }
+    if (isSettlement(action)) {
+      return context.outstandingTarget ? admitted : refused('E_DAEMON_SETTLEMENT_NOT_OUTSTANDING');
+    }
+  }
+  return NOT_READY;
+}
+
+/**
  * Decides whether an action may run.
  *
  * Reads and settlement survive a lost lease only while a store still exists: once a failed
@@ -98,6 +129,9 @@ export function admit(action: DaemonAction, context: CoordinatorContext): Admiss
     return action === 'start' || action === 'reacquire' || action === 'shutdown'
       ? refused('E_DAEMON_ALREADY_RUNNING')
       : NOT_READY;
+  }
+  if (context.heartbeatStopping) {
+    return admitDuringHeartbeatStop(action, context);
   }
   if (lifecycle === 'CREATED') {
     return action === 'start' && storePhase === 'NONE' ? admitted : NOT_READY;
@@ -415,7 +449,8 @@ export function coordinatorContext(
     outstandingTarget,
     drained: isDrained(state),
     recoveryInFlight: state.recovery !== null,
-    resourceCleanupInFlight: resourceCleanupInFlight(state),
+    resourceCleanupInFlight: hardResourceCleanupInFlight(state),
+    heartbeatStopping: state.heartbeat.phase === 'STOPPING',
   };
 }
 
@@ -427,15 +462,23 @@ function unique(ids: readonly string[]): readonly string[] {
   return [...new Set(ids)];
 }
 
-function resourceCleanupInFlight(state: CoordinatorState): boolean {
+function hardResourceCleanupInFlight(state: CoordinatorState): boolean {
   return (
     state.store.phase === 'OPENING' ||
     state.store.phase === 'CLOSING' ||
     state.listeners.phase === 'BINDING' ||
     state.listeners.phase === 'UNBINDING' ||
-    state.heartbeat.phase === 'STARTING' ||
-    state.heartbeat.phase === 'STOPPING'
+    state.heartbeat.phase === 'STARTING'
   );
+}
+
+/**
+ * Lifecycle transitions that open or replace resources serialize against a pending heartbeat
+ * stop as well as hard cleanup. Admission is different: a pending stop must not refuse the
+ * settlement or degraded reads that the contract keeps alive until the store closes.
+ */
+function resourceTransitionInFlight(state: CoordinatorState): boolean {
+  return hardResourceCleanupInFlight(state) || state.heartbeat.phase === 'STOPPING';
 }
 
 function abandonedDrain(state: CoordinatorState): readonly CoordinatorEffect[] {
@@ -827,7 +870,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
         state.attempt !== null ||
         state.recovery !== null ||
         state.store.phase !== 'OPEN' ||
-        resourceCleanupInFlight(state) ||
+        resourceTransitionInFlight(state) ||
         !isDrained(state)
       ) {
         return { state, effects: [] };
@@ -1055,7 +1098,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
         state.lifecycle !== 'READY' ||
         state.attempt !== null ||
         state.store.phase !== 'OPEN' ||
-        resourceCleanupInFlight(state)
+        resourceTransitionInFlight(state)
       ) {
         return { state, effects: [] };
       }
@@ -1068,7 +1111,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
         state.health !== 'HEALTHY' ||
         state.attempt !== null ||
         state.store.phase !== 'OPEN' ||
-        resourceCleanupInFlight(state)
+        resourceTransitionInFlight(state)
       ) {
         return { state, effects: [] };
       }
@@ -1087,7 +1130,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
         state.health !== 'DEGRADED' ||
         state.attempt !== null ||
         (state.store.phase !== 'OPEN' && state.store.phase !== 'NONE') ||
-        resourceCleanupInFlight(state)
+        resourceTransitionInFlight(state)
       ) {
         return { state, effects: [] };
       }
@@ -1116,7 +1159,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
         (state.lifecycle !== 'READY' && state.lifecycle !== 'QUIESCING') ||
         state.attempt !== null ||
         (state.store.phase !== 'OPEN' && state.store.phase !== 'NONE') ||
-        resourceCleanupInFlight(state)
+        resourceTransitionInFlight(state)
       ) {
         return { state, effects: [] };
       }

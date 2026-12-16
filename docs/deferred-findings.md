@@ -285,6 +285,24 @@ the commit-fault case above, and is deferred with it rather than claimed as cove
 contract) or test against a bounded filesystem in CI, which needs a container or a
 loop device, plus fault injection below the SQLite driver.
 
+### D-11 — A generic effect failure can record an outcome without a correlated model event
+
+|          |                                                              |
+| :------- | :----------------------------------------------------------- |
+| Where    | `packages/daemon/src/node-store.ts` (`scheduleEffect` catch) |
+| Contract | `docs/contracts/daemon-v1.md` §Startup and shutdown errors   |
+
+`scheduleEffect` catches an unexpected throw and records it through `recordEffectFailure`, but
+that path does not schedule a model failure event. A startup or reacquisition attempt can
+therefore hold an outcome without leaving `RECOVERING`, so `start()`/`reacquire()` wait for a
+completion that never arrives. Every production effect body currently has a targeted catch, so
+no ordinary-path defect is demonstrated; E2 Step 7 deliberately left this out to keep the
+correction narrow.
+
+**To close:** make the generic catch schedule the correlated failure event its specific catch
+would (`open-failed`, `recovery-failed`, `store-close-failed`, or the heartbeat/listener
+equivalent), and cover it with an effect-gate fault that would otherwise wedge `start()`.
+
 ---
 
 ## Closed

@@ -1,10 +1,11 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-15, after E2 Step 6 (coordinator linearization) was implemented on
-`feat/daemon-linearization`; the full local gate is green and CI is pending the PR.
+**Last updated:** 2026-12-16, after E2 Step 7 (settlement and admission correctness during
+teardown) was implemented on `fix/daemon-stop-settlement`; the full local gate is green and
+CI is pending the PR.
 
-**Merged `main` tip:** `dd920db` (PR #41). Remote `main` is identical; no open PRs.
-**Active branch:** `feat/daemon-linearization` — `main` + E2 Step 6. Do not start new
+**Merged `main` tip:** `daf4429` (PR #42). Remote `main` is identical; no open PRs.
+**Active branch:** `fix/daemon-stop-settlement` — `main` + E2 Step 7. Do not start new
 feature work from `main` without a fresh branch per task.
 
 > This file was fully rewritten at the daemon-lifecycle handoff. The pre-daemon history is
@@ -44,7 +45,7 @@ Purity guard: import-graph walk from each package's `src/index.ts` (comments str
 allowlist), enforced by `purity.test.ts` in each package. Only `*/node` subpaths may import
 Node built-ins.
 
-## 3. Merged history (PRs #1–#41, all on `main`)
+## 3. Merged history (PRs #1–#42, all on `main`)
 
 - **Phase 0 / foundations:** repo hardening, governance, workflows (SHA-pinned actions),
   gitleaks/pre-commit; schema + state machine; fingerprint (redaction/normalization/
@@ -56,35 +57,46 @@ Node built-ins.
   (fence at start + checkpoints + pre-commit); process identity as schema v5 (v4 frozen);
   migrations frozen with SHA-256; renewal published only after commit via `afterCommit`;
   degraded settlement refused by fence with `E_LEDGER_OWNERSHIP_LOST` passthrough.
-- **Daemon (#32–#41):** lifecycle decisions (ADR 0006), daemon package scaffold with
+- **Daemon (#32–#42):** lifecycle decisions (ADR 0006), daemon package scaffold with
   purity guard (#34), lifecycle-model remediations (#35–#37 merged as `74cb779`),
   corrective rewrite (#38 merged as `2afbd40`), acceptance surface (#39 merged as
   `a3156a2`), admission-matrix test flake fix + HANDOFF refresh (#40 merged as
-  `61ccee5`), command/compat parity (#41 merged as `dd920db`).
+  `61ccee5`), command/compat parity (#41 merged as `dd920db`), coordinator linearization
+  (#42 merged as `daf4429`).
 
-Current test counts on the Step 6 branch (2026-12-15): **392 unit, 201 integration,
-33 recovery**; daemon integration alone: 7 files, 72 tests (exports, four acceptance suites,
-command parity, and coordinator linearization).
+Current test counts on the Step 7 branch (2026-12-16): **394 unit, 208 integration,
+33 recovery**; daemon integration alone: 7 files, 79 tests (exports, four acceptance suites,
+command parity, coordinator linearization, and the Step 7 stop/settlement regressions).
 
 ## 4. Recent work and current state
 
-`main` (through PR #41) is merged and green. E2 Step 6 is implemented on
-`feat/daemon-linearization`, unmerged, with the full local gate green (392 unit, 201
+`main` (through PR #42) is merged and green. E2 Step 7 is implemented on
+`fix/daemon-stop-settlement`, unmerged, with the full local gate green (394 unit, 208
 integration, 33 recovery); Windows + Ubuntu CI is pending the PR.
 
-- **E2 Step 6 — coordinator linearization (this branch, closes D-9/D-10):** the Node adapter
+- **E2 Step 6 — coordinator linearization (merged, closes D-9/D-10):** the Node adapter
   now runs admitted operations, reducer transitions, and effects in one FIFO order (ADR 0009)
   with a separate executing/queued store-request set, per-attempt/recovery outcome maps,
   generation-keyed store handles, generation-tagged `lease-lost`, and generation-bound
   heartbeat callbacks. Heartbeat stop is completion-based in the pure model (`STOPPING` +
-  `heartbeat-stopped`/`heartbeat-stop-failed`; bounded walk now 314 states / 7,854
-  transitions). Repeated `shutdown` while `STOPPING` remains refused and the matrix now says
-  so. `coordinator-linearization.test.ts` (8 tests) forces dispatch/quiesce/recovery,
-  duplicate-attempt, recovery-correlation, late-open, heartbeat-stop-failure, repeated-shutdown,
-  and effect-gate-fault interleavings deterministically against the real ledger.
+  `heartbeat-stopped`/`heartbeat-stop-failed`; bounded walk 314 states / 7,854 transitions).
+  Repeated `shutdown` while `STOPPING` remains refused and the matrix now says so.
+  `coordinator-linearization.test.ts` forces dispatch/quiesce/recovery, duplicate-attempt,
+  recovery-correlation, late-open, heartbeat-stop-failure, repeated-shutdown, and
+  effect-gate-fault interleavings deterministically against the real ledger.
+- **E2 Step 7 — settlement/admission correctness during teardown (this branch):** admission
+  now distinguishes a pending heartbeat stop from hard resource teardown. `STOPPING`
+  settlement and degraded reads/settlement stay admitted while the store is `OPEN`, even when
+  the stop is pending or has failed. Only the settlement that drains the final outstanding
+  entry waits for shutdown teardown, so two sequential settlements cannot deadlock. Recovery
+  result semantics are pinned: a ledger recovery that committed before `resume`, `shutdown`,
+  or `close` reports its actual result, and cancellation does not synthesize a failure.
 
 The latest merged PRs:
 
+- **PR #42 (`daf4429`)** — E2 Step 6 coordinator linearization: FIFO turn/effect runtime,
+  generation-keyed outcomes, completion-based heartbeat stop, ADR 0009, D-9/D-10 closure, and
+  deterministic gated real-ledger race tests.
 - **PR #38 (`2afbd40`)** — corrective lifecycle rewrite: attempt/resource correlation,
   completion-based teardown, identity-based recovery, new admission matrix (107,520 cells)
   and a bounded state-space walk (294 states / 7,409 transitions).
@@ -102,7 +114,7 @@ The latest merged PRs:
   (ADR 0008), operator reads, full command-parity suite, ledger catalog corrections, and the
   integration-test 30s bound.
 
-Current verification counts on the Step 6 branch: **392 unit, 201 integration, 33 recovery**
+Current verification counts on the Step 7 branch: **394 unit, 208 integration, 33 recovery**
 — all green locally; CI green on Windows and Ubuntu for every merged PR.
 
 Behavioural notes future readers should not rediscover:
@@ -124,14 +136,24 @@ Behavioural notes future readers should not rediscover:
   stays `STOPPING` until an explicit close retries it.
 - Repeated `shutdown` while `STOPPING` returns `E_DAEMON_NOT_READY`; the first shutdown owns
   the drain (D-10 closed by contract correction).
+- A heartbeat stop is not hard teardown (Step 7): while the store is still `OPEN`, `STOPPING`
+  settlement and degraded reads/settlement remain admitted even if the stop is pending or
+  failed. Hard cleanup (store open/closing, listener bind/unbind, heartbeat start) still wins.
+- Only the settlement that drains the final outstanding entry waits for shutdown teardown;
+  a non-final settlement returns its own ledger result rather than deadlocking a sequential
+  client (Step 7).
+- Operator recovery reports the actual committed ledger operation (Step 7): if `resume`,
+  `shutdown`, or `close` removes local recovery state before the completion event, the caller
+  still receives that report; cancellation does not synthesize a failure.
 
 ## 5. Roadmap and what is next
 
 Phase plan (each step needs approval; one branch/PR per step):
 
-- **E2 — daemon coordinator lifecycle.** Steps 1–5 merged (#32–#41); Step 6 (coordinator
-  linearization, closing D-9/D-10) implemented on `feat/daemon-linearization`, awaiting
-  review/merge. Step 7 is **not yet scoped or approved** — ask before assuming any work.
+- **E2 — daemon coordinator lifecycle.** Steps 1–6 merged (#32–#42); Step 7 (settlement and
+  admission correctness during teardown) is implemented on `fix/daemon-stop-settlement`,
+  awaiting review/merge. No further E2 work is approved; E3 starts only after explicit
+  approval.
 - **E3 — local IPC transport** (named pipe on Windows, Unix socket POSIX; no TCP; 256 KiB
   framing; credentials). Listener cleanup correctness is already modeled; E3 is out of
   current scope.

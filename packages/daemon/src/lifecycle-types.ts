@@ -73,6 +73,12 @@ export interface CoordinatorContext {
   readonly recoveryInFlight: boolean;
   /** An open, close, bind, unbind, or heartbeat start is still unresolved. */
   readonly resourceCleanupInFlight: boolean;
+  /**
+   * The heartbeat timer is stopping but the store may still be open. A shutdown drain and
+   * a degraded coordinator both keep admits until settlement has drained; this is not the
+   * same as teardown of the store or listeners.
+   */
+  readonly heartbeatStopping: boolean;
 }
 
 /** How a coordinator reached its current state, for diagnostics only. */

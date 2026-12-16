@@ -1597,16 +1597,24 @@ class Coordinator {
     return this.runGuarded(async () => {
       const operationId = this.beginStoreOperation();
       try {
-        const result = await this.enqueue<CoordinatorResult<LedgerIntent>>(async () => {
+        const turn = await this.enqueue<{
+          readonly result: CoordinatorResult<LedgerIntent>;
+          readonly storeAttemptId: number | null;
+          readonly finalSettlement: boolean;
+        }>(async () => {
           const outstanding = this.hasOutstanding(intentId);
           const denied = this.deny(action, outstanding);
           if (denied) {
-            return denied;
+            return { result: denied, storeAttemptId: null, finalSettlement: false };
           }
           const attemptId = this.currentStoreAttemptId();
           const store = this.currentStore();
           if (store === null || attemptId === null) {
-            return refusal('E_DAEMON_NOT_READY');
+            return {
+              result: refusal('E_DAEMON_NOT_READY'),
+              storeAttemptId: null,
+              finalSettlement: false,
+            };
           }
           const beforeOk = await this.waitGate({
             kind: 'before-store-operation',
@@ -1615,7 +1623,11 @@ class Coordinator {
             attemptId,
           });
           if (!beforeOk) {
-            return this.invariantFailure();
+            return {
+              result: this.invariantFailure(),
+              storeAttemptId: null,
+              finalSettlement: false,
+            };
           }
           const result = await call(store);
           const afterOk = await this.waitGate({
@@ -1626,22 +1638,32 @@ class Coordinator {
           });
           if (result.ok) {
             this.transitionNow({ kind: 'dispatch-settled', intentId });
-            return afterOk ? result : this.invariantFailure();
+            // Only the settlement that drained the final outstanding entry can unblock
+            // shutdown completion. A non-final settlement returns its own ledger result;
+            // waiting for the full drain would deadlock a sequential client.
+            const finalSettlement =
+              this.state.lifecycle === 'STOPPING' && this.state.outstanding.length === 0;
+            return {
+              result: afterOk ? result : this.invariantFailure(),
+              storeAttemptId: attemptId,
+              finalSettlement,
+            };
           }
           this.observeLedgerFailure(attemptId, result.error, true);
-          return result;
+          return { result, storeAttemptId: attemptId, finalSettlement: false };
         });
-        if (result.ok && this.state.lifecycle === 'STOPPING') {
-          // Shutdown completion was initiated by this settlement. Wait outside the queue
-          // for its already-scheduled teardown so the caller observes the same terminal
-          // state the recursive pump used to publish before returning.
+        const storeAttemptId = turn.storeAttemptId;
+        if (turn.result.ok && turn.finalSettlement && storeAttemptId !== null) {
+          // Teardown was initiated by this final settlement. Wait outside the queue for its
+          // already-scheduled effects, but only for this store generation: an unrelated
+          // stale failure must not make the caller observe success while teardown is wedged.
           await this.waitFor(
-            () => this.state.lifecycle === 'STOPPED' || this.teardownFailures.size > 0,
+            () => this.state.lifecycle === 'STOPPED' || this.teardownFailures.has(storeAttemptId),
             undefined,
             false,
           );
         }
-        return result;
+        return turn.result;
       } finally {
         this.endStoreOperation(operationId);
       }
