@@ -5,9 +5,9 @@
  * the credential, decodes bounded NDJSON, enforces per-connection
  * backpressure, and hands each decoded message to a handler that answers with
  * a protocol response. Operation parsing, facade dispatch, and the global
- * mutation queue belong to later E3 steps; this module deliberately knows
- * nothing about the coordinator. The role comes from the listener the socket
- * arrived on, never from a frame.
+ * mutation queue live in the coordinator's dispatcher (E3.4); this module
+ * deliberately knows nothing about the coordinator. The role comes from the
+ * listener the socket arrived on, never from a frame.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -61,11 +61,25 @@ function extractRequestId(message: unknown): string {
 /**
  * Answers one decoded message. Implementations must echo the request `id` in
  * the response; returning another id makes the frame uncorrelatable and the
- * client will ignore it as late.
+ * client will ignore it as late. A handler that proves the frame is malformed
+ * may call `context.failSession` instead of returning an ordinary response;
+ * that latches the connection, exactly like a transport-level protocol
+ * failure. A handler invoked without a context (direct unit use) simply
+ * returns the bounded failure.
  */
+export interface DaemonIpcHandlerContext {
+  /**
+   * Writes this one bounded failure frame and closes the session. The
+   * handler's returned response is then discarded. Resolves once the frame
+   * has been handed to the socket (or the session is already closing).
+   */
+  failSession(response: DaemonIpcResponse): Promise<void>;
+}
+
 export type DaemonIpcRequestHandler = (
   message: unknown,
   role: DaemonIpcRole,
+  context?: DaemonIpcHandlerContext,
 ) => Promise<DaemonIpcResponse> | DaemonIpcResponse;
 
 export interface DaemonIpcConnectionSession {
@@ -325,18 +339,33 @@ export function serveDaemonIpcConnection(
         );
         return;
       }
-      let response: DaemonIpcResponse;
+      // A handler may prove the frame malformed and ask for the latched
+      // session-failure path. The flag is set synchronously by failSession, so
+      // an ordinary response can never follow the failure frame.
+      let sessionFailed = false;
+      const didFailSession = (): boolean => sessionFailed;
+      const context: DaemonIpcHandlerContext = {
+        failSession: async (failure) => {
+          sessionFailed = true;
+          await failConnection(failure);
+        },
+      };
+      let response: DaemonIpcResponse | null = null;
       try {
-        response = await options.handler(message, options.role);
+        response = await options.handler(message, options.role, context);
       } catch {
-        response = daemonIpcFailureResponse(extractRequestId(message), {
-          code: 'E_DAEMON_INVARIANT',
-          message: 'an internal invariant was violated',
-          details: {},
-          agentActions: ['operator-action'],
-        });
+        if (!didFailSession()) {
+          response = daemonIpcFailureResponse(extractRequestId(message), {
+            code: 'E_DAEMON_INVARIANT',
+            message: 'an internal invariant was violated',
+            details: {},
+            agentActions: ['operator-action'],
+          });
+        }
       }
-      await writeFrame(response);
+      if (!closing && !didFailSession() && response !== null) {
+        await writeFrame(response);
+      }
     } finally {
       inFlight -= 1;
       // Capacity just freed: move retained frames into the queue before
