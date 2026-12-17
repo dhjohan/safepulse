@@ -59,6 +59,15 @@ const rawSockets: Socket[] = [];
 const directories: string[] = [];
 const rawServers: Server[] = [];
 
+/**
+ * Assertions on a probed endpoint must not inherit the production probe's
+ * 250 ms connect bound: it exists to fail a pre-bind stale check fast, and on a
+ * loaded CI runner it can expire before the kernel completes a perfectly good
+ * connect, yielding 'inconclusive' instead of the expected verdict. The budget
+ * below keeps the assertions deterministic without weakening what they prove.
+ */
+const PROBE_OPTIONS = { connectTimeoutMs: 5_000 } as const;
+
 afterEach(async () => {
   for (const client of clients.splice(0)) {
     await client.close();
@@ -378,7 +387,7 @@ describe('IPC transport round-trip', () => {
         runtimeDir: setup.runtimeDir,
       }),
     );
-    expect(await probeDaemonIpcEndpoint(operatorEndpoint)).toBe('absent');
+    expect(await probeDaemonIpcEndpoint(operatorEndpoint, PROBE_OPTIONS)).toBe('absent');
   });
 });
 
@@ -840,7 +849,7 @@ describe('IPC listener lifecycle', () => {
     listenerSets.push(set);
     const listenResult = await set.listen();
     expect(errorCode(listenResult)).toBe('E_DAEMON_ALREADY_RUNNING');
-    expect(await probeDaemonIpcEndpoint(agentEndpoint)).toBe('absent');
+    expect(await probeDaemonIpcEndpoint(agentEndpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
   test.skipIf(process.platform === 'win32')(
@@ -887,7 +896,7 @@ describe('IPC listener lifecycle', () => {
       child.kill('SIGKILL');
       await exited;
       expect(existsSync(agentEndpoint.path)).toBe(true);
-      expect(await probeDaemonIpcEndpoint(agentEndpoint)).toBe('stale');
+      expect(await probeDaemonIpcEndpoint(agentEndpoint, PROBE_OPTIONS)).toBe('stale');
 
       const agentCredential = generateDaemonIpcCredential();
       const set = unwrap(

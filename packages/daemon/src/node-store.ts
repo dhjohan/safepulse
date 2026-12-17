@@ -72,6 +72,7 @@ import {
 } from './lifecycle-model.js';
 import type { DaemonStatus } from './index.js';
 import type { DaemonIpcCredentials } from './node-ipc-credentials.js';
+import { createDaemonIpcDispatcher } from './node-ipc-dispatcher.js';
 import {
   createDaemonIpcListenerSet,
   type DaemonIpcCleanupOps,
@@ -79,7 +80,6 @@ import {
   type DaemonIpcRequestHandler,
 } from './node-ipc-server.js';
 import type { DaemonIpcTimerScheduler } from './node-ipc-timers.js';
-import { daemonIpcFailureResponse, isDaemonIpcRequestId } from './protocol.js';
 
 /**
  * A deterministic suspension point used to test coordinator interleavings against the real
@@ -150,7 +150,7 @@ export interface DaemonIpcOptions {
   readonly probeConnect?: (path: string) => Socket;
   /** Test seam: replaces the filesystem operations performed during teardown. */
   readonly cleanupOps?: DaemonIpcCleanupOps;
-  /** Test seam: timer scheduler for handshake deadlines. */
+  /** Test seam: timer scheduler for IPC deadlines (handshake and operation timeout). */
   readonly scheduler?: DaemonIpcTimerScheduler;
 }
 
@@ -201,36 +201,21 @@ function invariantError(message: string): CoordinatorError {
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /**
- * E3.3 binder stub: listeners are real, but the dispatcher (E3.4) does not
- * exist yet. Every request receives a protocol-valid failure carrying the
- * request id and `E_DAEMON_NOT_READY` - the coordinator is not dispatching -
- * so nothing hangs and nothing is silently refused without a frame.
+ * Builds an IPC listener set from its configuration and the coordinator's one
+ * dispatcher. Nothing is bound here; binding is the model's `bind-listeners`
+ * effect. Each attempt gets its own set because a closed listener set cannot
+ * be re-listened, but every set receives the same handler so mutation
+ * accounting survives reacquisition.
  */
-const notReadyIpcHandler: DaemonIpcRequestHandler = (message) => {
-  const id = isRecord(message) && isDaemonIpcRequestId(message['id']) ? message['id'] : 'unknown';
-  return daemonIpcFailureResponse(id, {
-    code: 'E_DAEMON_NOT_READY',
-    message: REFUSAL_MESSAGES.E_DAEMON_NOT_READY,
-    details: {},
-    agentActions: ['operator-action'],
-  });
-};
-
-/**
- * Builds an IPC listener set from its configuration. Nothing is bound here;
- * binding is the model's `bind-listeners` effect. Each attempt gets its own
- * set because a closed listener set cannot be re-listened.
- */
-function buildIpcListenerSet(ipc: DaemonIpcOptions): DaemonResult<DaemonIpcListenerSet> {
+function buildIpcListenerSet(
+  ipc: DaemonIpcOptions,
+  handler: DaemonIpcRequestHandler,
+): DaemonResult<DaemonIpcListenerSet> {
   return createDaemonIpcListenerSet({
     instance: ipc.instance,
     credentials: ipc.credentials,
-    handler: notReadyIpcHandler,
+    handler,
     ...(ipc.runtimeDir === undefined ? {} : { runtimeDir: ipc.runtimeDir }),
     ...(ipc.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: ipc.handshakeTimeoutMs }),
     ...(ipc.probeConnect === undefined ? {} : { probeConnect: ipc.probeConnect }),
@@ -397,19 +382,7 @@ export function createCoordinator(options: DaemonOptions): DaemonResult<DaemonCo
   if (!validated.ok) {
     return validated;
   }
-  // An IPC configuration is validated eagerly here - instance, credential
-  // lengths, and endpoint resolution - so a rejected configuration cannot
-  // leave a database opened or a lease being renewed. The built set is the
-  // first attempt's listener set; nothing is bound at creation.
-  let initialListenerSet: DaemonIpcListenerSet | null = null;
-  if (options.ipc !== undefined) {
-    const built = buildIpcListenerSet(options.ipc);
-    if (!built.ok) {
-      return built;
-    }
-    initialListenerSet = built.value;
-  }
-  const coordinator = new Coordinator(options, initialListenerSet);
+  const coordinator = new Coordinator(options);
   const agent: AgentCoordinator = {
     status: () => coordinator.status(),
     heartbeat: () => coordinator.heartbeat(),
@@ -444,6 +417,24 @@ export function createCoordinator(options: DaemonOptions): DaemonResult<DaemonCo
     inspectIntegrity: () => coordinator.inspectIntegrity(),
     describe: () => coordinator.describe(),
   };
+  if (options.ipc !== undefined) {
+    // One dispatcher per coordinator, built from the real facades and shared
+    // by every listener set. An IPC configuration is still validated eagerly
+    // here - instance, credential lengths, and endpoint resolution - so a
+    // rejected configuration cannot leave a database opened or a lease being
+    // renewed. The built set is the first attempt's listener set; nothing is
+    // bound at creation.
+    const handler = createDaemonIpcDispatcher({
+      agent,
+      operator,
+      ...(options.ipc.scheduler === undefined ? {} : { scheduler: options.ipc.scheduler }),
+    });
+    const built = buildIpcListenerSet(options.ipc, handler);
+    if (!built.ok) {
+      return built;
+    }
+    coordinator.attachIpc(handler, built.value);
+  }
   return daemonOk({
     agent,
     operator,
@@ -482,6 +473,18 @@ function createDefaultScheduler(): HeartbeatScheduler {
 }
 
 /**
+ * The IPC wiring a coordinator carries once created: its one dispatcher and
+ * the listener configuration that every attempt's set is built from. The
+ * handler is the same across sets, so mutation accounting is coordinator-wide.
+ */
+interface CoordinatorIpc {
+  readonly handler: DaemonIpcRequestHandler;
+  readonly options: DaemonIpcOptions;
+  /** The first attempt's listener set, built and validated at creation. */
+  pendingListenerSet: DaemonIpcListenerSet | null;
+}
+
+/**
  * The stateful half of the node adapter: owns the mutable coordinator state, the store
  * handle, and the effect pump. All external methods fail closed: an unexpected throw is
  * reported as `E_DAEMON_INVARIANT`, never as success, and never as a silent no-op.
@@ -497,8 +500,8 @@ class Coordinator {
   private readonly scheduler: HeartbeatScheduler;
   private readonly effectGate: DaemonEffectGate | undefined;
   private readonly ipcOptions: DaemonIpcOptions | undefined;
-  /** The first attempt's listener set, built and validated at creation; null without IPC config. */
-  private pendingListenerSet: DaemonIpcListenerSet | null;
+  /** Wired once at creation when IPC is configured; null otherwise. */
+  private ipc: CoordinatorIpc | null = null;
   /** Listener sets by the attempt that bound them. A set is removed only when its unbind is confirmed. */
   private readonly listenerSetsByAttempt = new Map<number, DaemonIpcListenerSet>();
 
@@ -524,7 +527,7 @@ class Coordinator {
   /** Bumped every time an abandoned drain is signalled; waiters snapshot it at registration. */
   private abandonGeneration = 0;
 
-  constructor(options: DaemonOptions, initialListenerSet: DaemonIpcListenerSet | null) {
+  constructor(options: DaemonOptions) {
     this.databasePath = options.databasePath;
     // exactOptionalPropertyTypes-safe: omit the key entirely when no owner is pinned.
     this.ownerId = options.ownerId;
@@ -535,7 +538,18 @@ class Coordinator {
     this.scheduler = options.scheduler ?? createDefaultScheduler();
     this.effectGate = options.effectGate;
     this.ipcOptions = options.ipc;
-    this.pendingListenerSet = initialListenerSet;
+  }
+
+  /**
+   * Wires the coordinator's one dispatcher and the listener set validated at
+   * creation. Called once by `createCoordinator` before the value is
+   * returned, so startup can never observe a half-wired IPC configuration.
+   */
+  attachIpc(handler: DaemonIpcRequestHandler, initialListenerSet: DaemonIpcListenerSet): void {
+    if (this.ipcOptions === undefined) {
+      return;
+    }
+    this.ipc = { handler, options: this.ipcOptions, pendingListenerSet: initialListenerSet };
   }
 
   status(): DaemonStatus {
@@ -989,7 +1003,8 @@ class Coordinator {
         return;
       }
       case 'bind-listeners': {
-        if (this.ipcOptions === undefined) {
+        const ipc = this.ipc;
+        if (ipc === null) {
           // Without an IPC configuration the listeners remain the explicit
           // no-op they were through E2, so readiness keeps the same ordering.
           const afterOk = await this.waitGate({ kind: 'after-effect', effect });
@@ -1001,11 +1016,12 @@ class Coordinator {
         }
         // The first attempt uses the set built and validated at creation;
         // later attempts (reacquisition) get a fresh set, because a closed
-        // listener set cannot be re-listened.
-        let set = this.pendingListenerSet;
-        this.pendingListenerSet = null;
+        // listener set cannot be re-listened. Every set shares the
+        // coordinator's one dispatcher, so mutation accounting survives.
+        let set = ipc.pendingListenerSet;
+        ipc.pendingListenerSet = null;
         if (set === null) {
-          const built = buildIpcListenerSet(this.ipcOptions);
+          const built = buildIpcListenerSet(ipc.options, ipc.handler);
           if (!built.ok) {
             this.recordAttemptFailure(effect.attemptId, built.error);
             this.scheduleEvent({ kind: 'listeners-bind-failed', attemptId: effect.attemptId });

@@ -280,9 +280,27 @@ synchronous. Each attempt binds its own listener set because a closed set cannot
 re-listened, and reacquisition unbinds the old set before the replacement opens. A failed
 unbind is completion-based like the store and heartbeat (see resource completion above):
 `STOPPED` is never published over a listener whose unbind failed, and only an explicit later
-close retries it. Until the dispatcher exists (E3.4), bound listeners answer every request
-with `E_DAEMON_NOT_READY` and the request id; they never hang and never silently refuse.
-Without an IPC configuration, step 5 remains the explicit no-op it was through E2.
+close retries it.
+
+E3.4 makes the bound listeners answer. One dispatcher is created per coordinator and shared
+by every listener set, including the set bound after a reacquisition, so the unresolved-mutation
+budget is coordinator-wide rather than per listener. The dispatcher routes each validated
+request to exactly one facade method and adds no second execution queue: the coordinator's
+FIFO remains the only ordering and admission point, and a mutation admitted by the dispatcher
+is admitted to that FIFO as an ordinary facade call. Before invocation, a mutation reserves
+one of the 128 unresolved-mutation slots (the executing mutation included); the slot is held
+until the facade operation actually settles - a client timeout, a server operation deadline, a
+disconnect, or a listener close does not release it - and released exactly once. Safe reads
+consume no slot. When the budget is exhausted the request is refused before invocation with
+`E_DAEMON_OVERLOADED` carrying `details: { "retryable": "false" }` and no agent actions; an
+overload refusal never authorizes a retry. If an operation is still pending when the
+maximum-operation-duration deadline (5 minutes) expires, the server answers `UNKNOWN` with
+`E_DAEMON_OUTCOME_UNKNOWN`; the operation is not cancelled, no slot is released, no second
+response is ever written for the request, and the late settlement only frees the slot.
+Parser-produced `E_DAEMON_PROTOCOL` failures are session failures: one bounded frame, the
+connection latches closed, and no later request on that connection is dispatched. Ordinary
+refusals (overload, admission, ledger conflicts) are per-request responses and never close a
+session. Without an IPC configuration, step 5 remains the explicit no-op it was through E2.
 
 ## Ownership
 
@@ -353,7 +371,11 @@ after which the server closes the connection.
 Any session failure latches the connection: once a protocol or authentication failure has
 written its single bounded failure frame, the session decodes no further frames and starts
 no new handler invocation, even for requests already decoded and queued when the failure
-occurred. Operations already running are not cancelled; their responses may be lost with
+occurred. This covers protocol failures detected by the transport (framing, handshake) and
+parser-produced `E_DAEMON_PROTOCOL` failures reported by the dispatcher: both take the same
+latched path, and in both cases the one bounded frame is the only frame the connection ever
+receives for that failure. Ordinary refusals are not session failures and never close the
+session. Operations already running are not cancelled; their responses may be lost with
 the closed connection, which clients treat as unknown outcome.
 
 An unauthenticated connection that does not complete its handshake within the contract's
@@ -435,11 +457,18 @@ operations, and host-only `start`/`close` return `E_DAEMON_OPERATION_NOT_FOUND` 
 nothing. Overload classification is fixed by operation: `getIntent`, `listClaims`, `status`,
 `evaluateIntentCollision`, `inspectIntegrity`, and `describe` are safe reads; every other
 callable IPC operation, including `heartbeat` and lifecycle controls, is a mutation for queue
-accounting. Only safe reads may return retryable overload, and only before invocation.
+accounting. A mutation refused because the unresolved-mutation budget is exhausted is
+refused before invocation with `E_DAEMON_OVERLOADED` and `retryable: "false"`; it never
+authorizes a retry. Safe reads are never refused for want of a mutation slot. Every mutation
+is admitted to the coordinator's single FIFO in dispatch order, and only its settlement
+releases its slot, whenever that happens.
 
 ### Timeouts and retries
 
-A timeout means the outcome is unknown:
+When the server has been waiting on an operation for the maximum operation duration (5
+minutes), it answers `outcome: "UNKNOWN"` with `E_DAEMON_OUTCOME_UNKNOWN`; the operation is
+not cancelled, no unresolved-mutation slot is released, and a late settlement writes no
+second response. A timeout means the outcome is unknown:
 
 - the operation is not cancelled;
 - nothing is rolled back by assumption;
@@ -503,8 +532,9 @@ Argument encoding is operation-specific and strict at every nesting level:
 either `{}` or `{ "timeoutMs": <positive safe integer> }`. Nested intent, evidence,
 resolution, and retry-authorization objects use the same validation as the in-process
 contract. E3.2 adds the Node transport primitives (framing, credential files, endpoint
-binding, connection sessions, client) without a dispatcher; mapping validated frames onto
-facades remains a later E3 step.
+binding, connection sessions, client). E3.4 adds the coordinator-scoped dispatcher: validated
+frames are routed to the facade selected by the listener's role, and no other dispatch path
+exists.
 
 ## Admission matrix
 

@@ -1,11 +1,12 @@
 /**
- * `@safepulse/daemon/node-ipc` — Node IPC transport primitives (E3.2).
+ * `@safepulse/daemon/node-ipc` — Node IPC transport primitives (E3.2+).
  *
  * This entrypoint owns sockets, credential files, endpoint binding, framing,
- * and the client connection. It does not dispatch operations onto a
- * coordinator and does not bind listeners into the lifecycle model; those
- * integrations are E3.3 and E3.4. Nothing here is reachable from the pure
- * root export.
+ * and the client connection. Dispatching validated operations onto the
+ * coordinator and binding listeners into its lifecycle live in the Node store
+ * adapter, which reaches these primitives through this module's internal
+ * exports; neither is re-exported here. Nothing here is reachable from the
+ * pure root export.
  */
 
 export {
@@ -51,6 +52,7 @@ export {
   type DaemonIpcCleanupOps,
   type DaemonIpcConnectionOptions,
   type DaemonIpcConnectionSession,
+  type DaemonIpcHandlerContext,
   type DaemonIpcListenerSet,
   type DaemonIpcListenerSetOptions,
   type DaemonIpcRequestHandler,
