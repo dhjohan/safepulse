@@ -15,6 +15,8 @@
  *    this adapter executes.
  */
 
+import type { Socket } from 'node:net';
+
 import {
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   DEFAULT_OWNERSHIP_TTL_MS,
@@ -69,6 +71,15 @@ import {
   type DaemonEvent,
 } from './lifecycle-model.js';
 import type { DaemonStatus } from './index.js';
+import type { DaemonIpcCredentials } from './node-ipc-credentials.js';
+import {
+  createDaemonIpcListenerSet,
+  type DaemonIpcCleanupOps,
+  type DaemonIpcListenerSet,
+  type DaemonIpcRequestHandler,
+} from './node-ipc-server.js';
+import type { DaemonIpcTimerScheduler } from './node-ipc-timers.js';
+import { daemonIpcFailureResponse, isDaemonIpcRequestId } from './protocol.js';
 
 /**
  * A deterministic suspension point used to test coordinator interleavings against the real
@@ -111,6 +122,36 @@ export interface DaemonOptions {
   readonly scheduler?: HeartbeatScheduler;
   /** Optional deterministic suspension seam for race tests; never changes an outcome silently. */
   readonly effectGate?: DaemonEffectGate;
+  /**
+   * IPC transport configuration. Credentials must already be loaded (the
+   * contract validates them before the coordinator or database is created);
+   * the factory stays synchronous. Omitted means no listeners: the bind effect
+   * remains the explicit no-op it was through E2.
+   */
+  readonly ipc?: DaemonIpcOptions;
+}
+
+/**
+ * The IPC listener configuration for a coordinator. Construction of the
+ * listener set is validated eagerly by `createCoordinator`; binding happens
+ * only as the model's `bind-listeners` effect, after recovery and before the
+ * heartbeat (the contract's startup ordering).
+ */
+export interface DaemonIpcOptions {
+  /** Instance selector; 1–48 characters, carried in endpoint names, no authority. */
+  readonly instance: string;
+  /** Owner-only runtime directory; required on POSIX, ignored on Windows. */
+  readonly runtimeDir?: string;
+  /** Already-loaded role credentials; a missing operator credential yields no operator listener. */
+  readonly credentials: DaemonIpcCredentials;
+  /** Maximum wait for a connection's handshake frame; defaults to the contract limit. */
+  readonly handshakeTimeoutMs?: number;
+  /** Test seam: replaces the socket factory used while probing endpoints. */
+  readonly probeConnect?: (path: string) => Socket;
+  /** Test seam: replaces the filesystem operations performed during teardown. */
+  readonly cleanupOps?: DaemonIpcCleanupOps;
+  /** Test seam: timer scheduler for handshake deadlines. */
+  readonly scheduler?: DaemonIpcTimerScheduler;
 }
 
 /** Renewal scheduling, owned by the daemon rather than by the ledger. */
@@ -158,6 +199,44 @@ function invariantError(message: string): CoordinatorError {
     details: {},
     agentActions: ['operator-action'],
   };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * E3.3 binder stub: listeners are real, but the dispatcher (E3.4) does not
+ * exist yet. Every request receives a protocol-valid failure carrying the
+ * request id and `E_DAEMON_NOT_READY` - the coordinator is not dispatching -
+ * so nothing hangs and nothing is silently refused without a frame.
+ */
+const notReadyIpcHandler: DaemonIpcRequestHandler = (message) => {
+  const id = isRecord(message) && isDaemonIpcRequestId(message['id']) ? message['id'] : 'unknown';
+  return daemonIpcFailureResponse(id, {
+    code: 'E_DAEMON_NOT_READY',
+    message: REFUSAL_MESSAGES.E_DAEMON_NOT_READY,
+    details: {},
+    agentActions: ['operator-action'],
+  });
+};
+
+/**
+ * Builds an IPC listener set from its configuration. Nothing is bound here;
+ * binding is the model's `bind-listeners` effect. Each attempt gets its own
+ * set because a closed listener set cannot be re-listened.
+ */
+function buildIpcListenerSet(ipc: DaemonIpcOptions): DaemonResult<DaemonIpcListenerSet> {
+  return createDaemonIpcListenerSet({
+    instance: ipc.instance,
+    credentials: ipc.credentials,
+    handler: notReadyIpcHandler,
+    ...(ipc.runtimeDir === undefined ? {} : { runtimeDir: ipc.runtimeDir }),
+    ...(ipc.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: ipc.handshakeTimeoutMs }),
+    ...(ipc.probeConnect === undefined ? {} : { probeConnect: ipc.probeConnect }),
+    ...(ipc.cleanupOps === undefined ? {} : { cleanupOps: ipc.cleanupOps }),
+    ...(ipc.scheduler === undefined ? {} : { scheduler: ipc.scheduler }),
+  });
 }
 
 /**
@@ -318,7 +397,19 @@ export function createCoordinator(options: DaemonOptions): DaemonResult<DaemonCo
   if (!validated.ok) {
     return validated;
   }
-  const coordinator = new Coordinator(options);
+  // An IPC configuration is validated eagerly here - instance, credential
+  // lengths, and endpoint resolution - so a rejected configuration cannot
+  // leave a database opened or a lease being renewed. The built set is the
+  // first attempt's listener set; nothing is bound at creation.
+  let initialListenerSet: DaemonIpcListenerSet | null = null;
+  if (options.ipc !== undefined) {
+    const built = buildIpcListenerSet(options.ipc);
+    if (!built.ok) {
+      return built;
+    }
+    initialListenerSet = built.value;
+  }
+  const coordinator = new Coordinator(options, initialListenerSet);
   const agent: AgentCoordinator = {
     status: () => coordinator.status(),
     heartbeat: () => coordinator.heartbeat(),
@@ -405,6 +496,11 @@ class Coordinator {
   private readonly now: () => number;
   private readonly scheduler: HeartbeatScheduler;
   private readonly effectGate: DaemonEffectGate | undefined;
+  private readonly ipcOptions: DaemonIpcOptions | undefined;
+  /** The first attempt's listener set, built and validated at creation; null without IPC config. */
+  private pendingListenerSet: DaemonIpcListenerSet | null;
+  /** Listener sets by the attempt that bound them. A set is removed only when its unbind is confirmed. */
+  private readonly listenerSetsByAttempt = new Map<number, DaemonIpcListenerSet>();
 
   /** FIFO linearization tail. It never rejects; callers receive their own result. */
   private tail: Promise<void> = Promise.resolve();
@@ -428,7 +524,7 @@ class Coordinator {
   /** Bumped every time an abandoned drain is signalled; waiters snapshot it at registration. */
   private abandonGeneration = 0;
 
-  constructor(options: DaemonOptions) {
+  constructor(options: DaemonOptions, initialListenerSet: DaemonIpcListenerSet | null) {
     this.databasePath = options.databasePath;
     // exactOptionalPropertyTypes-safe: omit the key entirely when no owner is pinned.
     this.ownerId = options.ownerId;
@@ -438,6 +534,8 @@ class Coordinator {
     this.now = options.nowMs ?? (() => Date.now());
     this.scheduler = options.scheduler ?? createDefaultScheduler();
     this.effectGate = options.effectGate;
+    this.ipcOptions = options.ipc;
+    this.pendingListenerSet = initialListenerSet;
   }
 
   status(): DaemonStatus {
@@ -578,6 +676,19 @@ class Coordinator {
     if ('recoveryId' in effect) {
       this.recoveryOutcomes.set(effect.recoveryId, { ok: false, error });
     }
+  }
+
+  /**
+   * Records a failed listener unbind under the same key `close()` waits on, so
+   * the caller observes the failure instead of waiting for a completion the
+   * model will not produce. A late bind or a retried unbind can carry an older
+   * attempt id than the current store/attempt; the teardown slot must follow
+   * the caller's key, not the effect's. Waiters are notified synchronously
+   * because a later successful store close clears the slot before its event runs.
+   */
+  private recordUnbindFailure(failure: CoordinatorError): void {
+    this.teardownFailures.set(this.currentStoreAttemptId() ?? 0, failure);
+    this.notifyWaiters();
   }
 
   private syncActiveStore(): void {
@@ -878,20 +989,103 @@ class Coordinator {
         return;
       }
       case 'bind-listeners': {
-        // In E2 there are no listeners; the bind is an explicit no-op that still completes,
-        // so readiness follows the same ordering it will in E3 with a real bind.
+        if (this.ipcOptions === undefined) {
+          // Without an IPC configuration the listeners remain the explicit
+          // no-op they were through E2, so readiness keeps the same ordering.
+          const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+          this.scheduleEvent({
+            kind: afterOk ? 'listeners-bound' : 'listeners-bind-failed',
+            attemptId: effect.attemptId,
+          });
+          return;
+        }
+        // The first attempt uses the set built and validated at creation;
+        // later attempts (reacquisition) get a fresh set, because a closed
+        // listener set cannot be re-listened.
+        let set = this.pendingListenerSet;
+        this.pendingListenerSet = null;
+        if (set === null) {
+          const built = buildIpcListenerSet(this.ipcOptions);
+          if (!built.ok) {
+            this.recordAttemptFailure(effect.attemptId, built.error);
+            this.scheduleEvent({ kind: 'listeners-bind-failed', attemptId: effect.attemptId });
+            return;
+          }
+          set = built.value;
+        }
+        this.listenerSetsByAttempt.set(effect.attemptId, set);
+        const result = await set.listen();
         const afterOk = await this.waitGate({ kind: 'after-effect', effect });
-        this.scheduleEvent({
-          kind: afterOk ? 'listeners-bound' : 'listeners-bind-failed',
-          attemptId: effect.attemptId,
-        });
+        if (!result.ok) {
+          // listen() rolled back every partial bind; this attempt's set is dead.
+          this.listenerSetsByAttempt.delete(effect.attemptId);
+          this.recordAttemptFailure(effect.attemptId, result.error);
+          this.scheduleEvent({ kind: 'listeners-bind-failed', attemptId: effect.attemptId });
+          return;
+        }
+        if (!afterOk) {
+          // The host gate faulted after a real bind. Close that exact set before
+          // reporting a definitive bind failure. A close that also fails leaves a
+          // residual bound listener the model no longer tracks: the gate is a test
+          // seam and this is a documented double-fault limit, not a reported
+          // success - the bind failure below is the outcome being reported, and
+          // the cleanup failure is still recorded rather than swallowed.
+          this.recordAttemptFailure(
+            effect.attemptId,
+            invariantError('the effect gate failed after binding the IPC listeners'),
+          );
+          try {
+            const closed = await set.close();
+            if (!closed.ok) {
+              this.teardownFailures.set(effect.attemptId, closed.error);
+            }
+          } catch {
+            this.teardownFailures.set(
+              effect.attemptId,
+              invariantError('the failed bind cleanup threw unexpectedly'),
+            );
+          }
+          this.listenerSetsByAttempt.delete(effect.attemptId);
+          this.scheduleEvent({ kind: 'listeners-bind-failed', attemptId: effect.attemptId });
+          return;
+        }
+        this.scheduleEvent({ kind: 'listeners-bound', attemptId: effect.attemptId });
         return;
       }
-      case 'unbind-listeners':
-        // Nothing is bound in E2; the unbind completes trivially.
-        await this.waitGate({ kind: 'after-effect', effect });
-        this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
+      case 'unbind-listeners': {
+        const set = this.listenerSetsByAttempt.get(effect.attemptId);
+        if (set === undefined) {
+          // Nothing is bound for this attempt (a bind that never happened, or
+          // one already confirmed gone). The gate still governs the report: a
+          // faulted after-effect must not be turned into a completed unbind.
+          const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+          if (afterOk) {
+            this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
+            return;
+          }
+          this.recordUnbindFailure(
+            invariantError('the effect gate failed after unbinding the IPC listeners'),
+          );
+          this.scheduleEvent({ kind: 'listeners-unbind-failed', attemptId: effect.attemptId });
+          return;
+        }
+        const result = await set.close();
+        const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+        if (result.ok && afterOk) {
+          this.listenerSetsByAttempt.delete(effect.attemptId);
+          this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
+          return;
+        }
+        // The listener may still be bound. Report the failure so the model
+        // keeps the resource pending; only an explicit later close retries it
+        // (the same discipline as a failed store close or heartbeat stop).
+        const failure = result.ok
+          ? invariantError('the effect gate failed after unbinding the IPC listeners')
+          : result.error;
+        this.recordUnbindFailure(failure);
+        this.scheduleEvent({ kind: 'listeners-unbind-failed', attemptId: effect.attemptId });
         return;
+      }
       case 'start-heartbeat': {
         let failure: CoordinatorError | null = null;
         try {
@@ -976,7 +1170,12 @@ class Coordinator {
         this.scheduleEvent({ kind: 'listeners-bind-failed', attemptId: effect.attemptId });
         return;
       case 'unbind-listeners':
-        this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
+        // The unbind never ran: report the failure and record it under the
+        // caller's teardown key, never a completed unbind over a listener that
+        // may still be bound. The notification is synchronous because a later
+        // successful store close clears this slot before the event job runs.
+        this.recordUnbindFailure(failure);
+        this.scheduleEvent({ kind: 'listeners-unbind-failed', attemptId: effect.attemptId });
         return;
       case 'start-heartbeat':
         this.recordAttemptFailure(effect.attemptId, failure);

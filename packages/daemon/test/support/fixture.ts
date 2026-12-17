@@ -21,6 +21,7 @@ import {
   type DaemonCoordinator,
   type DaemonEffectGate,
   type DaemonGatePoint,
+  type DaemonIpcOptions,
   type HeartbeatScheduler,
   type OperatorCoordinator,
 } from '@safepulse/daemon/node';
@@ -238,6 +239,8 @@ export interface FixtureOptions {
   readonly ownerId?: string;
   readonly quiescenceTimeoutMs?: number;
   readonly heartbeatIntervalMs?: number;
+  /** IPC transport configuration for the fixture's coordinator (E3.3 binder). */
+  readonly ipc?: DaemonIpcOptions;
 }
 
 export interface DaemonFixture {
@@ -278,6 +281,7 @@ export function createDaemonFixture(options: FixtureOptions = {}): DaemonFixture
     ...(options.heartbeatIntervalMs === undefined
       ? {}
       : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
+    ...(options.ipc === undefined ? {} : { ipc: options.ipc }),
     nowMs: () => clock.now(),
     scheduler,
     effectGate: gate,

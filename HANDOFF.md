@@ -1,15 +1,14 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-16, after the E3.2 corrective pass (re-audit findings fixed) and
-the post-#44 merge resolution on `feat/daemon-ipc-transport`; the full local gate is green
-and CI must pass on the merge commit before merge.
+**Last updated:** 2026-12-16, after E3.3 (coordinator IPC binder) was implemented on
+`feat/daemon-ipc-binder`, stacked on `main` through E3.2; the full local gate is green and CI
+must pass on the PR before merge.
 
-**Merged `main` tip:** `3b9720c` (PR #44, E3.1 squash-merged). PR #44's branch
-`feat/daemon-ipc-protocol` still exists remotely and is stale; PR #45 (E3.2 + corrective
-pass) is retargeted to `main` and carries a merge commit reconciling the squashed E3.1 with
-the branch's identical E3.1 content.
-**Active branch:** `feat/daemon-ipc-transport` — `main` (through E3.1) + E3.2. Do not start
-new feature work from `main` without a fresh branch per task.
+**Merged `main` tip:** `371eb15` (PR #45, E3.2 + corrective pass, on top of `3b9720c` /
+PR #44 E3.1). The stale remote branch `feat/daemon-ipc-protocol` (PR #44's base) still
+exists and can be deleted.
+**Active branch:** `feat/daemon-ipc-binder` — `main` (through E3.2) + E3.3. Do not start new
+feature work from `main` without a fresh branch per task.
 
 > This file was fully rewritten at the daemon-lifecycle handoff. The pre-daemon history is
 > compressed into "Merged history"; the per-PR detail lives in git log and
@@ -36,19 +35,19 @@ Core invariants (never violate, never "fix" by loosening):
 
 ## 2. Package layout
 
-| Package                  | Export surface                                   | Role                                                                                                                                                                                                                                                                      |
-| :----------------------- | :----------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@safepulse/schema`      | `.` (pure)                                       | Frozen intent records, state machine, evidence, errors, JSON Schema. No Node I/O/time/random/network/process/fs/env in `src`. Generated contracts in `packages/schema/contracts` — never hand-edit; regenerate with `pnpm --filter @safepulse/schema contracts:generate`. |
-| `@safepulse/fingerprint` | `.` (pure) + `./node` (only Node digest adapter) | Canonicalization (RFC 8785), redaction, classification, salted-HMAC equality. Machine salt is **injected by callers**, never read from env/fs inside the package.                                                                                                         |
-| `@safepulse/ledger`      | `.` (pure contract) + `./node` (better-sqlite3)  | Durable SQLite WAL intent ledger: storage, exclusive ownership + fencing (`process_key`, schema v5), integrity, retention/tombstones, migrations v1–v5 (frozen, SHA-256 guarded), crash-window recovery.                                                                  |
-| `@safepulse/daemon`      | `.` (pure) + `./node` + `./node-ipc`             | Coordinator lifecycle state machine (pure reducer), outstanding-dispatch set, pure IPC protocol v1, Node store facade, standalone Node IPC transport (framing/credentials/endpoints/client/listener set). **No coordinator binder or dispatcher yet** — E3.3/E3.4.        |
-| `@safepulse/core`        | `.`                                              | Vestigial (finding D-6); do not build on it.                                                                                                                                                                                                                              |
+| Package                  | Export surface                                   | Role                                                                                                                                                                                                                                                                         |
+| :----------------------- | :----------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@safepulse/schema`      | `.` (pure)                                       | Frozen intent records, state machine, evidence, errors, JSON Schema. No Node I/O/time/random/network/process/fs/env in `src`. Generated contracts in `packages/schema/contracts` — never hand-edit; regenerate with `pnpm --filter @safepulse/schema contracts:generate`.    |
+| `@safepulse/fingerprint` | `.` (pure) + `./node` (only Node digest adapter) | Canonicalization (RFC 8785), redaction, classification, salted-HMAC equality. Machine salt is **injected by callers**, never read from env/fs inside the package.                                                                                                            |
+| `@safepulse/ledger`      | `.` (pure contract) + `./node` (better-sqlite3)  | Durable SQLite WAL intent ledger: storage, exclusive ownership + fencing (`process_key`, schema v5), integrity, retention/tombstones, migrations v1–v5 (frozen, SHA-256 guarded), crash-window recovery.                                                                     |
+| `@safepulse/daemon`      | `.` (pure) + `./node` + `./node-ipc`             | Coordinator lifecycle state machine (pure reducer), outstanding-dispatch set, pure IPC protocol v1, Node store facade with the E3.3 coordinator IPC binder, standalone Node IPC transport (framing/credentials/endpoints/client/listener set). **No dispatcher yet** — E3.4. |
+| `@safepulse/core`        | `.`                                              | Vestigial (finding D-6); do not build on it.                                                                                                                                                                                                                                 |
 
 Purity guard: import-graph walk from each package's `src/index.ts` (comments stripped, no
 allowlist), enforced by `purity.test.ts` in each package. Only `*/node` subpaths may import
 Node built-ins.
 
-## 3. Merged history (PRs #1–#44, all on `main`)
+## 3. Merged history (PRs #1–#45, all on `main`)
 
 - **Phase 0 / foundations:** repo hardening, governance, workflows (SHA-pinned actions),
   gitleaks/pre-commit; schema + state machine; fingerprint (redaction/normalization/
@@ -69,19 +68,21 @@ Node built-ins.
   `8d4c5c1`).
 - **E3.1 (#44, squash-merged as `3b9720c`):** pure IPC protocol v1 envelopes, validation,
   and endpoint naming (see section 4).
+- **E3.2 (#45, squash-merged as `371eb15`):** Node IPC transport primitives plus the
+  re-audit corrective pass (see section 4).
 
-Current test counts on the E3.2 branch (2026-12-16): **442 unit (Windows: 437 passed + 5
-platform-skipped; Ubuntu: all 442 run), 237 integration (Windows: 231 passed + 6
-POSIX-only skipped; Ubuntu: all 237 run), 33 recovery**; daemon integration alone: 8 files,
-108 tests (exports, four acceptance suites, command parity, coordinator linearization, the
-Step 7 stop/settlement regressions, and IPC transport). POSIX-only transport and endpoint
-identity tests skip on Windows and run on Ubuntu CI.
+Current test counts on the E3.3 branch (2026-12-16): **447 unit (Windows: 442 passed + 5
+platform-skipped; Ubuntu: all 447 run), 247 integration (Windows: 240 passed + 7
+POSIX-only skipped; Ubuntu: all 247 run), 33 recovery**; daemon integration alone: 9 files,
+118 tests (exports, four acceptance suites, command parity, coordinator linearization, the
+Step 7 stop/settlement regressions, IPC transport, and the IPC binder). POSIX-only transport,
+endpoint identity, and binder config tests skip on Windows and run on Ubuntu CI.
 
 ## 4. Recent work and current state
 
-`main` (through PR #44, E3.1) is merged and green. E3.2 with its corrective pass
-(`feat/daemon-ipc-transport`, PR #45, base `main`) is implemented and awaits review, CI on
-the post-#44 merge commit, and merge; the full local gate is green on the branch.
+`main` (through PR #45, E3.2 + corrective pass) is merged and green. E3.3 (coordinator IPC
+binder) is implemented on `feat/daemon-ipc-binder` (base `main`) and awaits review, CI, and
+merge; the full local gate is green on the branch.
 
 - **E2 Step 6 — coordinator linearization (merged, closes D-9/D-10):** the Node adapter
   now runs admitted operations, reducer transitions, and effects in one FIFO order (ADR 0009)
@@ -133,6 +134,26 @@ the post-#44 merge commit, and merge; the full local gate is green on the branch
   the bounded handshake frame. (7) `runtimeDir === cwd` (the repository root itself) is
   rejected. The client timeout acceptance test now runs on the injected manual clock; no
   transport assertion depends on wall-clock scheduling.
+- **E3.3 — coordinator IPC binder (this branch, PR pending, base `main`):** step 5 of the
+  startup ordering is now real. `DaemonOptions.ipc` (optional) carries instance, runtimeDir,
+  pre-loaded credentials, and documented test seams; `createCoordinator` validates it eagerly
+  (credentials themselves are loaded by the host before the synchronous factory, per the
+  contract). The `bind-listeners` effect binds a real listener set - the first attempt uses
+  the set built at creation, later attempts build their own because a closed set cannot be
+  re-listened - and `unbind-listeners` closes it, mapping a failed close to the new
+  `listeners-unbind-failed` event so `STOPPED` is never published over a live listener and an
+  explicit close retries. A gate fault before the unbind reports failure, never a completed
+  unbind; the close-during-bind window executes the model's late-bind obligation against the
+  real set. Unbind failures are recorded under the caller's teardown key
+  (`currentStoreAttemptId() ?? 0`), not the effect's attempt id, so a stale listener attempt
+  during reacquisition still fails `close()` instead of hanging; the trivial-unbind (no bound
+  set or no-IPC no-op) branch honors the after-effect gate and reports failure on a fault.
+  Until E3.4, bound listeners answer every request with `E_DAEMON_NOT_READY` and the request
+  id. Ten real-ledger tests cover happy path, bind rollback, unbind failure + retry, stale
+  attempt-id unbind failure during reacquisition + close retry, trivial-unbind gate fault +
+  retry, late bind, pre-unbind gate fault, reacquisition rebinding, and config rejection.
+  Residual: D-12 (gate fault after a real bind plus a failed close can leave an untracked
+  bound set; test-seam-only double fault).
 
 The latest merged PRs:
 
@@ -160,7 +181,7 @@ The latest merged PRs:
   (ADR 0008), operator reads, full command-parity suite, ledger catalog corrections, and the
   integration-test 30s bound.
 
-Current verification counts on the E3.2 branch: **442 unit, 237 integration, 33 recovery**
+Current verification counts on the E3.3 branch: **447 unit, 247 integration, 33 recovery**
 — all green locally; CI must be green on Windows and Ubuntu before merge.
 
 Behavioural notes future readers should not rediscover:
@@ -207,6 +228,12 @@ Behavioural notes future readers should not rediscover:
 - Integration tests run against built `dist/` artifacts: rebuild (`pnpm --filter
 @safepulse/daemon build`) before every integration run or stale artifacts produce confusing
   failures.
+- The E3.3 binder binds one listener set per attempt (a closed set cannot be re-listened);
+  without an `ipc` configuration the bind effect stays the E2 no-op, so every pre-E3.3 test
+  keeps its old shape. Bound listeners answer `E_DAEMON_NOT_READY` until E3.4 dispatches;
+  lease loss alone does not unbind — listeners stay until cleanup runs (reacquisition or
+  close). `teardownFailures` is a single slot per attempt id, so a failing unbind must notify
+  waiters synchronously: a later successful store close clears the slot.
 
 ## 5. Roadmap and what is next
 
@@ -216,10 +243,10 @@ Phase plan (each step needs approval; one branch/PR per step):
   further E2 work is approved.
 - **E3 — local IPC transport** (named pipe on Windows, Unix socket POSIX; no TCP; 256 KiB
   framing; credentials). E3.1 (pure protocol/validation) is merged (PR #44, `3b9720c`).
-  E3.2 (transport primitives + re-audit corrective pass) is PR #45 on
-  `feat/daemon-ipc-transport` (base `main`), awaiting review/merge. E3.3 (coordinator
-  binder) and E3.4 (dispatcher/limits) need separate approval and must not start before the
-  corrective pass merges with green two-platform CI.
+  E3.2 (transport primitives + re-audit corrective pass) is merged (PR #45, `371eb15`).
+  E3.3 (coordinator binder) is implemented on `feat/daemon-ipc-binder` (base `main`),
+  awaiting review/merge. E3.4 (dispatcher/limits) needs separate approval and must not start
+  before the binder merges with green two-platform CI.
 - **E4 — crash/race matrix through IPC.** **STOP after E4.**
 - Later (not started, need approval): MCP/CLI/HTTP interception, reconcilers, sandbox
   anti-bypass, operator TUI.
@@ -315,6 +342,11 @@ pass.
 - **D-6** `@safepulse/core` vestigial.
 - **D-8** disk-capacity/power-loss/real-commit-fault coverage gaps (needs injectable fault
   point / bounded fs in CI).
+- **D-11** a generic effect failure can record an outcome without a correlated model event
+  (`scheduleEffect` catch has no targeted failure event; no production path demonstrates it).
+- **D-12** an effect-gate fault after a real listener bind plus a failed set close can leave
+  an untracked bound set (test-seam-only double fault; cleanup failure is recorded, never
+  swallowed).
 - C-1…C-10 are corrections-to-earlier-findings (all resolved); D-5, D-7, D-9, D-10 closed.
 
 ## 11. Daemon error codes
@@ -327,8 +359,7 @@ pass.
 
 ## 12. Stop gate
 
-PRs through #44 are merged. E3.2 with its corrective pass (PR #45, base `main`) is
-implemented with the full local gate green and a merge commit reconciling the squashed E3.1;
-it still needs review and two-platform CI on the merge commit before merge. Do not begin
-E3.3+, E4, or any interception/reconciler/sandbox work without explicit approval of the next
-step. Stop after E4.
+PRs through #45 are merged. E3.3 (coordinator IPC binder) is implemented on
+`feat/daemon-ipc-binder` with the full local gate green; it still needs review and
+two-platform CI before merge. Do not begin E3.4, E4, or any interception/reconciler/sandbox
+work without explicit approval of the next step. Stop after E4.
