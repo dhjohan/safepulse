@@ -35,13 +35,13 @@ Core invariants (never violate, never "fix" by loosening):
 
 ## 2. Package layout
 
-| Package                  | Export surface                                   | Role                                                                                                                                                                                                                                                                      |
-| :----------------------- | :----------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@safepulse/schema`      | `.` (pure)                                       | Frozen intent records, state machine, evidence, errors, JSON Schema. No Node I/O/time/random/network/process/fs/env in `src`. Generated contracts in `packages/schema/contracts` — never hand-edit; regenerate with `pnpm --filter @safepulse/schema contracts:generate`. |
-| `@safepulse/fingerprint` | `.` (pure) + `./node` (only Node digest adapter) | Canonicalization (RFC 8785), redaction, classification, salted-HMAC equality. Machine salt is **injected by callers**, never read from env/fs inside the package.                                                                                                         |
-| `@safepulse/ledger`      | `.` (pure contract) + `./node` (better-sqlite3)  | Durable SQLite WAL intent ledger: storage, exclusive ownership + fencing (`process_key`, schema v5), integrity, retention/tombstones, migrations v1–v5 (frozen, SHA-256 guarded), crash-window recovery.                                                                  |
-| `@safepulse/daemon`      | `.` (pure) + `./node` + `./node-ipc`             | Coordinator lifecycle state machine (pure reducer), outstanding-dispatch set, pure IPC protocol v1, Node store facade, standalone Node IPC transport (framing/credentials/endpoints/client/listener set). **No coordinator binder or dispatcher yet** — E3.3/E3.4.        |
-| `@safepulse/core`        | `.`                                              | Vestigial (finding D-6); do not build on it.                                                                                                                                                                                                                              |
+| Package                  | Export surface                                   | Role                                                                                                                                                                                                                                                                         |
+| :----------------------- | :----------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@safepulse/schema`      | `.` (pure)                                       | Frozen intent records, state machine, evidence, errors, JSON Schema. No Node I/O/time/random/network/process/fs/env in `src`. Generated contracts in `packages/schema/contracts` — never hand-edit; regenerate with `pnpm --filter @safepulse/schema contracts:generate`.    |
+| `@safepulse/fingerprint` | `.` (pure) + `./node` (only Node digest adapter) | Canonicalization (RFC 8785), redaction, classification, salted-HMAC equality. Machine salt is **injected by callers**, never read from env/fs inside the package.                                                                                                            |
+| `@safepulse/ledger`      | `.` (pure contract) + `./node` (better-sqlite3)  | Durable SQLite WAL intent ledger: storage, exclusive ownership + fencing (`process_key`, schema v5), integrity, retention/tombstones, migrations v1–v5 (frozen, SHA-256 guarded), crash-window recovery.                                                                     |
+| `@safepulse/daemon`      | `.` (pure) + `./node` + `./node-ipc`             | Coordinator lifecycle state machine (pure reducer), outstanding-dispatch set, pure IPC protocol v1, Node store facade with the E3.3 coordinator IPC binder, standalone Node IPC transport (framing/credentials/endpoints/client/listener set). **No dispatcher yet** — E3.4. |
+| `@safepulse/core`        | `.`                                              | Vestigial (finding D-6); do not build on it.                                                                                                                                                                                                                                 |
 
 Purity guard: import-graph walk from each package's `src/index.ts` (comments stripped, no
 allowlist), enforced by `purity.test.ts` in each package. Only `*/node` subpaths may import
@@ -72,9 +72,9 @@ Node built-ins.
   re-audit corrective pass (see section 4).
 
 Current test counts on the E3.3 branch (2026-12-16): **447 unit (Windows: 442 passed + 5
-platform-skipped; Ubuntu: all 447 run), 245 integration (Windows: 238 passed + 7
-POSIX-only skipped; Ubuntu: all 245 run), 33 recovery**; daemon integration alone: 9 files,
-116 tests (exports, four acceptance suites, command parity, coordinator linearization, the
+platform-skipped; Ubuntu: all 447 run), 247 integration (Windows: 240 passed + 7
+POSIX-only skipped; Ubuntu: all 247 run), 33 recovery**; daemon integration alone: 9 files,
+118 tests (exports, four acceptance suites, command parity, coordinator linearization, the
 Step 7 stop/settlement regressions, IPC transport, and the IPC binder). POSIX-only transport,
 endpoint identity, and binder config tests skip on Windows and run on Ubuntu CI.
 
@@ -144,8 +144,13 @@ merge; the full local gate is green on the branch.
   `listeners-unbind-failed` event so `STOPPED` is never published over a live listener and an
   explicit close retries. A gate fault before the unbind reports failure, never a completed
   unbind; the close-during-bind window executes the model's late-bind obligation against the
-  real set. Until E3.4, bound listeners answer every request with `E_DAEMON_NOT_READY` and
-  the request id. Eight real-ledger tests cover happy path, bind rollback, unbind failure +
+  real set. Unbind failures are recorded under the caller's teardown key
+  (`currentStoreAttemptId() ?? 0`), not the effect's attempt id, so a stale listener attempt
+  during reacquisition still fails `close()` instead of hanging; the trivial-unbind (no bound
+  set or no-IPC no-op) branch honors the after-effect gate and reports failure on a fault.
+  Until E3.4, bound listeners answer every request with `E_DAEMON_NOT_READY` and the request
+  id. Ten real-ledger tests cover happy path, bind rollback, unbind failure + retry, stale
+  attempt-id unbind failure during reacquisition + close retry, trivial-unbind gate fault +
   retry, late bind, pre-unbind gate fault, reacquisition rebinding, and config rejection.
   Residual: D-12 (gate fault after a real bind plus a failed close can leave an untracked
   bound set; test-seam-only double fault).
@@ -176,7 +181,7 @@ The latest merged PRs:
   (ADR 0008), operator reads, full command-parity suite, ledger catalog corrections, and the
   integration-test 30s bound.
 
-Current verification counts on the E3.3 branch: **447 unit, 245 integration, 33 recovery**
+Current verification counts on the E3.3 branch: **447 unit, 247 integration, 33 recovery**
 — all green locally; CI must be green on Windows and Ubuntu before merge.
 
 Behavioural notes future readers should not rediscover:
