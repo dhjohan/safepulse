@@ -678,6 +678,19 @@ class Coordinator {
     }
   }
 
+  /**
+   * Records a failed listener unbind under the same key `close()` waits on, so
+   * the caller observes the failure instead of waiting for a completion the
+   * model will not produce. A late bind or a retried unbind can carry an older
+   * attempt id than the current store/attempt; the teardown slot must follow
+   * the caller's key, not the effect's. Waiters are notified synchronously
+   * because a later successful store close clears the slot before its event runs.
+   */
+  private recordUnbindFailure(failure: CoordinatorError): void {
+    this.teardownFailures.set(this.currentStoreAttemptId() ?? 0, failure);
+    this.notifyWaiters();
+  }
+
   private syncActiveStore(): void {
     const store = this.state.store;
     if (
@@ -1043,9 +1056,17 @@ class Coordinator {
         const set = this.listenerSetsByAttempt.get(effect.attemptId);
         if (set === undefined) {
           // Nothing is bound for this attempt (a bind that never happened, or
-          // one already confirmed gone): the unbind completes trivially.
-          await this.waitGate({ kind: 'after-effect', effect });
-          this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
+          // one already confirmed gone). The gate still governs the report: a
+          // faulted after-effect must not be turned into a completed unbind.
+          const afterOk = await this.waitGate({ kind: 'after-effect', effect });
+          if (afterOk) {
+            this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
+            return;
+          }
+          this.recordUnbindFailure(
+            invariantError('the effect gate failed after unbinding the IPC listeners'),
+          );
+          this.scheduleEvent({ kind: 'listeners-unbind-failed', attemptId: effect.attemptId });
           return;
         }
         const result = await set.close();
@@ -1061,8 +1082,7 @@ class Coordinator {
         const failure = result.ok
           ? invariantError('the effect gate failed after unbinding the IPC listeners')
           : result.error;
-        this.teardownFailures.set(effect.attemptId, failure);
-        this.notifyWaiters();
+        this.recordUnbindFailure(failure);
         this.scheduleEvent({ kind: 'listeners-unbind-failed', attemptId: effect.attemptId });
         return;
       }
@@ -1150,12 +1170,11 @@ class Coordinator {
         this.scheduleEvent({ kind: 'listeners-bind-failed', attemptId: effect.attemptId });
         return;
       case 'unbind-listeners':
-        // The unbind never ran: report the failure and record it, never a
-        // completed unbind over a listener that may still be bound. The
-        // notification is synchronous because a later successful store close
-        // clears this attempt's teardown slot before the event job runs.
-        this.teardownFailures.set(effect.attemptId, failure);
-        this.notifyWaiters();
+        // The unbind never ran: report the failure and record it under the
+        // caller's teardown key, never a completed unbind over a listener that
+        // may still be bound. The notification is synchronous because a later
+        // successful store close clears this slot before the event job runs.
+        this.recordUnbindFailure(failure);
         this.scheduleEvent({ kind: 'listeners-unbind-failed', attemptId: effect.attemptId });
         return;
       case 'start-heartbeat':

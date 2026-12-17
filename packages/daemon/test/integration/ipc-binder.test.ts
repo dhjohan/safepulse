@@ -301,6 +301,101 @@ describe('IPC binder lifecycle', () => {
     expect(await probeDaemonIpcEndpoint(endpoint)).toBe('absent');
   });
 
+  test('an unbind failure during reacquisition fails close instead of hanging', async () => {
+    const runDir = newRunDir();
+    const instance = `binder-${randomBytes(4).toString('hex')}`;
+    let failRemovals = 2;
+    let onRemoval: (() => void) | null = null;
+    const cleanupOps: DaemonIpcCleanupOps = {
+      // POSIX stashes via rename before the server close; failing that rename
+      // routes both platforms through the removal seam, which fails twice.
+      rename: (): Promise<void> => Promise.reject(new Error('injected rename failure')),
+      unlink: (path: string): Promise<void> => unlink(path),
+      removeEndpointFile: (endpoint, identity) => {
+        if (failRemovals > 0) {
+          failRemovals -= 1;
+          const observed = onRemoval;
+          onRemoval = null;
+          observed?.();
+          return Promise.resolve(
+            daemonFailure(
+              'E_DAEMON_CONFIG',
+              'injected cleanup failure',
+              { field: 'endpointCleanup' },
+              ['operator-action'],
+            ),
+          );
+        }
+        return removeDaemonIpcEndpointFile(endpoint, identity);
+      },
+    };
+    const fixture = createDaemonFixture({
+      ipc: {
+        instance,
+        runtimeDir: runDir,
+        credentials: { agent: generateDaemonIpcCredential() },
+        cleanupOps,
+      },
+    });
+    fixtures.push(fixture);
+    expect(unwrap(await fixture.coordinator.start()).lifecycle).toBe('READY');
+
+    // Lease loss leaves the coordinator DEGRADED with its listeners bound;
+    // reacquisition tears them down while attempt 2 is current.
+    fixture.acquireCompetitor();
+    fixture.scheduler.tick();
+    await flush();
+    expect(fixture.coordinator.status().health).toBe('DEGRADED');
+    await fixture.releaseCompetitors();
+
+    const firstRemoval = new Promise<void>((resolveRemoval) => {
+      onRemoval = resolveRemoval;
+    });
+    // Attempt 2's cleanup unbinds attempt 1's listeners, and that unbind
+    // fails: the model keeps the listener UNBINDING under attempt 1 while the
+    // current store/attempt is already attempt 2.
+    const reacquiring = fixture.operator.reacquire();
+    await firstRemoval;
+    await flush();
+
+    // Close's teardown slot follows the current attempt (2), not the stale
+    // listener attempt id (1): the retried unbind failure must reach close.
+    const closed = await fixture.coordinator.close();
+    expect(closed.ok).toBe(false);
+    if (!closed.ok) {
+      expect(closed.error.code).toBe('E_DAEMON_CONFIG');
+      expect(JSON.stringify(closed.error)).not.toContain(instance);
+    }
+    expect(fixture.coordinator.status().lifecycle).toBe('STOPPING');
+
+    const retried = await fixture.coordinator.close();
+    expect(retried.ok).toBe(true);
+    expect(fixture.coordinator.status().lifecycle).toBe('STOPPED');
+    const reacquired = await reacquiring;
+    expect(reacquired.ok).toBe(false);
+  });
+
+  test('a gate fault on a trivial unbind reports failure and a retry reaches STOPPED', async () => {
+    const fixture = createDaemonFixture();
+    fixtures.push(fixture);
+    expect(unwrap(await fixture.coordinator.start()).lifecycle).toBe('READY');
+
+    fixture.gate.failNext(
+      (point) => point.kind === 'after-effect' && point.effect.effect === 'unbind-listeners',
+    );
+    const closed = await fixture.coordinator.close();
+    expect(closed.ok).toBe(false);
+    if (!closed.ok) {
+      expect(closed.error.code).toBe('E_DAEMON_INVARIANT');
+    }
+    // The faulted after-effect is never reported as a completed unbind.
+    expect(fixture.coordinator.status().lifecycle).toBe('STOPPING');
+
+    const retried = await fixture.coordinator.close();
+    expect(retried.ok).toBe(true);
+    expect(fixture.coordinator.status().lifecycle).toBe('STOPPED');
+  });
+
   test('reacquisition unbinds the old listeners and binds a fresh set', async () => {
     const runDir = newRunDir();
     const instance = `binder-${randomBytes(4).toString('hex')}`;
