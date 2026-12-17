@@ -1,14 +1,13 @@
 # SafePulse Handoff
 
-**Last updated:** 2026-12-17, after E3.4 (IPC dispatcher and limits) was implemented on
-`feat/daemon-ipc-dispatcher`, stacked on `main` through E3.3; the full local gate is green and
-CI must pass on the PR before merge.
+**Last updated:** 2026-12-17, after E3.4 (IPC dispatcher and limits) was merged as PR #47
+(squash `25d8e92`). `main` is green.
 
-**Merged `main` tip:** `ec8b1e8` (PR #46, E3.3 coordinator IPC binder, on top of `371eb15` /
-PR #45 E3.2). The stale remote branch `feat/daemon-ipc-protocol` (PR #44's base) still
+**Merged `main` tip:** `25d8e92` (PR #47, E3.4 dispatcher and limits, on top of `ec8b1e8` /
+PR #46 E3.3). The stale remote branch `feat/daemon-ipc-protocol` (PR #44's base) still
 exists and can be deleted.
-**Active branch:** `feat/daemon-ipc-dispatcher` — `main` (through E3.3) + E3.4. Do not start
-new feature work from `main` without a fresh branch per task.
+**Active branch:** none — `main` is current. Do not start new feature work from `main` without
+a fresh branch per task.
 
 > This file was fully rewritten at the daemon-lifecycle handoff. The pre-daemon history is
 > compressed into "Merged history"; the per-PR detail lives in git log and
@@ -72,6 +71,8 @@ Node built-ins.
   re-audit corrective pass (see section 4).
 - **E3.3 (#46, squash-merged as `ec8b1e8`):** coordinator IPC binder — the listener sets are
   bound/unbound as lifecycle effects with completion-based cleanup (see section 4).
+- **E3.4 (#47, squash-merged as `25d8e92`):** coordinator-scoped IPC dispatcher with the
+  128-slot unresolved-mutation budget and the 5-minute operation deadline (see section 4).
 
 Current test counts on the E3.4 branch (2026-12-17): **461 unit (Windows: 456 passed + 5
 platform-skipped; Ubuntu: all 461 run), 254 integration (Windows: 247 passed + 7
@@ -83,9 +84,8 @@ Ubuntu CI.
 
 ## 4. Recent work and current state
 
-`main` (through PR #46, E3.3) is merged and green. E3.4 (dispatcher and limits) is
-implemented on `feat/daemon-ipc-dispatcher` (base `main`) and awaits review, CI, and merge;
-the full local gate is green on the branch.
+`main` (through PR #47, E3.4) is merged and green. E4 (crash/race matrix through IPC) is
+not started and is the next gated step; it requires explicit approval before any work begins.
 
 - **E2 Step 6 — coordinator linearization (merged, closes D-9/D-10):** the Node adapter
   now runs admitted operations, reducer transitions, and effects in one FIFO order (ADR 0009)
@@ -156,7 +156,7 @@ the full local gate is green on the branch.
   retry, late bind, pre-unbind gate fault, reacquisition rebinding, and config rejection.
   Residual: D-12 (gate fault after a real bind plus a failed close can leave an untracked
   bound set; test-seam-only double fault).
-- **E3.4 — dispatcher and limits (this branch, PR pending, base `main`):** the bound listeners
+- **E3.4 — dispatcher and limits (PR #47, merged as `25d8e92`):** the bound listeners
   now answer. One coordinator-scoped dispatcher (`node-ipc-dispatcher.ts`) is created per
   coordinator and shared by every listener set, including the set bound after reacquisition.
   Routing is exhaustive over the protocol's operations: agent frames go to the agent facade,
@@ -181,6 +181,9 @@ the full local gate is green on the branch.
 
 The latest merged PRs:
 
+- **PR #47 (`25d8e92`)** — E3.4 dispatcher and limits: coordinator-scoped dispatcher,
+  mutation budget and operation deadline, protocol session latching, dispatcher acceptance
+  suite, contract and handoff updates.
 - **PR #46 (`ec8b1e8`)** — E3.3 coordinator IPC binder: listener sets bound/unbound as
   lifecycle effects, completion-based cleanup, stale-attempt unbind handling, binder
   acceptance suite.
@@ -210,10 +213,11 @@ The latest merged PRs:
   (ADR 0008), operator reads, full command-parity suite, ledger catalog corrections, and the
   integration-test 30s bound.
 
-Current verification counts on the E3.4 branch: **461 unit (456 passed + 5 platform-skipped),
-254 integration (247 passed + 7 POSIX-only skipped), 33 recovery** — all green locally, as are
-`format:check`, `lint`, `typecheck`, `build`, `audit`, pre-commit, gitleaks, and actionlint;
-CI must be green on Windows and Ubuntu before merge.
+Current verification counts on `main` after E3.4 (2026-12-17): **461 unit (456 passed + 5
+platform-skipped), 254 integration (247 passed + 7 POSIX-only skipped), 33 recovery** — all
+green locally, as are `format:check`, `lint`, `typecheck`, `build`, `audit`, pre-commit,
+gitleaks, and actionlint; two-platform CI green on the merge (and an Integration CI flake fix
+for the probe connect budget landed in PR #47's second commit).
 
 Behavioural notes future readers should not rediscover:
 
@@ -283,10 +287,9 @@ Phase plan (each step needs approval; one branch/PR per step):
 - **E3 — local IPC transport** (named pipe on Windows, Unix socket POSIX; no TCP; 256 KiB
   framing; credentials). E3.1 (pure protocol/validation) merged (PR #44, `3b9720c`).
   E3.2 (transport primitives + re-audit corrective pass) merged (PR #45, `371eb15`).
-  E3.3 (coordinator binder) merged (PR #46, `ec8b1e8`). E3.4 (dispatcher/limits) is
-  implemented on `feat/daemon-ipc-dispatcher` (base `main`), awaiting review/merge with
-  two-platform CI.
-- **E4 — crash/race matrix through IPC.** **STOP after E4.**
+  E3.3 (coordinator binder) merged (PR #46, `ec8b1e8`). E3.4 (dispatcher/limits) merged
+  (PR #47, `25d8e92`).
+- **E4 — crash/race matrix through IPC.** Not started; requires explicit approval. **STOP after E4.**
 - Later (not started, need approval): MCP/CLI/HTTP interception, reconcilers, sandbox
   anti-bypass, operator TUI.
 
@@ -398,7 +401,6 @@ pass.
 
 ## 12. Stop gate
 
-PRs through #46 are merged. E3.4 (dispatcher and limits) is implemented on
-`feat/daemon-ipc-dispatcher` with the full local gate green; it still needs review and
-two-platform CI before merge. Do not begin E4 or any interception/reconciler/sandbox work
-without explicit approval of the next step. Stop after E4.
+PRs through #47 are merged (`main` at `25d8e92`). E4 (crash/race matrix through IPC) is not
+started and requires explicit approval before any work begins. Do not begin E4 or any
+interception/reconciler/sandbox work without it. Stop after E4.
