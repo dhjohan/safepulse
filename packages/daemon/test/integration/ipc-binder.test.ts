@@ -290,6 +290,81 @@ describe('IPC binder lifecycle', () => {
     expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
+  test('a gate fault after a real bind followed by a failed cleanup never reports success (D-12)', async () => {
+    const runDir = newRunDir();
+    const instance = `binder-${randomBytes(4).toString('hex')}`;
+    let failRemovals = 1;
+    const cleanupOps: DaemonIpcCleanupOps = {
+      rename: (): Promise<void> => Promise.reject(new Error('injected rename failure')),
+      unlink: (path: string): Promise<void> => unlink(path),
+      removeEndpointFile: (endpoint, identity) => {
+        if (failRemovals > 0) {
+          failRemovals -= 1;
+          return Promise.resolve(
+            daemonFailure(
+              'E_DAEMON_CONFIG',
+              'injected cleanup failure',
+              { field: 'endpointCleanup' },
+              ['operator-action'],
+            ),
+          );
+        }
+        return removeDaemonIpcEndpointFile(endpoint, identity);
+      },
+    };
+    const fixture = createDaemonFixture({
+      ipc: {
+        instance,
+        runtimeDir: runDir,
+        credentials: { agent: generateDaemonIpcCredential() },
+        cleanupOps,
+      },
+    });
+    fixtures.push(fixture);
+    const endpoint = agentEndpointFor(instance, runDir);
+
+    // D-12's double fault: the gate rejects after listen() really succeeded,
+    // and the cleanup of that bound set fails too. The bind failure is the
+    // reported outcome; the cleanup failure must be recorded, not swallowed.
+    fixture.gate.failNext(
+      (point) => point.kind === 'after-effect' && point.effect.effect === 'bind-listeners',
+    );
+    const started = await fixture.coordinator.start();
+    expect(started.ok).toBe(false);
+    if (!started.ok) {
+      expect(started.error.code).toBe('E_DAEMON_INVARIANT');
+    }
+
+    const closed = await fixture.coordinator.close();
+    // The model no longer tracks the attempt whose cleanup failed: close()
+    // reaches STOPPED with a residual endpoint artifact left behind. This is
+    // the documented D-12 double-fault limit, not a fix - and it must not
+    // masquerade as a live listener or as a clean startup.
+    expect(closed.ok).toBe(true);
+    expect(fixture.coordinator.status().lifecycle).toBe('STOPPED');
+    const probe = await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS);
+    if (process.platform === 'win32') {
+      // The server was closed before the endpoint cleanup failed: no live
+      // listener survives on either platform.
+      expect(probe).toBe('absent');
+    } else {
+      // The socket file outlives the untracked cleanup failure; the closed
+      // server answers ECONNREFUSED, so the artifact reads as stale, not live.
+      expect(probe).toBe('stale');
+    }
+
+    // The residual must not poison a later bind: a fresh coordinator on the
+    // same endpoint handles it through the ordinary stale-endpoint path.
+    const successor = createDaemonFixture({
+      ipc: { instance, runtimeDir: runDir, credentials: { agent: generateDaemonIpcCredential() } },
+    });
+    fixtures.push(successor);
+    expect(unwrap(await successor.coordinator.start()).lifecycle).toBe('READY');
+    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(unwrap(await successor.coordinator.close()).lifecycle).toBe('STOPPED');
+    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+  });
+
   test('a gate fault before the unbind never reports a completed unbind', async () => {
     const runDir = newRunDir();
     const instance = `binder-${randomBytes(4).toString('hex')}`;
