@@ -22,6 +22,11 @@ import { fileURLToPath } from 'node:url';
 
 const workerDirectory = fileURLToPath(new URL('./../workers/', import.meta.url));
 
+/** Absolute path to a worker script. */
+function workerPath(name: string): string {
+  return join(workerDirectory, name);
+}
+
 /**
  * Budget for a child process.
  *
@@ -30,11 +35,6 @@ const workerDirectory = fileURLToPath(new URL('./../workers/', import.meta.url))
  * spurious failure. A hung child still fails the test rather than passing.
  */
 const CHILD_TIMEOUT_MS = 120_000;
-
-/** Absolute path to a worker script. */
-export function workerPath(name: string): string {
-  return join(workerDirectory, name);
-}
 
 /** One parsed announcement from a worker. */
 export interface WorkerEvent {
@@ -104,12 +104,14 @@ export interface SpawnedWorker {
   /** Announcements observed so far, in order. Mutated as lines arrive. */
   readonly events: WorkerEvent[];
   /**
-   * Resolves with the `READY` announcement. Rejects if the worker exits (or
-   * announces ERROR) before reaching READY - which is itself the expected
-   * outcome for checkpoints before the listeners are bound.
+   * The same promise every call: resolves with the `READY` announcement, or
+   * rejects if the worker exits (or announces ERROR) before reaching READY.
    */
   waitForReady(): Promise<WorkerEvent>;
-  /** True once the worker has exited. */
+  /**
+   * The same promise every call: resolves with how the worker died (exit code,
+   * signal, stderr) once the process has exited.
+   */
   waitForExit(): Promise<WorkerExit>;
   /** Abruptly terminates the worker. Best effort; waitForExit observes the truth. */
   kill(): void;
@@ -133,21 +135,43 @@ export function spawnWorker(scriptName: string, config: Record<string, unknown>)
   const events: WorkerEvent[] = [];
   let stdoutBuffer = '';
   let stderr = '';
-  let ready: WorkerEvent | null = null;
-  let readyWaiter:
-    ((outcome: { ok: true; event: WorkerEvent } | { ok: false; detail: string }) => void) | null =
-    null;
-  let exitInfo: WorkerExit | null = null;
-  let exitWaiter: ((exit: WorkerExit) => void) | null = null;
 
-  const settleReady = (
-    outcome: { ok: true; event: WorkerEvent } | { ok: false; detail: string },
-  ): void => {
-    const waiter = readyWaiter;
-    readyWaiter = null;
-    if (waiter !== null) {
-      waiter(outcome);
+  // Both promises are created up front so any number of callers can await them in
+  // any order; settling them is idempotent.
+  let resolveReady: (event: WorkerEvent) => void = () => undefined;
+  let rejectReady: (error: Error) => void = () => undefined;
+  const ready = new Promise<WorkerEvent>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  // The kill paths in these tests often never wait for READY (the worker is
+  // expected to die first); keep the rejection handled so it is not surfaced
+  // as an unhandled rejection, while waitForReady() still observes it.
+  ready.catch(() => undefined);
+  let readySettled = false;
+  const settleReady = (error: Error | null, event?: WorkerEvent): void => {
+    if (readySettled) {
+      return;
     }
+    readySettled = true;
+    if (error !== null) {
+      rejectReady(error);
+    } else if (event !== undefined) {
+      resolveReady(event);
+    }
+  };
+
+  let resolveExit: (exit: WorkerExit) => void = () => undefined;
+  const exit = new Promise<WorkerExit>((resolve) => {
+    resolveExit = resolve;
+  });
+  let exitSettled = false;
+  const settleExit = (value: WorkerExit): void => {
+    if (exitSettled) {
+      return;
+    }
+    exitSettled = true;
+    resolveExit(value);
   };
 
   child.stdout?.on('data', (chunk: string) => {
@@ -160,10 +184,9 @@ export function spawnWorker(scriptName: string, config: Record<string, unknown>)
       }
       events.push(event);
       if (event.event === 'READY') {
-        ready = event;
-        settleReady({ ok: true, event });
+        settleReady(null, event);
       } else if (event.event === 'ERROR') {
-        settleReady({ ok: false, detail: JSON.stringify(event) });
+        settleReady(new Error(`worker announced ERROR: ${JSON.stringify(event)}`));
       }
     }
   });
@@ -172,61 +195,22 @@ export function spawnWorker(scriptName: string, config: Record<string, unknown>)
   });
 
   child.on('exit', (exitCode, signal) => {
-    const exit: WorkerExit = { exitCode, signal, stderr };
-    exitInfo = exit;
-    settleReady({
-      ok: false,
-      detail: `worker exited before READY (code=${String(exitCode)}, signal=${String(signal)}): ${stderr.slice(0, 400)}`,
-    });
-    if (exitWaiter !== null) {
-      const waiter = exitWaiter;
-      exitWaiter = null;
-      waiter(exit);
-    }
+    settleExit({ exitCode, signal, stderr });
+    settleReady(
+      new Error(
+        `worker exited before READY (code=${String(exitCode)}, signal=${String(signal)}): ${stderr.slice(0, 400)}`,
+      ),
+    );
   });
   child.on('error', (error) => {
-    const exit: WorkerExit = {
-      exitCode: null,
-      signal: null,
-      stderr: `${stderr}\n${String(error)}`,
-    };
-    exitInfo = exit;
-    settleReady({ ok: false, detail: `worker failed to start: ${error.message}` });
-    if (exitWaiter !== null) {
-      const waiter = exitWaiter;
-      exitWaiter = null;
-      waiter(exit);
-    }
+    settleExit({ exitCode: null, signal: null, stderr: `${stderr}\n${String(error)}` });
+    settleReady(new Error(`worker failed to start: ${error.message}`));
   });
 
   return {
     events,
-    waitForReady: () =>
-      new Promise<WorkerEvent>((resolve, reject) => {
-        if (ready !== null) {
-          resolve(ready);
-          return;
-        }
-        if (exitInfo !== null) {
-          reject(new Error(`worker exited before READY (code=${String(exitInfo.exitCode)})`));
-          return;
-        }
-        readyWaiter = (outcome) => {
-          if (outcome.ok) {
-            resolve(outcome.event);
-          } else {
-            reject(new Error(outcome.detail));
-          }
-        };
-      }),
-    waitForExit: () =>
-      new Promise<WorkerExit>((resolve) => {
-        if (exitInfo !== null) {
-          resolve(exitInfo);
-          return;
-        }
-        exitWaiter = resolve;
-      }),
+    waitForReady: () => ready,
+    waitForExit: () => exit,
     kill: () => {
       child.kill('SIGKILL');
     },

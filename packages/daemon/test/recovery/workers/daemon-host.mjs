@@ -26,8 +26,9 @@
  * Invocation: node daemon-host.mjs '<json config>'
  *   { dbPath, instance, runtimeDir, ownerId?, credentials: { agent, operator },
  *     killAt: { kind, action? , effect? } }
- * Credentials are passed as plain byte arrays (JSON-safe) and decoded with
- * Uint8Array.from, avoiding any reliance on Node-specific globals.
+ * Credentials are the canonical unpadded base64url text the IPC handshake itself
+ * uses; the worker decodes them with the daemon's own decoder, so they arrive
+ * as the same Buffer the production path holds.
  */
 
 const config = JSON.parse(process.argv[2]);
@@ -69,11 +70,9 @@ function matchesKillPoint(point) {
  * gate never fires, the client call completes normally and the test fails
  * loudly on the missing crash - a misfiring kill can never look like a pass.
  */
-let killArmed = true;
 const effectGate = {
   wait(point) {
-    if (killArmed && matchesKillPoint(point)) {
-      killArmed = false;
+    if (matchesKillPoint(point)) {
       // SIGKILL cannot be caught, so no teardown runs and no announcement is
       // written: from the parent's perspective this process simply vanishes
       // between the ledger commit and the response.
@@ -89,15 +88,18 @@ if (typeof config.dbPath !== 'string' || typeof config.instance !== 'string') {
 if (typeof config.runtimeDir !== 'string') {
   fail('config', 'runtimeDir is required');
 }
-function decodeCredential(bytes, label) {
-  if (
-    !Array.isArray(bytes) ||
-    bytes.length !== 32 ||
-    bytes.some((b) => !Number.isInteger(b) || b < 0 || b > 255)
-  ) {
-    fail('config', `${label} must be a 32-byte array`);
+const { createCoordinator } = await import('../../../dist/node-store.js');
+const { decodeDaemonIpcCredentialText } = await import('../../../dist/node-ipc-credentials.js');
+
+function decodeCredential(text, label) {
+  if (typeof text !== 'string') {
+    fail('config', `${label} must be a credential string`);
   }
-  return Uint8Array.from(bytes);
+  const decoded = decodeDaemonIpcCredentialText(text);
+  if (decoded === null) {
+    fail('config', `${label} is not a valid credential`);
+  }
+  return decoded;
 }
 
 if (config.credentials === null || typeof config.credentials !== 'object') {
@@ -105,8 +107,6 @@ if (config.credentials === null || typeof config.credentials !== 'object') {
 }
 const agentCredential = decodeCredential(config.credentials.agent, 'agent credential');
 const operatorCredential = decodeCredential(config.credentials.operator, 'operator credential');
-
-const { createCoordinator } = await import('../../../dist/node-store.js');
 
 const created = createCoordinator({
   databasePath: config.dbPath,

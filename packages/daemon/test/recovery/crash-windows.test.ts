@@ -30,9 +30,11 @@ import { randomBytes } from 'node:crypto';
 
 import { afterEach, describe, expect, test } from 'vitest';
 
+import { DEFAULT_OWNERSHIP_TTL_MS } from '@safepulse/ledger';
 import { createCoordinator, type DaemonCoordinator } from '@safepulse/daemon/node';
 import {
   connectDaemonIpcClient,
+  encodeDaemonIpcCredential,
   generateDaemonIpcCredential,
   probeDaemonIpcEndpoint,
   resolveDaemonIpcEndpoint,
@@ -95,6 +97,11 @@ function spawnDaemonHost(killAt: Record<string, unknown>): CrashHarness {
   const space = createWorkspace();
   const agentCredential = generateDaemonIpcCredential();
   const operatorCredential = generateDaemonIpcCredential();
+  const agentText = encodeDaemonIpcCredential(agentCredential);
+  const operatorText = encodeDaemonIpcCredential(operatorCredential);
+  if (agentText === null || operatorText === null) {
+    throw new Error('credential encoding failed');
+  }
   const instance = `crash-${randomBytes(4).toString('hex')}`;
   const worker = spawnWorker('daemon-host.mjs', {
     dbPath: space.databasePath,
@@ -103,8 +110,8 @@ function spawnDaemonHost(killAt: Record<string, unknown>): CrashHarness {
     ownerId: 'crash-worker-owner',
     killAt,
     credentials: {
-      agent: Array.from(agentCredential),
-      operator: Array.from(operatorCredential),
+      agent: agentText,
+      operator: operatorText,
     },
   });
   workspaces.push(space);
@@ -243,7 +250,10 @@ function expectOutcomeUnknown(result: DaemonResult<DaemonIpcResponse>): void {
  * coordinator observes is what a real successor process would observe.
  */
 async function restartCoordinator(harness: CrashHarness): Promise<DaemonCoordinator> {
-  const futureNow = Date.now() + 120_000;
+  // The restarted owner must observe the crashed owner's lease as expired, so
+  // the clock must jump past the lease TTL the crashed worker acquired at
+  // startup. Derived from the ledger's default rather than a guessed constant.
+  const futureNow = Date.now() + Math.max(120_000, 4 * DEFAULT_OWNERSHIP_TTL_MS);
   const created = createCoordinator({
     databasePath: harness.space.databasePath,
     ownerId: 'restart-owner',
@@ -488,7 +498,11 @@ describe('daemon crash windows (unacknowledged)', () => {
     const endpoint = endpointFor(harness.instance, harness.space.runtimeDir, 'agent');
     const probe = await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS);
     if (process.platform === 'win32') {
-      // A dead process takes its pipe with it; there is no file to probe.
+      // A dead process takes its pipe with it, so Windows offers no on-disk
+      // proof that the bind happened before the kill - the gate point
+      // (after-effect: bind-listeners) guarantees it by construction, and
+      // `events` must be empty, but the observable here is only "restart can
+      // bind and serve". The POSIX branch below asserts the bind itself.
       expect(probe).toBe('absent');
     } else {
       // The socket file outlives the process; only a conclusive ECONNREFUSED
