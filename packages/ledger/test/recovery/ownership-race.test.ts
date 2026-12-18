@@ -76,9 +76,14 @@ describe('ownership race', () => {
     expect(owners, 'exactly one process may own the database').toHaveLength(1);
     expect(refused).toHaveLength(workers - 1);
 
-    // Losers are refused for the documented reason, never with an engine-level failure.
+    // Losers are refused either because they observed the held lease or because the winner
+    // still held the write lock when they tried, exhausting their busy budget
+    // (ADR 0004: both codes mean "you are not the owner"). Which one surfaces is a
+    // scheduling artifact under eight-way contention on a loaded runner, not a
+    // difference in outcome: the winner is still unique, and the fencing token is still 1.
+    // packages/ledger/test/recovery/schema-upgrade.test.ts accepts the same pair.
     for (const loser of refused) {
-      expect(loser['code']).toBe('E_LEDGER_OWNERSHIP_HELD');
+      expect(['E_LEDGER_OWNERSHIP_HELD', 'E_LEDGER_BUSY']).toContain(loser['code']);
     }
 
     const lease = leaseRow(space);
