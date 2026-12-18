@@ -331,11 +331,13 @@ reports success (D-12)"). Observed behavior under the double fault:
 - `close()` reaches `STOPPED` even though the endpoint cleanup failed: the attempt is no longer
   tracked, so the recorded teardown failure is not surfaced to close. This is the exact
   untracked-residual window the finding describes.
-- The residual is an endpoint _artifact_, not a live listener: the server is closed before the
-  endpoint cleanup runs, so the probe reads `stale` on POSIX (socket file left, ECONNREFUSED) and
-  `absent` on Windows (pipe gone). No bound listener leaks.
-- A later coordinator on the same endpoint recovers it through the ordinary stale-endpoint path
-  (probe, ECONNREFUSED-licensed removal, bind), reaching `READY` and closing cleanly.
+- The residual is an _artifact_, not a live listener: the server is closed before the endpoint
+  cleanup runs, so the endpoint probes `absent` on both platforms. On POSIX the actual leftover
+  is a stashed socket file (a `.closing-*` path): the cleanup renamed it aside, the unlink that
+  would have removed it failed, and the model dropped the set, so nothing ever retries that
+  unlink. On Windows there is no socket file and no cleanup failure at all.
+- A later coordinator on the same endpoint starts and closes cleanly (`READY`, then `absent`);
+  the stranded stash remains behind on POSIX, untracked, which is exactly the documented limit.
 
 Disposition: stays **open as a documented limit**, narrowed by this test. The gate is a test
 seam, so no production path reaches the window, and the residual is recoverable by the normal

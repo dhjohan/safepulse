@@ -11,8 +11,8 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync } from 'node:fs';
-import { rm, unlink } from 'node:fs/promises';
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
+import { rename, rm, unlink } from 'node:fs/promises';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -293,24 +293,17 @@ describe('IPC binder lifecycle', () => {
   test('a gate fault after a real bind followed by a failed cleanup never reports success (D-12)', async () => {
     const runDir = newRunDir();
     const instance = `binder-${randomBytes(4).toString('hex')}`;
-    let failRemovals = 1;
+    let failUnlinks = 1;
     const cleanupOps: DaemonIpcCleanupOps = {
-      rename: (): Promise<void> => Promise.reject(new Error('injected rename failure')),
-      unlink: (path: string): Promise<void> => unlink(path),
-      removeEndpointFile: (endpoint, identity) => {
-        if (failRemovals > 0) {
-          failRemovals -= 1;
-          return Promise.resolve(
-            daemonFailure(
-              'E_DAEMON_CONFIG',
-              'injected cleanup failure',
-              { field: 'endpointCleanup' },
-              ['operator-action'],
-            ),
-          );
+      rename: (from: string, to: string): Promise<void> => rename(from, to),
+      unlink: (path: string): Promise<void> => {
+        if (failUnlinks > 0) {
+          failUnlinks -= 1;
+          return Promise.reject(new Error('injected unlink failure'));
         }
-        return removeDaemonIpcEndpointFile(endpoint, identity);
+        return unlink(path);
       },
+      removeEndpointFile: (endpoint, identity) => removeDaemonIpcEndpointFile(endpoint, identity),
     };
     const fixture = createDaemonFixture({
       ipc: {
@@ -337,20 +330,24 @@ describe('IPC binder lifecycle', () => {
 
     const closed = await fixture.coordinator.close();
     // The model no longer tracks the attempt whose cleanup failed: close()
-    // reaches STOPPED with a residual endpoint artifact left behind. This is
+    // reaches STOPPED with the recorded cleanup failure unsurfaced. This is
     // the documented D-12 double-fault limit, not a fix - and it must not
     // masquerade as a live listener or as a clean startup.
     expect(closed.ok).toBe(true);
     expect(fixture.coordinator.status().lifecycle).toBe('STOPPED');
-    const probe = await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS);
+    // The server was closed before the endpoint cleanup failed, and on POSIX
+    // the socket file was stashed aside by the cleanup attempt, so the endpoint
+    // itself reads absent on both platforms - never a live listener.
+    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    const stranded = readdirSync(runDir).filter((name) => name.includes('.closing-'));
     if (process.platform === 'win32') {
-      // The server was closed before the endpoint cleanup failed: no live
-      // listener survives on either platform.
-      expect(probe).toBe('absent');
+      // No socket file exists on Windows, so there is nothing to stash or leak.
+      expect(stranded).toHaveLength(0);
     } else {
-      // The socket file outlives the untracked cleanup failure; the closed
-      // server answers ECONNREFUSED, so the artifact reads as stale, not live.
-      expect(probe).toBe('stale');
+      // The actual D-12 residual: the stashed socket file was renamed aside,
+      // the unlink that would have removed it failed, and the model dropped
+      // the set, so nothing ever retries that unlink. The artifact leaks.
+      expect(stranded).toHaveLength(1);
     }
 
     // The residual must not poison a later bind: a fresh coordinator on the
