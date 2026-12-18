@@ -11,8 +11,8 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync } from 'node:fs';
-import { rm, unlink } from 'node:fs/promises';
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
+import { rename, rm, unlink } from 'node:fs/promises';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -287,6 +287,78 @@ describe('IPC binder lifecycle', () => {
     }
     const closed = unwrap(await closing);
     expect(closed.lifecycle).toBe('STOPPED');
+    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+  });
+
+  test('a gate fault after a real bind followed by a failed cleanup never reports success (D-12)', async () => {
+    const runDir = newRunDir();
+    const instance = `binder-${randomBytes(4).toString('hex')}`;
+    let failUnlinks = 1;
+    const cleanupOps: DaemonIpcCleanupOps = {
+      rename: (from: string, to: string): Promise<void> => rename(from, to),
+      unlink: (path: string): Promise<void> => {
+        if (failUnlinks > 0) {
+          failUnlinks -= 1;
+          return Promise.reject(new Error('injected unlink failure'));
+        }
+        return unlink(path);
+      },
+      removeEndpointFile: (endpoint, identity) => removeDaemonIpcEndpointFile(endpoint, identity),
+    };
+    const fixture = createDaemonFixture({
+      ipc: {
+        instance,
+        runtimeDir: runDir,
+        credentials: { agent: generateDaemonIpcCredential() },
+        cleanupOps,
+      },
+    });
+    fixtures.push(fixture);
+    const endpoint = agentEndpointFor(instance, runDir);
+
+    // D-12's double fault: the gate rejects after listen() really succeeded,
+    // and the cleanup of that bound set fails too. The bind failure is the
+    // reported outcome; the cleanup failure must be recorded, not swallowed.
+    fixture.gate.failNext(
+      (point) => point.kind === 'after-effect' && point.effect.effect === 'bind-listeners',
+    );
+    const started = await fixture.coordinator.start();
+    expect(started.ok).toBe(false);
+    if (!started.ok) {
+      expect(started.error.code).toBe('E_DAEMON_INVARIANT');
+    }
+
+    const closed = await fixture.coordinator.close();
+    // The model no longer tracks the attempt whose cleanup failed: close()
+    // reaches STOPPED with the recorded cleanup failure unsurfaced. This is
+    // the documented D-12 double-fault limit, not a fix - and it must not
+    // masquerade as a live listener or as a clean startup.
+    expect(closed.ok).toBe(true);
+    expect(fixture.coordinator.status().lifecycle).toBe('STOPPED');
+    // The server was closed before the endpoint cleanup failed, and on POSIX
+    // the socket file was stashed aside by the cleanup attempt, so the endpoint
+    // itself reads absent on both platforms - never a live listener.
+    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    const stranded = readdirSync(runDir).filter((name) => name.includes('.closing-'));
+    if (process.platform === 'win32') {
+      // No socket file exists on Windows, so there is nothing to stash or leak.
+      expect(stranded).toHaveLength(0);
+    } else {
+      // The actual D-12 residual: the stashed socket file was renamed aside,
+      // the unlink that would have removed it failed, and the model dropped
+      // the set, so nothing ever retries that unlink. The artifact leaks.
+      expect(stranded).toHaveLength(1);
+    }
+
+    // The residual must not poison a later bind: a fresh coordinator on the
+    // same endpoint handles it through the ordinary stale-endpoint path.
+    const successor = createDaemonFixture({
+      ipc: { instance, runtimeDir: runDir, credentials: { agent: generateDaemonIpcCredential() } },
+    });
+    fixtures.push(successor);
+    expect(unwrap(await successor.coordinator.start()).lifecycle).toBe('READY');
+    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(unwrap(await successor.coordinator.close()).lifecycle).toBe('STOPPED');
     expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
   });
 

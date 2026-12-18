@@ -322,6 +322,29 @@ model's definitive-bind-failure rule, not a reported success.
 the resource pending like `listeners-unbind-failed` does), or keep failed post-bind sets in a
 registry that an explicit close drains before reporting `STOPPED`.
 
+**E4.2 cross-check (2026-12-18):** the window is now pinned by a focused integration test
+(`ipc-binder.test.ts`, "a gate fault after a real bind followed by a failed cleanup never
+reports success (D-12)"). Observed behavior under the double fault:
+
+- `start()` fails with `E_DAEMON_INVARIANT` (the bind failure is the reported outcome; never a
+  success).
+- `close()` reaches `STOPPED` even though the endpoint cleanup failed: the attempt is no longer
+  tracked, so the recorded teardown failure is not surfaced to close. This is the exact
+  untracked-residual window the finding describes.
+- The residual is an _artifact_, not a live listener: the server is closed before the endpoint
+  cleanup runs, so the endpoint probes `absent` on both platforms. On POSIX the actual leftover
+  is a stashed socket file (a `.closing-*` path): the cleanup renamed it aside, the unlink that
+  would have removed it failed, and the model dropped the set, so nothing ever retries that
+  unlink. On Windows there is no socket file and no cleanup failure at all.
+- A later coordinator on the same endpoint starts and closes cleanly (`READY`, then `absent`);
+  the stranded stash remains behind on POSIX, untracked, which is exactly the documented limit.
+
+Disposition: stays **open as a documented limit**, narrowed by this test. The gate is a test
+seam, so no production path reaches the window, and the residual is recoverable by the normal
+bind path rather than being a live listener. Closing the finding outright would require one of
+the two model changes above; the test does not implement either, it pins the current behavior so
+any future change to this discipline is caught.
+
 ---
 
 ## Closed

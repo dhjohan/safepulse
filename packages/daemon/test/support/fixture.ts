@@ -171,6 +171,11 @@ function createManualEffectGate(): ManualEffectGate {
       resolvePromise = resolve;
       rejectPromise = reject;
     });
+    // A failNext rule rejects at registration, but the matching gate point may
+    // only be reached after real async work (e.g. a listener bind). Marking the
+    // rejection handled up front keeps it from surfacing as an unhandled
+    // rejection in that gap; waitGate still observes it when the rule fires.
+    promise.catch(() => undefined);
     let resolveHit!: () => void;
     const hit = new Promise<void>((resolve) => {
       resolveHit = resolve;
