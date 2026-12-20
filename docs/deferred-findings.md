@@ -303,6 +303,52 @@ correction narrow.
 would (`open-failed`, `recovery-failed`, `store-close-failed`, or the heartbeat/listener
 equivalent), and cover it with an effect-gate fault that would otherwise wedge `start()`.
 
+**E4.3 disposition (2026-12-19):** reviewed the effect bodies one by one against the generic
+catch in `scheduleEffect`. Findings:
+
+- **`run-recovery` has one unguarded await**: `isoOf(this.now())` (node-store.ts, `run-recovery`
+  case) sits **outside** any try/catch. A clock that returns `NaN` (making `new Date(NaN)`
+  throw a `RangeError`), or a test-injected `nowMs` that throws, escapes into the generic
+  catch. The effect's `recoveryOutcomes` entry is recorded, but no `recovery-failed` event is
+  scheduled, so `runRecovery()`'s `waitFor` — which requires both the outcome _and_
+  `state.recovery` to clear — waits forever with no timeout. `open-store` guards the same
+  call inside its try/catch (node-store.ts, `open-store` case); `run-recovery` does not.
+- **Two dependency calls are trusted to return failure Results rather than throw**:
+  `set.listen()` (`bind-listeners`) and `set.close()` (`unbind-listeners`). If either rejects
+  instead of returning its failure envelope, the generic catch fires. For a startup/reacquire
+  attempt the outcome is recorded but no `*-failed` event is scheduled, so `start()`/
+  `reacquire()` (`waitFor` with no timeout) never settle. For an unbind during shutdown,
+  `close()` is saved by the teardown-failure wait it uses, but the model keeps the listeners in
+  `UNBINDING` forever and no `listeners-unbind-failed` ever fires.
+- **The waiters this wedges all poll `waitFor` with `timeoutMs === undefined`**, so there is no
+  upper bound; only a model event or an abandoned drain can unblock them.
+- Everything else is guarded: `open-store`, `close-store`, `start/stop-heartbeat`,
+  `settle-recovered-intent`, and `resolve-drain-abandoned` either catch inside the effect body or
+  only touch non-throwing state. `waitGate` itself cannot throw.
+- The same family of hole exists one layer up for effects that are scheduled without any catch:
+  `scheduleVerifyIntegrity` and `heartbeatOnce` run under `schedule()`, which swallows rejections
+  silently. That failure mode leaves no outcome and no event at all rather than the half-reported
+  one above.
+
+No production-reachable path was demonstrated: with the default clock and the shipped adapters,
+every store and transport failure surfaces as a returned `Result`, so the generic catch is
+unreachable in production paths today. Reaching it requires an injected hostile clock or an
+adapter that violates its Result-returning contract. Accordingly this finding is **narrowed, not
+closed**, and the E4.3 race-matrix suite deliberately pins adjacent behaviours (e.g. a lease loss
+can only be observed once the mutation holding the gate settles) rather than pretend this path is
+covered.
+
+**Still open** — what closes it, in order:
+
+1. Guard `isoOf(this.now())` in `run-recovery` the same way `open-store` does, and either
+   try/catch `set.listen()`/`set.close()` into their dedicated failure paths, or wrap the
+   generic catch so it schedules the correlated failure event for the effect kind it caught
+   (the approach the original text proposes).
+2. Give `start()`, `reacquire()` and `runRecovery()` a bounded `waitFor` timeout that fails
+   closed, so even an unforeseeable future escape degrades to `E_DAEMON_INVARIANT` instead of
+   an unbounded wait.
+3. Cover each with an effect-gate or injected-clock fault test that would otherwise wedge.
+
 ### D-12 — A gate fault after a real listener bind can leave an untracked bound set
 
 |          |                                                               |

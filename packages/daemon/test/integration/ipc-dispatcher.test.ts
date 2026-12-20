@@ -9,279 +9,30 @@
  * assertion depends on wall-clock time.
  */
 
-import { randomBytes } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
-import { createConnection, type Socket } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import { afterEach, describe, expect, test } from 'vitest';
 
+import { DAEMON_IPC_LIMITS, type DaemonIpcResponse, type DaemonResult } from '@safepulse/daemon';
+import type { DaemonIpcClient } from '@safepulse/daemon/node-ipc';
+
+import { buildIntent, ISO } from '../support/fixture.js';
 import {
-  DAEMON_IPC_LIMITS,
-  type DaemonIpcErrorEnvelope,
-  type DaemonIpcResponse,
-  type DaemonResult,
-} from '@safepulse/daemon';
-import {
-  connectDaemonIpcClient,
-  DaemonIpcFrameDecoder,
-  encodeDaemonIpcCredential,
-  generateDaemonIpcCredential,
-  resolveDaemonIpcEndpoint,
-  type DaemonIpcClient,
-  type DaemonIpcEndpoint,
-  type DaemonIpcTimerScheduler,
-} from '@safepulse/daemon/node-ipc';
+  at,
+  callError,
+  callValue,
+  cleanupIpcTestArtifacts,
+  connectClient,
+  expectSuccess,
+  flush,
+  handshake,
+  rawConnect,
+  request,
+  resolveEndpoint,
+  sendRaw,
+  startedFixture,
+} from '../support/ipc-raw.js';
+import { ManualIpcTimerScheduler } from '../support/manual-ipc-timers.js';
 
-import { buildIntent, createDaemonFixture, ISO, type DaemonFixture } from '../support/fixture.js';
-
-const fixtures: DaemonFixture[] = [];
-const runDirs: string[] = [];
-const clients: DaemonIpcClient[] = [];
-const rawSockets: Socket[] = [];
-
-afterEach(async () => {
-  for (const client of clients.splice(0)) {
-    await client.close();
-  }
-  for (const socket of rawSockets.splice(0)) {
-    socket.destroy();
-  }
-  for (const fixture of fixtures.splice(0)) {
-    await fixture.cleanup();
-  }
-  for (const directory of runDirs.splice(0)) {
-    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
-});
-
-function newRunDir(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'safepulse-dispatcher-'));
-  runDirs.push(directory);
-  return directory;
-}
-
-interface FixtureContext {
-  readonly fixture: DaemonFixture;
-  readonly instance: string;
-  readonly runDir: string;
-  readonly agentCredential: Uint8Array;
-  readonly operatorCredential: Uint8Array;
-}
-
-function makeFixture(
-  overrides: { readonly scheduler?: DaemonIpcTimerScheduler } = {},
-): FixtureContext {
-  const runDir = newRunDir();
-  const instance = `dispatcher-${randomBytes(4).toString('hex')}`;
-  const agentCredential = generateDaemonIpcCredential();
-  const operatorCredential = generateDaemonIpcCredential();
-  const fixture = createDaemonFixture({
-    ipc: {
-      instance,
-      runtimeDir: runDir,
-      credentials: { agent: agentCredential, operator: operatorCredential },
-      ...(overrides.scheduler === undefined ? {} : { scheduler: overrides.scheduler }),
-    },
-  });
-  fixtures.push(fixture);
-  return { fixture, instance, runDir, agentCredential, operatorCredential };
-}
-
-function resolveEndpoint(
-  instance: string,
-  runDir: string,
-  role: 'agent' | 'operator',
-): DaemonIpcEndpoint {
-  const resolved = resolveDaemonIpcEndpoint({ instance, role, runtimeDir: runDir });
-  if (!resolved.ok) {
-    throw new Error(`endpoint resolution failed: ${resolved.error.code}`);
-  }
-  return resolved.value;
-}
-
-async function connectClient(
-  endpoint: DaemonIpcEndpoint,
-  credential: Uint8Array,
-  options: { readonly responseTimeoutMs?: number } = {},
-): Promise<DaemonIpcClient> {
-  const result = await connectDaemonIpcClient({
-    path: endpoint.path,
-    credential,
-    responseTimeoutMs: options.responseTimeoutMs ?? 30_000,
-  });
-  if (!result.ok) {
-    throw new Error(`client connect failed: ${result.error.code}`);
-  }
-  clients.push(result.value);
-  return result.value;
-}
-
-function expectSuccess(response: DaemonIpcResponse): unknown {
-  if ('outcome' in response) {
-    throw new Error('expected a success response, received UNKNOWN');
-  }
-  if (!response.result.ok) {
-    throw new Error(`expected success, received ${response.result.error.code}`);
-  }
-  return response.result.value;
-}
-
-/** Awaits the transport result and unwraps the envelope's success value. */
-async function callValue<T>(call: Promise<DaemonResult<DaemonIpcResponse>>): Promise<T> {
-  const result = await call;
-  if (!result.ok) {
-    throw new Error(`transport call failed: ${result.error.code}`);
-  }
-  return expectSuccess(result.value) as T;
-}
-
-/** Awaits the transport result and unwraps the envelope's failure error. */
-async function callError(
-  call: Promise<DaemonResult<DaemonIpcResponse>>,
-): Promise<DaemonIpcErrorEnvelope> {
-  const result = await call;
-  if (!result.ok) {
-    return result.error;
-  }
-  return expectFailure(result.value);
-}
-
-function expectFailure(response: DaemonIpcResponse): DaemonIpcErrorEnvelope {
-  if ('outcome' in response) {
-    throw new Error('expected a failure response, received UNKNOWN');
-  }
-  if (response.result.ok) {
-    throw new Error('expected a failure response, received success');
-  }
-  return response.result.error;
-}
-
-interface RawConnection {
-  readonly socket: Socket;
-  readonly frames: unknown[];
-  readonly closed: Promise<void>;
-  waitForFrame(): Promise<unknown>;
-}
-
-async function rawConnect(path: string): Promise<RawConnection> {
-  const socket = createConnection(path);
-  rawSockets.push(socket);
-  const decoder = new DaemonIpcFrameDecoder();
-  const frames: unknown[] = [];
-  const waiters: ((frame: unknown) => void)[] = [];
-  let consumed = 0;
-  const closed = new Promise<void>((resolveClosed) => {
-    socket.once('close', () => {
-      resolveClosed();
-    });
-  });
-  socket.on('data', (chunk: Buffer) => {
-    const decoded = decoder.push(chunk);
-    if (!decoded.ok) {
-      return;
-    }
-    for (const frame of decoded.value) {
-      frames.push(frame);
-      const waiter = waiters.shift();
-      waiter?.(frame);
-    }
-  });
-  socket.on('error', () => undefined);
-  await new Promise<void>((resolveConnect, rejectConnect) => {
-    socket.once('connect', () => {
-      resolveConnect();
-    });
-    socket.once('error', (error: Error) => {
-      rejectConnect(error);
-    });
-  });
-  return {
-    socket,
-    frames,
-    closed,
-    waitForFrame(): Promise<unknown> {
-      const ready = frames[consumed];
-      if (ready !== undefined) {
-        consumed += 1;
-        return Promise.resolve(ready);
-      }
-      return new Promise<unknown>((resolveFrame) => {
-        waiters.push((frame) => {
-          consumed += 1;
-          resolveFrame(frame);
-        });
-      });
-    },
-  };
-}
-
-function sendRaw(socket: Socket, value: unknown): void {
-  socket.write(`${JSON.stringify(value)}\n`);
-}
-
-async function handshake(raw: RawConnection, credential: Uint8Array): Promise<void> {
-  sendRaw(raw.socket, { v: 1, credential: encodeDaemonIpcCredential(credential) });
-  await flush();
-}
-
-async function flush(turns = 20): Promise<void> {
-  for (let turn = 0; turn < turns; turn += 1) {
-    await new Promise<void>((resolveTurn) => {
-      setImmediate(resolveTurn);
-    });
-  }
-}
-
-/** A manual clock standing in for the IPC deadline scheduler. */
-class ManualIpcTimerScheduler implements DaemonIpcTimerScheduler {
-  readonly #timers: { callback: () => void; delayMs: number; handle: number }[] = [];
-  #nextHandle = 1;
-
-  setTimeout(callback: () => void, delayMs: number): unknown {
-    const handle = this.#nextHandle;
-    this.#nextHandle += 1;
-    this.#timers.push({ callback, delayMs, handle });
-    return handle;
-  }
-
-  clearTimeout(handle: unknown): void {
-    const index = this.#timers.findIndex((timer) => timer.handle === handle);
-    if (index >= 0) {
-      this.#timers.splice(index, 1);
-    }
-  }
-
-  get activeDelays(): number[] {
-    return this.#timers.map((timer) => timer.delayMs);
-  }
-
-  fireAll(): void {
-    for (const timer of this.#timers.splice(0)) {
-      timer.callback();
-    }
-  }
-}
-async function startedFixture(
-  overrides: { readonly scheduler?: DaemonIpcTimerScheduler } = {},
-): Promise<FixtureContext> {
-  const context = makeFixture(overrides);
-  const started = await context.fixture.coordinator.start();
-  if (!started.ok) {
-    throw new Error(`fixture could not start: ${started.error.code}`);
-  }
-  if (started.value.lifecycle !== 'READY') {
-    throw new Error('fixture did not reach READY');
-  }
-  return context;
-}
-
-function request(id: string, operation: string, args: unknown): Record<string, unknown> {
-  return { v: 1, id, operation, args };
-}
-
+afterEach(cleanupIpcTestArtifacts);
 describe('IPC dispatcher end-to-end mutation flow', () => {
   test('agent prepares and dispatches, operator reads the result back', async () => {
     const { fixture, instance, runDir, agentCredential, operatorCredential } =
@@ -499,14 +250,6 @@ describe('IPC dispatcher operation deadline', () => {
     expect(heartbeat.lifecycle).toBe('READY');
   });
 });
-
-function at<T>(items: readonly T[], index: number): T {
-  const item = items[index];
-  if (item === undefined) {
-    throw new Error(`expected an item at index ${String(index)}`);
-  }
-  return item;
-}
 
 describe('IPC dispatcher mutation budget', () => {
   test('128 unresolved mutations saturate the pair of listeners; the 129th is refused', async () => {
