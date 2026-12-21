@@ -407,6 +407,24 @@ describe('process-scoped ownership', () => {
     expect(second).not.toBe(first);
   });
 
+  test('close reports a failed lease release instead of silently succeeding', async () => {
+    const databasePath = newPath('proc-close-release-fails');
+    const time = clock();
+    const store = openWritable(databasePath, 'owner-close-failure', time);
+
+    const damaged = new Database(databasePath);
+    damaged.exec(
+      "CREATE TRIGGER ownership_release_abort BEFORE UPDATE ON ledger_ownership BEGIN SELECT RAISE(ABORT, 'release blocked'); END",
+    );
+    damaged.close();
+
+    const result = await store.close();
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('E_LEDGER_IO');
+    }
+  });
+
   test('closing the first handle does not release the lease for the second', async () => {
     const databasePath = newPath('proc-close');
     const time = clock();
