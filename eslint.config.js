@@ -5,6 +5,26 @@ import prettier from 'eslint-config-prettier';
 const typescriptFiles = ['**/*.ts', '**/*.mts', '**/*.cts'];
 const toTypeCheckedConfiguration = (config) => ({ ...config, files: typescriptFiles });
 
+const baseRestrictedSyntax = [
+  {
+    selector: 'TSAnyKeyword',
+    message: 'Use unknown and validate domain input at trust boundaries.',
+  },
+  {
+    selector: 'TSAsExpression > TSAnyKeyword',
+    message:
+      'Never cast to any. It erases the boundary type that the surrounding validation depends on.',
+  },
+  {
+    selector: 'TSTypeAssertion > TSAnyKeyword',
+    message: 'Never assert to any. Validate the value instead.',
+  },
+  {
+    selector: 'Identifier[name="require"]',
+    message: 'Use ESM imports instead of CommonJS require.',
+  },
+];
+
 export default [
   {
     ignores: [
@@ -45,26 +65,7 @@ export default [
     name: 'safepulse/project-rules',
     rules: {
       'no-console': 'error',
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'TSAnyKeyword',
-          message: 'Use unknown and validate domain input at trust boundaries.',
-        },
-        {
-          selector: 'TSAsExpression > TSAnyKeyword',
-          message:
-            'Never cast to any. It erases the boundary type that the surrounding validation depends on.',
-        },
-        {
-          selector: 'TSTypeAssertion > TSAnyKeyword',
-          message: 'Never assert to any. Validate the value instead.',
-        },
-        {
-          selector: 'Identifier[name="require"]',
-          message: 'Use ESM imports instead of CommonJS require.',
-        },
-      ],
+      'no-restricted-syntax': ['error', ...baseRestrictedSyntax],
       'no-restricted-imports': [
         'error',
         {
@@ -91,14 +92,11 @@ export default [
     rules: {
       'no-restricted-syntax': [
         'error',
+        ...baseRestrictedSyntax,
         {
           selector: 'ThrowStatement',
           message:
             'The storage adapter must never throw: return a bounded LedgerResult instead. Engine errors are mapped by mapEngineError.',
-        },
-        {
-          selector: 'Identifier[name="require"]',
-          message: 'Use ESM imports instead of CommonJS require.',
         },
       ],
     },
