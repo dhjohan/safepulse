@@ -560,6 +560,51 @@ describe('IPC handshake and framing enforcement', () => {
     expect(session?.bufferedFrameCount).toBe(0);
   });
 
+  test('bytes delivered while the budget is full are retained until capacity frees', async () => {
+    const counter = { calls: 0 };
+    const gate = new Gate();
+    let signalBudgetReached: (() => void) | undefined;
+    const budgetSignal = new Promise<void>((resolveBudget) => {
+      signalBudgetReached = resolveBudget;
+    });
+    const handler: DaemonIpcRequestHandler = async (message: unknown, role: DaemonIpcRole) => {
+      counter.calls += 1;
+      if (counter.calls === DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION) {
+        signalBudgetReached?.();
+      }
+      await gate.promise;
+      return daemonIpcSuccessResponse(idOf(message), { role, echo: message });
+    };
+    const setup = await createTestListenerSet(handler);
+    const raw = await rawConnect(endpointPath(setup.set.endpoints[0]));
+    sendRaw(raw.socket, { v: 1, credential: encodeDaemonIpcCredential(setup.agentCredential) });
+    await flush();
+
+    const firstChunk = Array.from(
+      { length: DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION },
+      (_, index) =>
+        `${JSON.stringify(requestMessage(`request-capacity-${String(index).padStart(2, '0')}`))}\n`,
+    ).join('');
+    raw.socket.write(firstChunk);
+    await budgetSignal;
+
+    const overflow = `${JSON.stringify(requestMessage('request-capacity-16'))}\n`;
+    raw.socket.write(overflow);
+    await flush();
+    // The overflowing frame is retained, not interpreted yet.
+    expect(counter.calls).toBe(DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION);
+
+    gate.release();
+    const frames = (await Promise.all(
+      Array.from({ length: DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION + 1 }, () =>
+        raw.waitForFrame(),
+      ),
+    )) as DaemonIpcResponse[];
+    expect(frames.map((frame) => frame.id)).toContain('request-capacity-16');
+    expect(frames).toHaveLength(DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION + 1);
+    expect(counter.calls).toBe(DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION + 1);
+  });
+
   test('a protocol failure latches the session: queued requests never start after it', async () => {
     const counter = { calls: [] as string[] };
     const gate = new Gate();
