@@ -49,3 +49,6 @@ coverage/
 *.sqlite-journal
 *.sqlite-shm
 *.sqlite-wal
+
+# Repository pack scratch output
+repomix-output.xml
