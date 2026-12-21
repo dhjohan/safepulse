@@ -41,6 +41,7 @@ import type {
   TargetEvidenceCommandRequest,
   UnknownOutcomeCommandRequest,
 } from './types.js';
+import type { MemberDescriptor } from './ownership-types.js';
 
 /** Operations available to an agent. */
 export interface AgentLedgerPort {
@@ -155,7 +156,7 @@ export interface LedgerStore extends AgentLedgerPort, OperatorLedgerPort, Ledger
    * already being the owner. Members verify the fence but never renew, release, or
    * recover.
    */
-  describeMember(): Promise<LedgerResult<import('./node/ownership-registry.js').MemberDescriptor>>;
+  describeMember(): Promise<LedgerResult<MemberDescriptor>>;
 }
 
 /** Narrowing helper for result inspection in tests and callers. */
