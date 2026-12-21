@@ -1467,6 +1467,27 @@ class SqliteLedgerCore {
         });
       }
 
+      const superseding = this.db
+        .prepare(
+          `SELECT authorization_id
+           FROM retry_authorizations
+           WHERE superseding_intent_id = ?`,
+        )
+        .get(authorization.supersedingIntentId) as { authorization_id: string } | undefined;
+      if (superseding !== undefined) {
+        return failure(
+          createLedgerError({
+            code: 'E_LEDGER_CONFLICT',
+            message: 'the superseding intent is already named by another retry authorization',
+            details: {
+              supersedingIntentId: authorization.supersedingIntentId,
+              authorizationId: superseding.authorization_id,
+            },
+            agentActions: ['request-retry-authorization'],
+          }),
+        );
+      }
+
       this.db
         .prepare(
           `INSERT INTO retry_authorizations
