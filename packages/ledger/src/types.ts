@@ -165,7 +165,7 @@ export interface RecoveryReport {
 
 export interface RetentionPolicy {
   readonly retainedAt: UtcTimestamp;
-  /** Only `FAILED_SAFE` records are eligible; nothing was ever dispatched. */
+  /** Maximum age for compactable terminal records (`FAILED_SAFE`, `RECONCILED_ABSENT`, `ABORTED`). */
   readonly maxFailedSafeAgeDays: number;
   readonly batchSize: number;
 }

@@ -6,14 +6,14 @@ Version 1 defines the storage boundary, the durability protocol, the concurrency
 
 ## What the ledger is not
 
-| Question                                                      | Answer                                                                               |
-| :------------------------------------------------------------ | :----------------------------------------------------------------------------------- |
-| Does the ledger decide policy?                                | No. It stores outcomes that `@safepulse/schema` already validated.                   |
-| Is the ledger a daemon?                                       | No. Version 1 is a library contract. IPC and authentication come later.              |
-| Is the ledger an interception surface?                        | No. No CLI, MCP, or HTTP path touches it yet.                                        |
-| Does it retry mutations?                                      | Never, on any code path.                                                             |
-| Does it authorize dispatch?                                   | It records that dispatch started. Policy eligibility stays with the intent contract. |
-| Is it a backup or durability guarantee against hardware loss? | No. See the durability limits below.                                                 |
+| Question                                                      | Answer                                                                                     |
+| :------------------------------------------------------------ | :----------------------------------------------------------------------------------------- |
+| Does the ledger decide policy?                                | No. It stores outcomes that `@safepulse/schema` already validated.                         |
+| Is the ledger a daemon?                                       | No. Version 1 is a storage boundary; daemon lifecycle and IPC live in `@safepulse/daemon`. |
+| Is the ledger an interception surface?                        | No. No CLI, MCP, or HTTP path touches it yet.                                              |
+| Does it retry mutations?                                      | Never, on any code path.                                                                   |
+| Does it authorize dispatch?                                   | It records that dispatch started. Policy eligibility stays with the intent contract.       |
+| Is it a backup or durability guarantee against hardware loss? | No. See the durability limits below.                                                       |
 
 ## Package boundary
 
@@ -24,7 +24,7 @@ Version 1 defines the storage boundary, the durability protocol, the concurrency
 | `@safepulse/ledger`      | Pure contract: ports, types, errors, claims, dispatch protocol. No Node built-ins, filesystem, process, clock, randomness, network, or environment access. |
 | `@safepulse/ledger/node` | The only permitted home for SQLite, filesystem paths, directory creation, durability pragmas, and crash-test fixtures.                                     |
 
-Version 1 ships the root only. The `/node` entrypoint is introduced together with the storage core, because an export with no implementation behind it would be a boundary that cannot be reviewed or tested.
+Version 1 ships both entrypoints: the pure root and the SQLite implementation behind `/node`. Keeping the boundary explicit means callers can depend on the contract without pulling in the storage engine unless they need it.
 
 Dependency direction is one-way:
 
@@ -96,7 +96,7 @@ Two ports, deliberately separate.
 | `registerRetryAuthorization` | Persist a grant without consuming it.                 |
 | `createSupersedingIntent`    | Consume a grant and create the new intent atomically. |
 | `runRecovery`                | Promote every unfinished intent to unknown.           |
-| `runRetention`               | Compact only records that were never dispatched.      |
+| `runRetention`               | Compact only eligible terminal records.               |
 | `inspectIntegrity`           | Verify projections without mutating anything.         |
 
 The operation lists in `AGENT_LEDGER_OPERATIONS` and `OPERATOR_LEDGER_OPERATIONS` are compile-time checked against the port interfaces in both directions, so a declared operation that is not a real method — or a real method missing from the list — breaks the build, and the two sets are asserted disjoint. The daemon's agent facade additionally carries the `listClaims` read `AGENT_LEDGER_OPERATIONS` names; `describe` remains an engine descriptor (`LedgerEngineDescriptor`), not an operator-port operation.
@@ -201,11 +201,7 @@ projections destroys evidence.
 
 ### Recovery ownership
 
-Recovery assumes the process running it is the only owner of the database. Running
-it while another process has live prepared or dispatched work will promote that
-work to `UNKNOWN_OUTCOME`, which is conservative but not what the owner intended.
-Until a daemon enforces ownership with a lock, this ordering is the caller's
-responsibility (see D-7 in `docs/deferred-findings.md`).
+Recovery requires exclusive ownership. The store acquires and fences that lease itself, so another process cannot run the sweep while this process holds the database. A lease loss fences all later writes; the caller is never allowed to recover on top of an active peer.
 
 ## Retention
 
@@ -541,31 +537,35 @@ choice, its risks, and the verification evidence are recorded in
 - **Unique claim index as the second line of defense.** `natural_key_claims`
   keys on the natural key itself. The collision check decides policy; the unique
   row is what makes the decision atomic across connections.
-- **Only dispatched-free records are compactable.** Retention selects
-  `FAILED_SAFE` rows exclusively, and computes the cutoff with the intent
-  contract's pure timestamp ordering key, so no clock or calendar arithmetic is
-  invented here.
+- **Retention is narrow, not merely old.** It selects only `FAILED_SAFE`,
+  `RECONCILED_ABSENT`, and `ABORTED` records that meet the eligibility rules, and
+  computes the cutoff with the intent contract's pure timestamp ordering key, so
+  no clock or calendar arithmetic is invented here. Absent and aborted records
+  leave a retained key constraint behind.
 - **Engine errors are mapped, not copied.** `SQLITE_BUSY`/`SQLITE_LOCKED` become
   `E_LEDGER_BUSY`, corruption becomes `E_LEDGER_CORRUPT`, everything else becomes
   `E_LEDGER_IO`. The engine's own message is never propagated.
 
-### What version 1 does not yet prove
+### What the current suites prove
 
-The crash-window matrix and multi-process race suite are the next change. What
-version 1 asserts today:
+The recovery suite exercises abrupt-termination durability, commit-boundary
+failures, corruption refusals, retention refusal on damaged projections, and true
+process-level contention. The integration suite covers multi-connection contention,
+retry-grant exclusivity, crash-window recovery, retention eligibility, retained
+constraints, and integrity reporting.
 
 - two connections cannot both prepare the same natural key;
 - an authorization cannot be consumed twice;
 - recovery promotes every unfinished record to `UNKNOWN_OUTCOME` and is
   idempotent;
-- retention never touches a record that was not `FAILED_SAFE`;
+- retention compacts only records eligible under the documented rules and keeps
+  absent/aborted keys constrained after compaction;
 - integrity projections and claim ownership agree with the authoritative records,
   including after a claim has moved to a superseding intent.
 
-It does **not** yet assert abrupt-termination durability, injected commit
-failures, corruption recovery refusals, or true process-level races. Those are
-required before the phase's definition of done is met, and they are deliberately
-not claimed here.
+It still does **not** prove power-loss behaviour across filesystems that reorder
+writes, or an engine fault inside `COMMIT` below the driver boundary. Those limits
+are stated explicitly below.
 
 ### Resolved defects
 
@@ -630,8 +630,7 @@ These are not covered, and the suite does not imply otherwise:
   everywhere, but only POSIX enforces the permission so the "must refuse" assertion
   is POSIX-only; Windows relies on the read-only attribute, which the owner can
   still bypass.
-- **Recovery assumes a single owner.** A second process recovering during live
-  dispatch converts that work to unknown (D-7).
+- **Recovery assumes the lease holder is correct.** Another process cannot recover while this one holds the lease; a lost fence is reported rather than worked around.
 - `:memory:` is rejected (`UNSUPPORTED_IN_MEMORY`), and
   `intents.superseded_by_intent_id` is reserved and always `null` (D-2).
 - No real upstream adapter is exercised: the "upstream" is a local fsynced journal.

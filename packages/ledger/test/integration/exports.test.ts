@@ -75,9 +75,8 @@ test('recovery obligation is available from the built package', () => {
   expect(ledger.requiresRecovery('UNKNOWN_OUTCOME')).toBe(false);
 });
 
-test('the contract does not yet open a database', () => {
-  // Version 1 of this package is the contract only. A store factory would mean
-  // an operational write path shipped without its recovery and race tests.
+test('the pure root does not expose store factories', () => {
+  // The operational APIs belong to `@safepulse/ledger/node`, not the pure root.
   expect(ledger).not.toHaveProperty('openLedgerStore');
   expect(ledger).not.toHaveProperty('createLedgerStore');
 });

@@ -11,8 +11,8 @@
  * engine is introduced behind a separate `@safepulse/ledger/node` entrypoint,
  * which is the only place allowed to touch a file.
  *
- * Version 1 of this package is the contract only. It defines ports, types,
- * errors, and the dispatch protocol; it does not yet open a database.
+ * The root export is the pure storage contract. The SQLite implementation is
+ * available from `@safepulse/ledger/node` and remains outside the root export.
  */
 
 export {

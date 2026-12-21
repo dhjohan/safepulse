@@ -154,7 +154,7 @@ interface IntentRow {
  *   abandoned. That assertion is exactly what makes the key require authorization, so
  *   it is retained as a key constraint rather than discarded.
  *
- * Every target must also be compac table. Aggregate state alone is not enough: a
+ * Every target must also be compactable. Aggregate state alone is not enough: a
  * `HUMAN_RESOLVED` override can leave an `ABORTED` intent holding a committed target,
  * and compacting that would destroy committed collision history.
  *
@@ -175,8 +175,8 @@ interface IntentRow {
  * identically. That is a livelock rather than corruption, but it makes retention
  * permanently unusable on exactly the shape this ledger produces.
  *
- * They apply only to `FAILED_SAFE` records that are *not* failed-safe — that is, only
- * to the class that writes a key constraint. A `FAILED_SAFE` record retains no
+ * They apply only to the class that writes a key constraint — the absent and
+ * aborted tombstones. A `FAILED_SAFE` record retains no
  * constraint, so it cannot collide and stays eligible even when its key belongs to
  * someone else. Excluding it would strand every failed-safe successor whose claim was
  * handed back to its original.
@@ -1943,13 +1943,13 @@ class SqliteLedgerCore {
       // The remaining count is a query, not a count of what happened to fit in
       // the fetch window. Reporting a lower bound as a total would make an
       // operator believe retention had almost finished when it had not.
-      const remainingEligibleCount = this.countEligibleFailedSafeBefore(cutoff);
+      const remainingEligibleCount = this.countEligibleCompactableBefore(cutoff);
 
       return ok({ compactedIntentIds, remainingEligibleCount });
     });
   }
 
-  private countEligibleFailedSafeBefore(cutoff: bigint): number {
+  private countEligibleCompactableBefore(cutoff: bigint): number {
     const rows = this.db
       .prepare(`SELECT updated_at FROM intents WHERE ${RETENTION_ELIGIBLE_PREDICATE}`)
       .all() as { updated_at: string }[];
