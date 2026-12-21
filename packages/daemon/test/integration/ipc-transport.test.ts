@@ -605,6 +605,46 @@ describe('IPC handshake and framing enforcement', () => {
     expect(counter.calls).toBe(DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION + 1);
   });
 
+  test('a second socket error does not escape the connection', async () => {
+    // The error listener must stay installed for the socket's whole lifetime:
+    // a listener registered with `once` would let the second error escape as an
+    // uncaught exception. Emitting two synthetic errors reproduces that shape.
+    const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-error-'));
+    directories.push(directory);
+    const runtimeDir = join(directory, 'run');
+    const instance = `test-${randomBytes(4).toString('hex')}`;
+    const endpoint = unwrap(resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir }));
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+    const credential = generateDaemonIpcCredential();
+    let serverSocket: Socket | undefined;
+    const server = createServer((socket: Socket) => {
+      serverSocket = socket;
+      serveDaemonIpcConnection(socket, {
+        role: 'agent',
+        credential,
+        handler: echoHandler(),
+      });
+    });
+    rawServers.push(server);
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once('error', (error: Error) => {
+        rejectListen(error);
+      });
+      server.listen(endpoint.path, () => {
+        resolveListen();
+      });
+    });
+    const raw = await rawConnect(endpoint.path);
+    sendRaw(raw.socket, { v: 1, credential: encodeDaemonIpcCredential(credential) });
+    await flush();
+    expect(serverSocket).toBeDefined();
+    expect(() => {
+      serverSocket?.emit('error', new Error('injected-1'));
+      serverSocket?.emit('error', new Error('injected-2'));
+    }).not.toThrow();
+  });
+
   test('a protocol failure latches the session: queued requests never start after it', async () => {
     const counter = { calls: [] as string[] };
     const gate = new Gate();

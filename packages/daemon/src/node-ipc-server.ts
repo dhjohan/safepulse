@@ -172,10 +172,11 @@ export function serveDaemonIpcConnection(
       resolveClosed();
     });
   });
-  socket.once('error', () => {
-    // Socket errors are terminal for this connection only. The 'close'
-    // listener above performs cleanup; nothing here may throw into the
-    // listener process.
+  // Socket errors are terminal for this connection only. The 'close' listener
+  // above performs cleanup; keep this handler installed for the socket's whole
+  // lifetime so a second error cannot escape as an unhandled event.
+  socket.on('error', () => {
+    // No-op: the 'close' listener performs cleanup and resolves waiters.
   });
 
   const writeFrame = async (value: unknown): Promise<boolean> => {
