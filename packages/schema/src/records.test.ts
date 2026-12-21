@@ -259,6 +259,15 @@ describe('forbidden field scanning', () => {
     assert.equal(scan.exceededDepth, false);
   });
 
+  test('keeps scanning array entries after the old collection bound', () => {
+    const entries: Record<string, string>[] = Array.from({ length: 40 }, () => ({
+      good: 'value',
+    }));
+    entries[39] = { password: 'secret' };
+    const scan = scanForForbiddenFields({ list: entries });
+    assert.equal(scan.key, 'password');
+  });
+
   test('reports excessive nesting as an error rather than recursing', () => {
     let deep: Record<string, unknown> = { leaf: 'value' };
     for (let depth = 0; depth < 40; depth += 1) {
