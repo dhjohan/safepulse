@@ -822,6 +822,53 @@ describe('IPC client timeout and disconnect semantics', () => {
     expect(responseErrorCode(after)).toBe('OK');
   });
 
+  test('retired correlation IDs are bounded without evicting live calls', async () => {
+    const setup = await createTestListenerSet(echoHandler());
+    const client = unwrap(
+      await connectClient(endpointPath(setup.set.endpoints[0]), setup.agentCredential),
+    );
+
+    for (let index = 0; index <= 4096; index += 1) {
+      const response = unwrap(
+        await client.call(requestMessage(`request-bounded-${String(index)}`)),
+      );
+      expect(responseErrorCode(response)).toBe('OK');
+    }
+
+    // The oldest settled ID has fallen out of the 4096-entry bound, so it can
+    // be used again. IDs still in flight are unaffected by this eviction path.
+    const reused = unwrap(await client.call(requestMessage('request-bounded-0')));
+    expect(responseErrorCode(reused)).toBe('OK');
+  }, 10_000);
+
+  test('a live call survives eviction of every settled id', async () => {
+    const gate = new Gate();
+    let gated = false;
+    const setup = await createTestListenerSet(
+      async (message: unknown, role: DaemonIpcRole): Promise<DaemonIpcResponse> => {
+        if (!gated) {
+          gated = true;
+          await gate.promise;
+        }
+        return daemonIpcSuccessResponse(idOf(message), { role, echo: message });
+      },
+    );
+    const client = unwrap(
+      await connectClient(endpointPath(setup.set.endpoints[0]), setup.agentCredential),
+    );
+
+    const live = client.call(requestMessage('request-live'));
+    for (let index = 0; index <= 4096; index += 1) {
+      const response = unwrap(
+        await client.call(requestMessage(`request-bounded-${String(index)}`)),
+      );
+      expect(responseErrorCode(response)).toBe('OK');
+    }
+    gate.release();
+    const response = unwrap(await live);
+    expect(responseErrorCode(response)).toBe('OK');
+  }, 10_000);
+
   test('disconnecting with a pending call resolves as outcome unknown', async () => {
     const gate = new Gate();
     const setup = await createTestListenerSet(async (message: unknown, role: DaemonIpcRole) => {
