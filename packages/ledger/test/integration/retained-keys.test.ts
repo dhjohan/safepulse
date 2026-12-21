@@ -547,6 +547,31 @@ describe('tombstoned identifiers and integrity', () => {
     );
     expect(problems).toContain('MISSING_RETAINED_CONSTRAINT');
   });
+
+  test('a retained constraint pointing at a foreign target is reported', async () => {
+    const databasePath = newPath('retained-extra-constraint');
+    const store = await open(databasePath);
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-extra-a', KEY, 'target-extra-a'),
+      }),
+    );
+    await toAbsent(store, 'intent-extra-a', ANCHOR);
+    unwrap(await sweep(store));
+
+    const db = new Database(databasePath);
+    db.prepare('UPDATE retained_key_constraints SET target_id = ? WHERE natural_key = ?').run(
+      'target-not-in-record',
+      KEY,
+    );
+    db.close();
+
+    const problems = unwrap(await store.inspectIntegrity()).problems.map(
+      (problem) => problem.problem,
+    );
+    expect(problems).toContain('RETAINED_CONSTRAINT_MISMATCH');
+    expect(problems).toContain('EXTRA_RETAINED_CONSTRAINT');
+  });
 });
 
 /**
