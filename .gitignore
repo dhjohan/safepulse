@@ -1,4 +1,6 @@
 # Secrets and local configuration
+# Private local handoff notes (never commit)
+HANDOFF.md
 .env*
 !.env.example
 !.env.*.example
