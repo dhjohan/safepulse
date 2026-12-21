@@ -247,6 +247,41 @@ describe('integrity detects what the API forbids', () => {
     expect(await problemsOf(harness.store)).toEqual([]);
   });
 
+  test('target rows may be stored in a different order than the record declares', async () => {
+    const harness = await openHarness('negative-target-order');
+    const record: IntentRecord = {
+      ...candidate(
+        'intent-negative-order',
+        'github:acme/widgets:first',
+        'target-zzz-0001',
+        ANCHOR_A,
+      ),
+      targets: [
+        {
+          targetId: 'target-zzz-0001',
+          naturalKey: 'github:acme/widgets:first',
+          targetState: 'INTENT_PREPARED',
+          payloadSha256: null,
+          anchorRef: ANCHOR_A,
+          evidenceRefs: [],
+        },
+        {
+          targetId: 'target-aaa-0002',
+          naturalKey: 'github:acme/widgets:second',
+          targetState: 'INTENT_PREPARED',
+          payloadSha256: null,
+          anchorRef: ANCHOR_B,
+          evidenceRefs: [],
+        },
+      ],
+    };
+    unwrap(await harness.store.prepareIntent({ candidate: record }));
+
+    expect(await problemsOf(harness.store)).toEqual([]);
+    const recovery = await harness.store.runRecovery({ recoveredAt: '2020-01-01T00:00:01Z' });
+    expect(recovery.ok).toBe(true);
+  });
+
   test('a committed intermediate link is reported, not accepted as lineage', async () => {
     const harness = await openHarness('negative-committed');
     await buildChain(harness);
