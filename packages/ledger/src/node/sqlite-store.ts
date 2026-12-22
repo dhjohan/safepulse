@@ -934,7 +934,7 @@ class SqliteLedgerCore {
     const ownedBefore = new Set<string>();
     for (const target of record.targets) {
       const existing = this.claimRow(target.naturalKey);
-      if (existing !== null && existing.intent_id === record.intentId) {
+      if (existing?.intent_id === record.intentId) {
         ownedBefore.add(target.naturalKey);
       }
     }
@@ -2987,8 +2987,7 @@ export function openLedgerStore(
   }
 
   const joined =
-    joining !== null &&
-    current.lease.fencingToken === joining.lease.fencingToken &&
+    current.lease.fencingToken === joining?.lease.fencingToken &&
     current.lease.processKey === joining.lease.processKey &&
     current.expiresAtMs > ownership.nowMs();
 

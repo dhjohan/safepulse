@@ -606,8 +606,7 @@ function settleResources(state: CoordinatorState): TransitionResult {
   const attempt = current.attempt;
 
   if (
-    attempt !== null &&
-    attempt.disposition === 'ACTIVE' &&
+    attempt?.disposition === 'ACTIVE' &&
     attempt.kind === 'REACQUISITION' &&
     attempt.phase === 'ACQUIRING' &&
     current.lifecycle !== 'STOPPING' &&
@@ -734,8 +733,7 @@ function acceptRecovery(
 
   const attempt = current.attempt;
   if (
-    attempt !== null &&
-    attempt.id === recoveryId &&
+    attempt?.id === recoveryId &&
     attempt.disposition === 'ACTIVE' &&
     attempt.phase === 'RECOVERING'
   ) {
@@ -797,8 +795,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
           schemaVersion: event.schemaVersion,
         });
         if (
-          currentAttempt !== null &&
-          currentAttempt.id === event.attemptId &&
+          currentAttempt?.id === event.attemptId &&
           currentAttempt.disposition === 'ACTIVE' &&
           currentAttempt.phase === 'ACQUIRING' &&
           state.lifecycle !== 'STOPPING'
@@ -850,7 +847,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
       }
       const withoutStore = changed(state, { store: { phase: 'NONE' }, schemaVersion: null });
       const attempt = state.attempt;
-      if (attempt !== null && attempt.id === event.attemptId && attempt.disposition === 'ACTIVE') {
+      if (attempt?.id === event.attemptId && attempt.disposition === 'ACTIVE') {
         return cleanupAttempt(withoutStore, 'CLEANING_UP');
       }
       return withEffects(withoutStore, []);
@@ -907,8 +904,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
     case 'recovery-completed-with': {
       const startupAttempt = state.attempt;
       if (
-        startupAttempt !== null &&
-        startupAttempt.id === event.recoveryId &&
+        startupAttempt?.id === event.recoveryId &&
         startupAttempt.disposition === 'ACTIVE' &&
         startupAttempt.phase === 'RECOVERING'
       ) {
@@ -928,8 +924,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
     case 'recovery-failed': {
       const attempt = state.attempt;
       if (
-        attempt !== null &&
-        attempt.id === event.recoveryId &&
+        attempt?.id === event.recoveryId &&
         attempt.disposition === 'ACTIVE' &&
         attempt.phase === 'RECOVERING'
       ) {
@@ -966,8 +961,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
           listeners: { phase: 'BOUND', attemptId: event.attemptId },
         });
         if (
-          attempt !== null &&
-          attempt.id === event.attemptId &&
+          attempt?.id === event.attemptId &&
           attempt.disposition === 'ACTIVE' &&
           attempt.phase === 'BINDING' &&
           state.lifecycle !== 'STOPPING' &&
@@ -1036,8 +1030,7 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
           heartbeat: { phase: 'RUNNING', attemptId: event.attemptId },
         });
         if (
-          attempt !== null &&
-          attempt.id === event.attemptId &&
+          attempt?.id === event.attemptId &&
           attempt.disposition === 'ACTIVE' &&
           attempt.phase === 'HEARTBEATING' &&
           state.lifecycle !== 'STOPPING' &&

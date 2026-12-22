@@ -752,24 +752,18 @@ class Coordinator {
     const current = this.state;
     const attempt = current.attempt;
     if (
-      attempt !== null &&
-      attempt.id === recoveryId &&
+      attempt?.id === recoveryId &&
       attempt.disposition === 'ACTIVE' &&
       attempt.phase === 'RECOVERING'
     ) {
       return true;
     }
-    return current.recovery !== null && current.recovery.id === recoveryId;
+    return current.recovery?.id === recoveryId;
   }
 
   private isAttemptLive(attemptId: number, phase: 'VERIFYING'): boolean {
     const attempt = this.state.attempt;
-    return (
-      attempt !== null &&
-      attempt.id === attemptId &&
-      attempt.disposition === 'ACTIVE' &&
-      attempt.phase === phase
-    );
+    return attempt?.id === attemptId && attempt.disposition === 'ACTIVE' && attempt.phase === phase;
   }
 
   private scheduleVerifyIntegrity(store: LedgerStore, attemptId: number): void {
