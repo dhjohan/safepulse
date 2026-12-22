@@ -2360,6 +2360,7 @@ class SqliteLedgerCore {
     // registry decides: only the last close in the process releases, and only after
     // every member has gone. A stale close cannot evict a successor either, because
     // release is scoped to owner, process key, and fencing token.
+    let releaseFailure: LedgerError | null = null;
     if (this.lease !== null && this.slot !== null && this.isLeaseHolder) {
       // A lease belongs to the process, not to one handle. Releasing on every close
       // evicted the owner that other handles in the same process were still using, so the
@@ -2371,13 +2372,16 @@ class SqliteLedgerCore {
       // and fencing token.
       const outcome = removeHolder(this.slot);
       if (outcome.releaseNow) {
-        releaseOwnership(this.db, this.lease);
+        const released = releaseOwnership(this.db, this.lease);
+        if (!released.ok) {
+          releaseFailure = released.error;
+        }
       }
     }
     try {
       this.db.close();
       this.closed = true;
-      return ok(undefined);
+      return releaseFailure === null ? ok(undefined) : failure(releaseFailure);
     } catch (error) {
       return failure(mapEngineError(error));
     }
