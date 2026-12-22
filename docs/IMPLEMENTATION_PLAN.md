@@ -4,11 +4,9 @@ This is the phased implementation plan and status tracker for SafePulse. It is t
 plan of record; normative behavior lives in `docs/contracts/*` and binding contributor
 rules live in `AGENTS.md`. When this file disagrees with a contract, the contract wins.
 
-Current status: **pre-alpha**, Phase 0–E4 through E4.3 complete. `main` is past E4.3
-(PR #51, `85d57b2`): the review-fix stack (#52–#63, with the IPC bounded-frame carry
-recreated as #73) and the tooling bumps (#65–#78) are merged.
-**E4.4 and everything after E4 require explicit approval; the project stops after E4
-until then.**
+Current status: **pre-alpha**, Phase 0–E4 complete. E4.4 (contract/handoff/deferred
+reconciliation) closed the phase.
+**Everything after E4 requires explicit approval; the project stops after E4 until then.**
 
 Each phase lands as one or more focused branches/PRs (`chore/`, `feat/`, `fix/`,
 `sec/`), one logical task per branch, atomic Conventional Commits. No phase begins
@@ -77,7 +75,7 @@ only execution/linearization queue.
 - E3.3 (#46, `ec8b1e8`) — coordinator IPC binder (listeners bound/unbound as lifecycle effects)
 - E3.4 (#47, `25d8e92`) — coordinator-scoped dispatcher, mutation budget, operation deadline
 
-## Phase 4 (E4) — Crash/race matrix through IPC — IN PROGRESS
+## Phase 4 (E4) — Crash/race matrix through IPC — DONE
 
 Scope: crash-window and deterministic race-matrix coverage through the real IPC
 transport and real processes. Test-only; no production code changes.
@@ -85,8 +83,7 @@ transport and real processes. Test-only; no production code changes.
 - E4.1 (#49, `607f74c`) — crash windows through real IPC (unacknowledged-dispatch windows)
 - E4.2 (#50, `e4c0aab`) — lifecycle/budget crash windows (settlement/shutdown/kill/budget saturation)
 - E4.3 (#51, `85d57b2`) — deterministic IPC race matrix (scheduler/gate-driven, zero wall-clock assertions)
-- **E4.4 — NOT STARTED, needs explicit approval.** Contract/handoff/deferred-findings
-  reconciliation.
+- E4.4 — contract/handoff/deferred-findings reconciliation (the phase's close-out).
 
 **STOP after E4.** Do not begin interception, reconcilers, sandbox anti-bypass, or TUI
 work without explicit approval.
