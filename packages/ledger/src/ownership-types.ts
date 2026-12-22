@@ -44,6 +44,13 @@ export interface OwnershipOptions {
 /** Default lease lifetime: tolerant of a slow migration, short enough to recover. */
 export const DEFAULT_OWNERSHIP_TTL_MS = 15_000;
 
+/** A capability describing a member connection. */
+export interface MemberDescriptor {
+  readonly databasePath: string;
+  readonly lease: OwnershipLease;
+  readonly ttlMs: number;
+}
+
 /** Default renewal cadence: one third of the default TTL. */
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;
 

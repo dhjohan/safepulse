@@ -37,20 +37,9 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
-import type { OwnershipLease } from '../ownership-types.js';
+import type { MemberDescriptor, OwnershipLease } from '../ownership-types.js';
 
-/**
- * A capability describing a member connection.
- *
- * Produced only by {@link describeMember} on a live holder. At runtime it is a plain
- * object, which is acceptable because the lease it names is still verified on every
- * write, so a forged descriptor grants no authority beyond what the fence already allows.
- */
-export interface MemberDescriptor {
-  readonly databasePath: string;
-  readonly lease: OwnershipLease;
-  readonly ttlMs: number;
-}
+export type { MemberDescriptor } from '../ownership-types.js';
 
 /**
  * One process's ownership of one database.

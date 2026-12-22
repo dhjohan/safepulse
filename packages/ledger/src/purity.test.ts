@@ -43,6 +43,14 @@ function stripComments(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/^\s*\/\/.*$/gmu, '');
 }
 
+const IMPORT_SPECIFIER = /\b(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/gu;
+
+function importSpecifiers(text: string): readonly string[] {
+  return [...text.matchAll(IMPORT_SPECIFIER)]
+    .map((match) => match[1])
+    .filter((specifier): specifier is string => specifier !== undefined);
+}
+
 function resolveRelative(fromFile: string, specifier: string): string | null {
   if (!specifier.startsWith('.')) {
     return null;
@@ -68,11 +76,7 @@ function scanRootGraph(): GraphScan {
     const text = readFileSync(current, 'utf8');
     const label = current.slice(sourceDirectory.length + 1);
 
-    for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/gu)) {
-      const specifier = match[1];
-      if (specifier === undefined) {
-        continue;
-      }
+    for (const specifier of importSpecifiers(stripComments(text))) {
       if (specifier.startsWith('node:')) {
         problems.push(`${label} imports ${specifier}`);
         continue;
@@ -98,6 +102,16 @@ function scanRootGraph(): GraphScan {
 }
 
 describe('ledger root purity', () => {
+  test('the import scanner recognizes side-effect, dynamic, and re-export imports', () => {
+    expect(importSpecifiers("import 'node:fs';")).toEqual(['node:fs']);
+    expect(importSpecifiers("await import('node:crypto')")).toEqual(['node:crypto']);
+    expect(importSpecifiers(stripComments("// import 'node:fs'\nconst value = 1;"))).toEqual([]);
+    expect(importSpecifiers(stripComments("import /* builtin */ 'node:fs';"))).toEqual(['node:fs']);
+    expect(importSpecifiers("export { value } from '@safepulse/core';")).toEqual([
+      '@safepulse/core',
+    ]);
+  });
+
   test('the root import graph reaches no Node built-in or SQLite driver', () => {
     const { problems } = scanRootGraph();
     expect(problems, problems.join('; ')).toEqual([]);
