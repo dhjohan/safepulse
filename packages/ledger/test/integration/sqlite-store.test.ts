@@ -500,6 +500,27 @@ describe('retry authorization', () => {
     ).toBe('E_RETRY_AUTHORIZATION_CONSUMED');
   });
 
+  test('two distinct grants cannot claim the same superseding intent', async () => {
+    const store = await openStore();
+    unwrap(
+      await store.prepareIntent({
+        candidate: buildIntent({ intentId: 'intent-ledger-0061', naturalKey: KEY }),
+      }),
+    );
+    await toReconciledAbsent(store, 'intent-ledger-0061');
+
+    const first = retryGrant('intent-ledger-0061', [KEY]);
+    unwrap(await store.registerRetryAuthorization({ authorization: first }));
+    const second: RetryAuthorization = {
+      ...first,
+      authorizationId: 'retry-auth-0002',
+      justification: 'a different operator decision for the same successor',
+    };
+    expect(unwrapCode(await store.registerRetryAuthorization({ authorization: second }))).toBe(
+      'E_LEDGER_CONFLICT',
+    );
+  });
+
   test('a grant cannot be registered without a bound superseding intent', async () => {
     const store = await openStore();
     unwrap(
