@@ -2296,6 +2296,25 @@ class SqliteLedgerCore {
         const constraint = this.retainedConstraintRow(target.naturalKey);
         if (constraint?.tombstone_intent_id !== tomb.intent_id) {
           problems.push({ intentId: tomb.intent_id, problem: 'MISSING_RETAINED_CONSTRAINT' });
+        } else if (constraint.target_id !== target.targetId) {
+          problems.push({ intentId: tomb.intent_id, problem: 'RETAINED_CONSTRAINT_MISMATCH' });
+        }
+      }
+      const retainedConstraints = this.db
+        .prepare(
+          `SELECT natural_key, target_id
+           FROM retained_key_constraints
+           WHERE tombstone_intent_id = ?`,
+        )
+        .all(tomb.intent_id) as { natural_key: string; target_id: string }[];
+      for (const constraint of retainedConstraints) {
+        const matches = parsed.value.targets.some(
+          (target) =>
+            target.naturalKey === constraint.natural_key &&
+            target.targetId === constraint.target_id,
+        );
+        if (!matches) {
+          problems.push({ intentId: tomb.intent_id, problem: 'EXTRA_RETAINED_CONSTRAINT' });
         }
       }
     }
