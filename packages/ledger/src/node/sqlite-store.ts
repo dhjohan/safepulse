@@ -2095,10 +2095,7 @@ class SqliteLedgerCore {
         problems.push({ intentId: row.intent_id, problem: 'RECORD_PROJECTION_MISMATCH' });
       }
       const targetRows = this.db
-        .prepare(
-          `SELECT target_id, natural_key, target_state FROM targets WHERE intent_id = ?
-           ORDER BY target_id`,
-        )
+        .prepare(`SELECT target_id, natural_key, target_state FROM targets WHERE intent_id = ?`)
         .all(row.intent_id) as {
         target_id: string;
         natural_key: string;
@@ -2108,11 +2105,13 @@ class SqliteLedgerCore {
         problems.push({ intentId: row.intent_id, problem: 'TARGET_COUNT_MISMATCH' });
         continue;
       }
-      for (const [index, target] of record.targets.entries()) {
-        const projected = targetRows[index];
+      const targetRowsById = new Map(
+        targetRows.map((targetRow) => [targetRow.target_id, targetRow]),
+      );
+      for (const target of record.targets) {
+        const projected = targetRowsById.get(target.targetId);
         if (
-          projected?.target_id !== target.targetId ||
-          projected.natural_key !== target.naturalKey ||
+          projected?.natural_key !== target.naturalKey ||
           projected.target_state !== target.targetState
         ) {
           problems.push({ intentId: row.intent_id, problem: 'TARGET_PROJECTION_MISMATCH' });
