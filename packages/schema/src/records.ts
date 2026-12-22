@@ -121,7 +121,7 @@ export function scanForForbiddenFields(value: unknown): ForbiddenFieldScan {
       return { key: null, exceededDepth: true };
     }
     if (isUnknownArray(current)) {
-      for (const entry of current.slice(0, SCHEMA_LIMITS.maxTargetsPerIntent)) {
+      for (const entry of current) {
         stack.push({ value: entry, depth: depth + 1 });
       }
       continue;
