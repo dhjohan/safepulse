@@ -385,6 +385,16 @@ export function serveDaemonIpcConnection(
     // bounded remainder instead of joining the queue.
     const capacity = maxPending - (queue.length + inFlight);
     if (capacity <= 0) {
+      // Bytes already delivered by the socket must not be dropped: retain them
+      // in the bounded remainder so they can be drained once capacity frees.
+      const retained = decoder.pushBounded(chunk, 0);
+      if (!retained.ok) {
+        void failConnection(
+          daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', retained.error),
+        );
+        return;
+      }
+      remainderPending = retained.value.hasRemainder;
       socket.pause();
       return;
     }
