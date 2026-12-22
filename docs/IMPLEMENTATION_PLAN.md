@@ -1,0 +1,159 @@
+# SafePulse Implementation Plan
+
+This is the phased implementation plan and status tracker for SafePulse. It is the
+plan of record; normative behavior lives in `docs/contracts/*` and binding contributor
+rules live in `AGENTS.md`. When this file disagrees with a contract, the contract wins.
+
+Current status: **pre-alpha**, Phase 0–E4 through E4.3 complete. `main` is at E4.3
+(PR #51, `85d57b2`). The review-fix stack (PRs #52–#63) is open and merges bottom-up.
+**E4.4 and everything after E4 require explicit approval; the project stops after E4
+until then.**
+
+Each phase lands as one or more focused branches/PRs (`chore/`, `feat/`, `fix/`,
+`sec/`), one logical task per branch, atomic Conventional Commits. No phase begins
+without the previous stop gate being satisfied and explicit approval.
+
+---
+
+## Phase 0 — Repository hardening and contributor guardrails — DONE
+
+Scope: LICENSE, SECURITY.md, CODEOWNERS, CI workflows (SHA-pinned actions), gitleaks,
+pre-commit, pnpm workspace policy, lint/format/typecheck/test gates, Dependabot.
+
+Delivered: hardened repo with the verification gate in `AGENTS.md`. No feature code.
+
+## Phase 1 — Intent contract and state machine — DONE
+
+Scope: `@safepulse/schema` — frozen intent records, state machine, evidence, errors,
+Zod schemas, generated JSON Schema contracts (`docs/contracts/intent-v1.md`,
+`classification-v1.md`).
+
+State machine (v1): `INTENT_PREPARED → {DISPATCHED, FAILED_SAFE, UNKNOWN_OUTCOME}`;
+`DISPATCHED → {COMMITTED, UNKNOWN_OUTCOME}`;
+`UNKNOWN_OUTCOME → {RECONCILED_COMMIT, RECONCILED_ABSENT, NEEDS_HUMAN_RESOLUTION}`;
+`NEEDS_HUMAN_RESOLUTION → {RECONCILED_COMMIT, ABORTED}`.
+
+Delivered: `packages/schema`, pure domain package, no Node I/O.
+
+## Phase 1.5 — Deterministic fingerprinting, redaction, classification — DONE
+
+Scope: `@safepulse/fingerprint` — RFC 8785 canonicalization, redaction,
+mutation classification, salted-HMAC natural-key equality (machine salt injected by
+callers), corpus-tested (`docs/contracts/fingerprint-v1.md`).
+
+Delivered: `packages/fingerprint`, pure root export plus an isolated `./node` digest
+adapter.
+
+## Phase 2 — Durable intent ledger — DONE
+
+Scope: `@safepulse/ledger` — SQLite WAL storage (better-sqlite3@13.2.0), forward-only
+migrations v1–v5 (frozen, SHA-256 guarded), integrity, retention/tombstones, exclusive
+ownership with SQLite-enforced fencing and per-process `process_key`, crash-window
+recovery (`docs/contracts/ledger-v1.md`, ADRs 0001–0004).
+
+Delivered: `packages/ledger`, pure contract `.` + Node adapter `./node`. Write-ahead
+(fsync before dispatch), `UNKNOWN_OUTCOME` on interruption, fenced ownership.
+
+## Phase 3 (E2) — Daemon coordinator lifecycle — DONE (PRs #32–#43)
+
+Scope: `@safepulse/daemon` — pure lifecycle state machine (ADR 0006/0008/0009),
+coordinator linearization (FIFO, generation-keyed outcomes), outstanding-dispatch set,
+admission matrix, agent/operator facades (ADR 0007), Node store facade, heartbeat with
+completion-based stop, settlement/admission correctness during teardown.
+
+Delivered. E2 is complete; no further E2 work is approved.
+
+## Phase 3.5 (E3) — Local IPC transport — DONE (PRs #44–#47)
+
+Scope: local-only IPC (named pipe on Windows, Unix socket on POSIX; no TCP), 256 KiB
+framing, per-role credentials, protocol v1 (`docs/contracts/daemon-v1.md`), coordinator
+binder, dispatcher with the 128 unresolved-mutation budget and 5-minute operation
+deadline. Agent/operator frames route to their facades; the coordinator FIFO stays the
+only execution/linearization queue.
+
+- E3.1 (#44, `3b9720c`) — pure IPC protocol and validation
+- E3.2 (#45, `371eb15`) — Node IPC transport primitives + re-audit corrective pass
+- E3.3 (#46, `ec8b1e8`) — coordinator IPC binder (listeners bound/unbound as lifecycle effects)
+- E3.4 (#47, `25d8e92`) — coordinator-scoped dispatcher, mutation budget, operation deadline
+
+## Phase 4 (E4) — Crash/race matrix through IPC — IN PROGRESS
+
+Scope: crash-window and deterministic race-matrix coverage through the real IPC
+transport and real processes. Test-only; no production code changes.
+
+- E4.1 (#49, `607f74c`) — crash windows through real IPC (unacknowledged-dispatch windows)
+- E4.2 (#50, `e4c0aab`) — lifecycle/budget crash windows (settlement/shutdown/kill/budget saturation)
+- E4.3 (#51, `85d57b2`) — deterministic IPC race matrix (scheduler/gate-driven, zero wall-clock assertions)
+- **E4.4 — NOT STARTED, needs explicit approval.** Contract/handoff/deferred-findings
+  reconciliation.
+
+**STOP after E4.** Do not begin interception, reconcilers, sandbox anti-bypass, or TUI
+work without explicit approval.
+
+### Open review-fix stack
+
+PRs #52–#63 (single-commit branches, stacked bottom-up on `main`): ledger integrity
+target matching, IPC bounded-frame carry, schema resolution-detail bound, purity
+import scan, lint restricted-syntax extension, schema forbidden-field scan, ledger
+grant-conflict mapping, ledger close/release failure surfacing, IPC client correlation
+bound, IPC socket error handlers, ledger retained-constraint integrity, docs drift
+cleanup. PR #64 (`chore/handoff-private`) stops tracking the private handoff notes.
+
+## Phase 5 — Interception surfaces — NOT STARTED (needs approval)
+
+Scope: MCP proxy (stdio + Streamable HTTP, manifest overrides), CLI shims
+(`gh`/`git`/`kubectl` via PATH, raw argv arrays), HTTP(S) egress proxy (destination
+tracking; payload inspection only when explicitly enabled). See `README.md`.
+
+## Phase 6 — Reconcilers and human escalation — NOT STARTED (needs approval)
+
+Scope: pluggable read-only reconcilers (GitHub, Git, Kubernetes first), evidence-gated
+`RECONCILED_COMMIT` / `RECONCILED_ABSENT` transitions, human escalation queue for
+`NEEDS_HUMAN_RESOLUTION`. Probes must never mutate; inconclusive/unauthorized/
+rate-limited/offline probes must not prove absence.
+
+## Phase 7 — Sandbox integration and chaos hardening — NOT STARTED (needs approval)
+
+Scope: sandbox integration, anti-bypass analysis, chaos/fault-injection hardening
+(including injectable fault points for disk-capacity/power-loss coverage, deferred
+finding D-8).
+
+## Phase 8 — Operator tooling — NOT STARTED (needs approval)
+
+Scope: operator TUI / admin surface. Lifecycle and administration remain operator-only
+(ADR 0008); agent dispatch APIs never gain operator powers.
+
+---
+
+## Cross-cutting rules (all phases)
+
+- Write-ahead intent: persist and fsync before any mutating dispatch.
+- Interrupted/unfinished dispatch is `UNKNOWN_OUTCOME`, never "unsent".
+- Reconcilers are read-only; weak probes never prove absence.
+- Redact secrets before persistence; never log credentials, headers, cookies, or
+  connection-string passwords.
+- Agent dispatch APIs are separate from operator-only resolution/admin APIs (ADR 0007).
+- State-machine changes require updated transition-matrix tests and
+  `docs/contracts/intent-v1.md` in the same change.
+- Frozen migrations are never edited; new forward-only migrations only.
+- Open deferred findings (`docs/deferred-findings.md`): D-1, D-2, D-3, D-4, D-6, D-8,
+  D-11, D-12. Do not delete or close them without addressing them.
+
+## Verification gate (run before completing any change)
+
+```sh
+git diff --check
+pnpm install --frozen-lockfile
+pnpm format:check
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm run build
+pnpm run test:integration
+pnpm run test:recovery
+pnpm audit --audit-level=high
+python -m pre_commit run --all-files
+go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --config .gitleaks.toml --redact --log-opts="--all" .
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/security.yml
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/quality.yml
+```
