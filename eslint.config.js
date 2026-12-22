@@ -5,6 +5,34 @@ import prettier from 'eslint-config-prettier';
 const typescriptFiles = ['**/*.ts', '**/*.mts', '**/*.cts'];
 const toTypeCheckedConfiguration = (config) => ({ ...config, files: typescriptFiles });
 
+const typescriptRestrictedSyntax = [
+  {
+    selector: 'TSAnyKeyword',
+    message: 'Use unknown and validate domain input at trust boundaries.',
+  },
+  {
+    selector: 'TSAsExpression > TSAnyKeyword',
+    message:
+      'Never cast to any. It erases the boundary type that the surrounding validation depends on.',
+  },
+  {
+    selector: 'TSTypeAssertion > TSAnyKeyword',
+    message: 'Never assert to any. Validate the value instead.',
+  },
+  {
+    selector: 'Identifier[name="require"]',
+    message: 'Use ESM imports instead of CommonJS require.',
+  },
+];
+const ledgerAdapterRestrictedSyntax = [
+  ...typescriptRestrictedSyntax,
+  {
+    selector: 'ThrowStatement',
+    message:
+      'The storage adapter must never throw: return a bounded LedgerResult instead. Engine errors are mapped by mapEngineError.',
+  },
+];
+
 export default [
   {
     ignores: [
@@ -45,26 +73,7 @@ export default [
     name: 'safepulse/project-rules',
     rules: {
       'no-console': 'error',
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'TSAnyKeyword',
-          message: 'Use unknown and validate domain input at trust boundaries.',
-        },
-        {
-          selector: 'TSAsExpression > TSAnyKeyword',
-          message:
-            'Never cast to any. It erases the boundary type that the surrounding validation depends on.',
-        },
-        {
-          selector: 'TSTypeAssertion > TSAnyKeyword',
-          message: 'Never assert to any. Validate the value instead.',
-        },
-        {
-          selector: 'Identifier[name="require"]',
-          message: 'Use ESM imports instead of CommonJS require.',
-        },
-      ],
+      'no-restricted-syntax': ['error', ...typescriptRestrictedSyntax],
       'no-restricted-imports': [
         'error',
         {
@@ -89,18 +98,7 @@ export default [
     name: 'safepulse/ledger-adapter-must-not-throw',
     files: ['packages/ledger/src/node/**/*.ts'],
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'ThrowStatement',
-          message:
-            'The storage adapter must never throw: return a bounded LedgerResult instead. Engine errors are mapped by mapEngineError.',
-        },
-        {
-          selector: 'Identifier[name="require"]',
-          message: 'Use ESM imports instead of CommonJS require.',
-        },
-      ],
+      'no-restricted-syntax': ['error', ...ledgerAdapterRestrictedSyntax],
     },
   },
   prettier,
