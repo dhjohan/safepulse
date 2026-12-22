@@ -145,6 +145,23 @@ describe('transition matrix', () => {
       ['NEEDS_HUMAN_RESOLUTION'],
     );
   });
+
+  test('an operator justification longer than the reason detail bound still resolves', () => {
+    const escalated = expectSuccess(
+      requestHumanResolution(unknownSingleTargetIntent(), { occurredAt: LATER_INSTANT }),
+    );
+    const resolved = expectSuccess(
+      resolveHuman(escalated, {
+        resolution: {
+          ...resolutionAbortFixture(),
+          justification: 'x'.repeat(500),
+        },
+        occurredAt: LATER_INSTANT,
+      }),
+    );
+    assert.equal(resolved.resolution.at(-1)?.justification?.length, 500);
+    assert.equal(resolved.stateReason.detail, null);
+  });
 });
 
 describe('frozen tables', () => {

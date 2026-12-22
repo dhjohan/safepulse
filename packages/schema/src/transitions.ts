@@ -1001,7 +1001,7 @@ export function resolveHuman(
     intent,
     nextState,
     occurredAt: request.occurredAt,
-    stateReason: { code: 'HUMAN_RESOLVED', detail: request.resolution.justification },
+    stateReason: { code: 'HUMAN_RESOLVED', detail: null },
     changes: { targets, resolution: resolutionResult.value },
   });
 }
