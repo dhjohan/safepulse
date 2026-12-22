@@ -343,7 +343,7 @@ describe('results never carry payload material', () => {
       expect(canonical).not.toContain('--force');
       // Redaction of the same payloads must still remove credential material.
       const redacted = expectSuccess(
-        await redactPayload(payload as Record<string, unknown>, {
+        await redactPayload(payload, {
           digestProvider,
           machineSalt: salt,
           secretEqualityPolicy: 'omit',
