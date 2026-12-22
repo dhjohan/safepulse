@@ -4,8 +4,9 @@ This is the phased implementation plan and status tracker for SafePulse. It is t
 plan of record; normative behavior lives in `docs/contracts/*` and binding contributor
 rules live in `AGENTS.md`. When this file disagrees with a contract, the contract wins.
 
-Current status: **pre-alpha**, Phase 0–E4 through E4.3 complete. `main` is at E4.3
-(PR #51, `85d57b2`). The review-fix stack (PRs #52–#63) is open and merges bottom-up.
+Current status: **pre-alpha**, Phase 0–E4 through E4.3 complete. `main` is past E4.3
+(PR #51, `85d57b2`): the review-fix stack (#52–#63, with the IPC bounded-frame carry
+recreated as #73) and the tooling bumps (#65–#78) are merged.
 **E4.4 and everything after E4 require explicit approval; the project stops after E4
 until then.**
 
@@ -90,14 +91,16 @@ transport and real processes. Test-only; no production code changes.
 **STOP after E4.** Do not begin interception, reconcilers, sandbox anti-bypass, or TUI
 work without explicit approval.
 
-### Open review-fix stack
+### Merged review-fix stack
 
-PRs #52–#63 (single-commit branches, stacked bottom-up on `main`): ledger integrity
-target matching, IPC bounded-frame carry, schema resolution-detail bound, purity
-import scan, lint restricted-syntax extension, schema forbidden-field scan, ledger
-grant-conflict mapping, ledger close/release failure surfacing, IPC client correlation
-bound, IPC socket error handlers, ledger retained-constraint integrity, docs drift
-cleanup. PR #64 (`chore/handoff-private`) stops tracking the private handoff notes.
+PRs #52–#63 were single-commit branches stacked bottom-up on `main`; all are merged:
+ledger integrity target matching, IPC bounded-frame carry (recreated as #73 after
+#53 was auto-closed when #52's base branch was deleted), schema resolution-detail
+bound, purity import scan, lint restricted-syntax extension, schema forbidden-field
+scan, ledger grant-conflict mapping, ledger close/release failure surfacing, IPC
+client correlation bound, IPC socket error handlers, ledger retained-constraint
+integrity, docs drift cleanup. PR #64 (`chore/handoff-private`) stopped tracking the
+private handoff notes; #70 added this plan.
 
 ## Phase 5 — Interception surfaces — NOT STARTED (needs approval)
 
