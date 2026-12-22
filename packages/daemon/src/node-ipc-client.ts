@@ -59,6 +59,29 @@ function clientFailure(
   return daemonFailure(code, message, { field }, ['operator-action']);
 }
 
+/**
+ * Bounds the retired-id ledger so a long-lived connection cannot accumulate unbounded
+ * memory. At most the 4096 most recently settled ids are remembered; ids still in
+ * flight are tracked separately and are never evicted. Reusing an id that has aged
+ * out of the window is not rejected, so callers that rely on anti-replay across more
+ * than 4096 settlements must mint monotonically increasing ids (a counter or a UUID
+ * per call) rather than recycling a fixed set.
+ */
+const MAX_USED_REQUEST_IDS = 4096;
+
+function rememberUsedId(usedIds: Set<string>, id: string): void {
+  if (usedIds.has(id)) {
+    return;
+  }
+  if (usedIds.size >= MAX_USED_REQUEST_IDS) {
+    const oldest = usedIds.values().next().value;
+    if (oldest !== undefined) {
+      usedIds.delete(oldest);
+    }
+  }
+  usedIds.add(id);
+}
+
 function outcomeUnknown(): DaemonResult<never> {
   return clientFailure(
     'E_DAEMON_OUTCOME_UNKNOWN',
@@ -107,9 +130,10 @@ export async function connectDaemonIpcClient(
   );
   const socket: Socket = createConnection(options.path);
   const pending = new Map<string, PendingCall>();
-  // Every ID that has ever settled on this connection. Reuse after settlement
-  // is refused, which is what makes a late response for a timed-out call
-  // harmless: it can never land on a newer call that recycled the same ID.
+  // The most recent settled ids on this connection. Reuse of one of these is
+  // refused, which is what makes a late response for a timed-out call harmless:
+  // it can never land on a newer call that recycled the same ID. The set is
+  // bounded; ids older than the bound may be reused (see MAX_USED_REQUEST_IDS).
   const usedIds = new Set<string>();
   let closed = false;
   let authFailure: DaemonResult<never> | null = null;
@@ -122,7 +146,7 @@ export async function connectDaemonIpcClient(
     }
     pending.delete(id);
     scheduler.clearTimeout(call.timer);
-    usedIds.add(id);
+    rememberUsedId(usedIds, id);
     call.resolve(result);
     return true;
   };

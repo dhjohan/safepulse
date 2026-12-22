@@ -485,7 +485,10 @@ timed out, or failed to write - the client refuses to reuse it, and a response c
 an already-settled ID is ignored rather than matched to a newer call. Without that rule a
 late response for a timed-out mutation could resolve a different operation that recycled
 the same ID, reporting one operation's outcome as another's. IDs may be reused across
-connections; the guarantee is per connection lifetime.
+connections; the guarantee is per connection lifetime. To bound memory on long-lived
+connections the client retains at most the 4096 most recently settled IDs; reusing an ID
+that has aged out of that window is not rejected. Callers that need anti-replay beyond
+the window must mint monotonically increasing IDs (a counter or a UUID per call).
 
 ## Operation surfaces
 
