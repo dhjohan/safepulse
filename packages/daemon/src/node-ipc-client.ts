@@ -209,7 +209,7 @@ export async function connectDaemonIpcClient(
       }
     }
   });
-  socket.once('error', () => {
+  socket.on('error', () => {
     markClosed();
   });
   socket.once('close', () => {
