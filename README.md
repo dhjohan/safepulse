@@ -2,7 +2,7 @@
 
 A local side-effect intent ledger and unknown-outcome reconciliation proxy for autonomous coding and operations agents.
 
-> **Status: pre-alpha.** SafePulse is not yet installable or released. This repository currently contains the determinism foundations of the implementation: a pure intent contract and state machine (`@safepulse/schema`), deterministic payload fingerprinting, redaction and mutation classification (`@safepulse/fingerprint`), and the durable intent ledger (`@safepulse/ledger`, SQLite storage core). The daemon, interception surfaces, and reconcilers are not implemented yet. The implementation is Node.js + TypeScript, Windows-first with portable Unix/macOS abstractions.
+> **Status: pre-alpha.** SafePulse is not yet installable or released. This repository currently contains the determinism foundations, the durable SQLite intent ledger, and the local daemon coordinator and IPC foundation: a pure intent contract and state machine (`@safepulse/schema`), deterministic payload fingerprinting, redaction and mutation classification (`@safepulse/fingerprint`), the storage-backed coordinator and local IPC transport (`@safepulse/daemon`), and the durable intent ledger (`@safepulse/ledger`, SQLite storage core). Interception surfaces, automatic reconcilers, and sandbox integration are not implemented yet. The implementation is Node.js + TypeScript, Windows-first with portable Unix/macOS abstractions.
 
 ## Why SafePulse
 
@@ -71,14 +71,15 @@ Completed milestones:
 1. Repository hardening and contributor guardrails.
 2. Intent contract and state machine (records, transitions, evidence, errors).
 3. Deterministic payload fingerprinting and secret redaction.
+4. Durable intent ledger (SQLite storage, ownership, recovery, retention).
+5. Daemon coordinator lifecycle and local IPC transport foundation.
 
 Directional milestones:
 
-1. Repository hardening and contributor guardrails.
-2. Core intent-ledger daemon, CLI shims, and operator controls.
-3. MCP and HTTP(S) interception.
-4. GitHub, Git, and Kubernetes reconcilers with human escalation.
-5. Sandbox integration and chaos/fault-injection hardening.
+1. CLI shims and operator controls.
+2. MCP and HTTP(S) interception.
+3. GitHub, Git, and Kubernetes reconcilers with human escalation.
+4. Sandbox integration and chaos/fault-injection hardening.
 
 This roadmap is directional and is not a release commitment.
 
