@@ -742,6 +742,13 @@ against an in-memory stand-in.
     not synthesize a failure.
 29. A failed store close remains `STOPPING` and is retried only by an explicit later close.
 
+E4 extends that minimum through the real IPC transport and real processes (test-only; no
+production code changes): unacknowledged crash windows around prepare, dispatch, and
+settlement, lifecycle/budget crash windows during quiescence and shutdown, and a
+deterministic scheduler/gate-driven race matrix (`packages/daemon/test/recovery/crash-windows.test.ts`,
+`packages/daemon/test/recovery/lifecycle-crash-windows.test.ts`,
+`packages/daemon/test/integration/ipc-race-matrix.test.ts`).
+
 ## Limits on the daemon's own claims
 
 The daemon is not the ledger's only client, but it is the only client that owns the process
@@ -770,12 +777,15 @@ E_LEDGER_OWNERSHIP_LOST
 E_LEDGER_RECOVERY_REQUIRED
 E_DAEMON_NOT_READY
 E_DAEMON_ALREADY_RUNNING
+E_DAEMON_SETTLEMENT_NOT_OUTSTANDING
+E_DAEMON_DISPATCHES_OUTSTANDING
+E_DAEMON_DRAIN_ABANDONED
+E_DAEMON_CONFIG
+E_DAEMON_INVARIANT
 E_DAEMON_UNAUTHORIZED
 E_DAEMON_PROTOCOL
-E_DAEMON_OVERLOADED
-E_DAEMON_DISPATCHES_OUTSTANDING
 E_DAEMON_OPERATION_NOT_FOUND
-E_DAEMON_TIMEOUT
+E_DAEMON_OVERLOADED
 E_DAEMON_OUTCOME_UNKNOWN
 ```
 

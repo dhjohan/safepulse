@@ -1,11 +1,10 @@
 # SafePulse Architecture
 
 **Status:** pre-alpha. This document describes the repository as merged on `main` after
-E4.3 (PR #51, `85d57b2`). The review-fix stack (PRs #52–#63) is open and merges
-bottom-up; E4.4 (contract/handoff/deferred reconciliation) is pending and requires
-explicit approval. Normative behaviour lives in `docs/contracts/*`; this file is a map,
-not a contract. When it disagrees with a contract or `AGENTS.md`, the contract and
-`AGENTS.md` win.
+E4.4: the E4 phase is complete. Post-E4 work (interception, reconcilers, sandbox
+anti-bypass, operator tooling) requires explicit approval. Normative behaviour lives in
+`docs/contracts/*`; this file is a map, not a contract. When it disagrees with a contract
+or `AGENTS.md`, the contract and `AGENTS.md` win.
 
 See also: `README.md` (pitch, safety properties), `docs/IMPLEMENTATION_PLAN.md` (phased
 plan and status), `AGENTS.md` (binding contributor rules), `docs/deferred-findings.md`
@@ -30,12 +29,12 @@ Package manager and workspace rules (`pnpm-workspace.yaml`): **pnpm 12.29.0** vi
 | :----------------------- | :-------- |
 | `typescript`             | `5.9.3`   |
 | `vitest`                 | `5.1.2`   |
-| `eslint`                 | `10.16.0` |
+| `eslint`                 | `10.17.0` |
 | `@eslint/js`             | `10.0.1`  |
-| `typescript-eslint`      | `8.74.0`  |
-| `eslint-config-prettier` | `10.1.9`  |
-| `prettier`               | `3.10.2`  |
-| `@types/node`            | `22.20.7` |
+| `typescript-eslint`      | `8.76.0`  |
+| `eslint-config-prettier` | `10.2.0`  |
+| `prettier`               | `3.10.3`  |
+| `@types/node`            | `22.20.8` |
 
 ### Per-package dependencies (exact)
 
@@ -545,8 +544,8 @@ Treat these as guarded; changing any requires a new contract/ADR and coordinated
   `docs/deferred-findings.md`; do not delete or move them to Closed without addressing them.
 - **Branching and history** — never commit directly to `main`, force-push, amend/rebase
   pushed shared commits, or commit scratchpads / local machine paths / runtime databases.
-- **Stop gate** — do not begin the next phase (E4 onward, interception, reconcilers,
-  sandbox anti-bypass, TUI) without explicit approval; stop after the approved step.
+- **Stop gate** — do not begin post-E4 work (interception, reconcilers, sandbox
+  anti-bypass, TUI) without explicit approval; stop after the approved step.
 
 ---
 
