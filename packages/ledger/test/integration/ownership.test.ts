@@ -651,6 +651,28 @@ describe('schema version 5 upgrade', () => {
     }
     db.close();
 
+    // readSchemaState cannot read this fixture (the table has no fencing_token column),
+    // so snapshot exactly what the refusal must protect: journal mode, columns, versions.
+    const snapshot = () => {
+      const db = new Database(databasePath, { readonly: true });
+      try {
+        return {
+          journalMode: String(db.pragma('journal_mode', { simple: true })),
+          columns: (db.prepare('PRAGMA table_info(ledger_ownership)').all() as { name: string }[])
+            .map((row) => row.name)
+            .sort(),
+          versions: (
+            db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as {
+              version: number;
+            }[]
+          ).map((row) => row.version),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    const before = snapshot();
+
     const time = clock();
     const opened = openLedgerStore(
       { databasePath, ownership: ownership('owner-malformed', time) },
@@ -664,6 +686,10 @@ describe('schema version 5 upgrade', () => {
       expect(opened.error.code).toBe('E_LEDGER_UNSUPPORTED_SCHEMA');
       expect(opened.error.details['reason']).toBe('UNKNOWN_OWNERSHIP_SHAPE');
     }
+
+    // The refusal must happen before the journal-mode switch: an unreadable ownership
+    // table is rejected without the database being written at all.
+    expect(snapshot()).toEqual(before);
   });
 
   test('a fresh database and an upgraded one converge on the same schema', () => {

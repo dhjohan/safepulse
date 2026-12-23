@@ -2529,6 +2529,12 @@ function assertOwnershipHistory(db: Database.Database): LedgerResult<void> {
       }),
     );
   }
+  if (shape === 'MALFORMED') {
+    // Same refusal the upgrade path applies after the WAL flip, moved before it: an
+    // ownership table this build cannot read must fail closed, not get its journal mode
+    // migrated first.
+    return failure(malformedOwnershipError(ownershipColumns(db)));
+  }
 
   let row: { id: number } | undefined;
   try {
