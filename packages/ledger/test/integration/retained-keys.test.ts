@@ -11,6 +11,7 @@
  * explicit operator grant must still be able to unblock it atomically.
  */
 
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -571,6 +572,53 @@ describe('tombstoned identifiers and integrity', () => {
     );
     expect(problems).toContain('RETAINED_CONSTRAINT_MISMATCH');
     expect(problems).toContain('EXTRA_RETAINED_CONSTRAINT');
+  });
+
+  test('a tombstone whose payload names a different intent is reported and refused', async () => {
+    const databasePath = newPath('retained-foreign-tombstone');
+    const store = await open(databasePath);
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-foreign-a', KEY, 'target-foreign-a'),
+      }),
+    );
+    await toAbsent(store, 'intent-foreign-a', ANCHOR);
+    unwrap(await sweep(store));
+
+    // Rewrite the tombstone to name a different intent, keeping the digest consistent:
+    // only the identity of the record inside the row can betray the forgery.
+    const db = new Database(databasePath);
+    const row = db
+      .prepare('SELECT record_json FROM retained_record_tombstones WHERE intent_id = ?')
+      .get('intent-foreign-a') as { record_json: string };
+    const forgedJson = JSON.stringify({
+      ...(JSON.parse(row.record_json) as Record<string, unknown>),
+      intentId: 'intent-foreign-forged',
+    });
+    const forgedDigest = createHash('sha256').update(forgedJson, 'utf8').digest('hex');
+    db.prepare(
+      'UPDATE retained_record_tombstones SET record_json = ?, record_digest = ? WHERE intent_id = ?',
+    ).run(forgedJson, forgedDigest, 'intent-foreign-a');
+    db.close();
+
+    const problems = unwrap(await store.inspectIntegrity()).problems.map(
+      (problem) => problem.problem,
+    );
+    expect(problems).toContain('E_LEDGER_CORRUPT');
+
+    // A grant naming the original intent must not rehydrate the forged record.
+    const refused = await store.registerRetryAuthorization({
+      authorization: grant(
+        'foreign',
+        'intent-foreign-a',
+        'intent-foreign-retry',
+        '2020-01-01T00:00:20Z',
+      ),
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.error.code).toBe('E_LEDGER_CORRUPT');
+    }
   });
 });
 
