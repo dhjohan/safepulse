@@ -171,19 +171,25 @@ export function recordAcquisition(
 /**
  * Records a renewal against the entry this slot still owns.
  *
- * Refused when the slot names a superseded generation: renewing a stale entry would keep
- * an expired lease looking live and let a fence that already failed appear renewable.
+ * Refused when the slot is not the registered entry: a superseded generation's entry is
+ * replaced, not mutated, so a slot from an earlier generation points at a detached object.
+ * Renewing that object would report a renewal the registry never recorded and would leave
+ * the live entry with the stale expiry.
  */
 export function renewEntry(
   slot: HolderSlot,
   lease: OwnershipLease,
   expiresAtMs: number,
 ): { readonly ok: true } | { readonly ok: false } {
-  if (slot.generation !== slot.entry.generation) {
+  const entry = slot.entry;
+  if (
+    entries.get(keyOf(entry.canonicalPath, entry.ownerId)) !== entry ||
+    slot.generation !== entry.generation
+  ) {
     return { ok: false };
   }
-  slot.entry.lease = lease;
-  slot.entry.expiresAtMs = expiresAtMs;
+  entry.lease = lease;
+  entry.expiresAtMs = expiresAtMs;
   return { ok: true };
 }
 
@@ -192,10 +198,17 @@ export function renewEntry(
  *
  * Releasing on every close was the defect: the first close evicted the owner that other
  * handles in the same process were still using.
+ *
+ * A slot is live only while its entry is the one registered for the key. A superseded
+ * slot points at a detached object, and deleting the key on its behalf would evict the
+ * successor generation instead - so a stale close is inert, never a release.
  */
 export function removeHolder(slot: HolderSlot): { readonly releaseNow: boolean } {
   const entry = slot.entry;
-  if (slot.generation !== entry.generation) {
+  if (
+    entries.get(keyOf(entry.canonicalPath, entry.ownerId)) !== entry ||
+    slot.generation !== entry.generation
+  ) {
     // A handle from a finished generation owns nothing.
     return { releaseNow: false };
   }

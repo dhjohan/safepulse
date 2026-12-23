@@ -316,6 +316,54 @@ describe('reacquisition after lease expiry', () => {
     ).toBe('OK');
   }, 30_000);
 
+  test('a stale close cannot evict the live entry a later handle joins', async () => {
+    const databasePath = newPath('reacquire-stale-close');
+    const time = clock();
+    const first = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-stale-close', time) }, BASE),
+    );
+    const second = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-stale-close', time) }, BASE),
+    );
+    stores.push(first, second);
+
+    time.advanceBy(20_000);
+    const third = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-stale-close', time) }, BASE),
+    );
+    stores.push(third);
+    unwrap(await third.runRecovery({ recoveredAt: BASE }));
+    const liveToken = readLease(databasePath).fencing_token;
+
+    // Closing both handles from the finished generation must not evict the registry entry
+    // the live handle owns.
+    unwrap(await first.close());
+    unwrap(await second.close());
+    const afterStaleCloses = readLease(databasePath);
+    expect(afterStaleCloses.owner_id).toBe('owner-stale-close');
+    expect(afterStaleCloses.fencing_token).toBe(liveToken);
+
+    // A later open must join that entry instead of starting a fresh one with the same
+    // live token, and closing the pre-join handle must not release the lease they share.
+    const fourth = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-stale-close', time) }, BASE),
+    );
+    stores.push(fourth);
+    unwrap(await fourth.runRecovery({ recoveredAt: BASE }));
+
+    unwrap(await third.close());
+    const afterThirdClose = readLease(databasePath);
+    expect(afterThirdClose.owner_id).toBe('owner-stale-close');
+    expect(afterThirdClose.fencing_token).toBe(liveToken);
+    expect(
+      code(await fourth.prepareIntent({ candidate: candidate('intent-after-stale-close') })),
+    ).toBe('OK');
+
+    // Only the last live close releases the lease.
+    unwrap(await fourth.close());
+    expect(readLease(databasePath).owner_id).toBeNull();
+  }, 30_000);
+
   test('a lease lost to another process fences this one and cannot be renewed back', async () => {
     const databasePath = newPath('reacquire-takeover');
     const time = clock();
