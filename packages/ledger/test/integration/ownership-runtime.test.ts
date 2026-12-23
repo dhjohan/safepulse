@@ -241,6 +241,26 @@ describe('idle-owner lease renewal', () => {
     expect(readLease(databasePath).expires_at_ms).toBe(time.nowMs() + 5_000);
     expect(readLease(databasePath).fencing_token).toBe(before.fencing_token);
   }, 30_000);
+
+  test('a heartbeat after ownership is lost cannot renew, even if the clock rewinds', async () => {
+    const databasePath = newPath('heartbeat-lost');
+    const time = clock();
+    const store = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-heartbeat-lost', time) }, BASE),
+    );
+    stores.push(store);
+    unwrap(await store.runRecovery({ recoveredAt: BASE }));
+
+    // Let the lease lapse: renewal cannot succeed once it has expired.
+    time.advanceBy(20_000);
+    expect(code(await store.heartbeat())).toBe('E_LEDGER_OWNERSHIP_LOST');
+
+    // The clock moving backwards must not make the lost lease renewable again. That first
+    // failure latched ownershipLost; without the latch, a rewound clock would let the
+    // stale token renew a lease the row would accept again.
+    time.advanceBy(-20_000);
+    expect(code(await store.heartbeat())).toBe('E_LEDGER_OWNERSHIP_LOST');
+  }, 30_000);
 });
 
 describe('reacquisition after lease expiry', () => {

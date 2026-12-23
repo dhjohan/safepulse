@@ -455,6 +455,17 @@ class SqliteLedgerCore {
         }),
       );
     }
+    if (this.ownershipLost) {
+      // Fenced once, fenced forever: a clock that moves backwards must not make a
+      // renewal that already failed look possible again.
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_OWNERSHIP_LOST',
+          message: 'this process no longer owns the ledger',
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
     const nowMs = this.nowMs();
     const renewed = renewOwnership(this.db, this.lease, { ttlMs: this.ttlMs, nowMs });
     if (!renewed.ok) {
