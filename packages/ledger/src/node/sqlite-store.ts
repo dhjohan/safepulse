@@ -455,6 +455,17 @@ class SqliteLedgerCore {
         }),
       );
     }
+    if (this.ownershipLost) {
+      // Fenced once, fenced forever: a clock that moves backwards must not make a
+      // renewal that already failed look possible again.
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_OWNERSHIP_LOST',
+          message: 'this process no longer owns the ledger',
+          agentActions: ['await-human-resolution'],
+        }),
+      );
+    }
     const nowMs = this.nowMs();
     const renewed = renewOwnership(this.db, this.lease, { ttlMs: this.ttlMs, nowMs });
     if (!renewed.ok) {
@@ -886,6 +897,18 @@ class SqliteLedgerCore {
           code: 'E_LEDGER_CORRUPT',
           message: 'a retained record no longer satisfies the intent contract',
           details: { intentId, code: parsed.error.code },
+        }),
+      );
+    }
+    if (parsed.value.intentId !== intentId) {
+      // Mirror parseRow's check for live rows: a tombstone whose payload names a
+      // different intent must not authorize anything against the row it sits under.
+      return failure(
+        createLedgerError({
+          code: 'E_LEDGER_CORRUPT',
+          message: 'a retained record does not match the intent identifier of its row',
+          details: { intentId, reason: 'IDENTITY_MISMATCH' },
+          agentActions: ['await-human-resolution'],
         }),
       );
     }
@@ -2076,6 +2099,9 @@ class SqliteLedgerCore {
     // live map alone reported `MISSING_CLAIM` on every intermediate generation whose
     // key had moved into a compacted successor.
     const ancestryGraph = new Map<string, IntentRecord>(records);
+    // Parse each tombstone once. The per-target constraint audit below consumes the same
+    // parsed records, so the table is queried and decoded a single time per inspection.
+    const parsedRetained: { readonly intentId: string; readonly record: IntentRecord }[] = [];
     const retainedRows = this.db
       .prepare(`SELECT intent_id, record_json, record_digest FROM retained_record_tombstones`)
       .all() as { intent_id: string; record_json: string; record_digest: string }[];
@@ -2096,7 +2122,13 @@ class SqliteLedgerCore {
         problems.push({ intentId: tomb.intent_id, problem: 'E_LEDGER_CORRUPT' });
         continue;
       }
+      if (parsed.value.intentId !== tomb.intent_id) {
+        // A tombstone whose payload names a different intent must not vouch for it.
+        problems.push({ intentId: tomb.intent_id, problem: 'E_LEDGER_CORRUPT' });
+        continue;
+      }
       ancestryGraph.set(parsed.value.intentId, parsed.value);
+      parsedRetained.push({ intentId: tomb.intent_id, record: parsed.value });
     }
 
     for (const { row, record } of parsedRows) {
@@ -2272,32 +2304,13 @@ class SqliteLedgerCore {
 
     // And a compacted record's targets must each still be constrained, otherwise
     // retention has quietly released a key that must keep requiring authorization.
-    const retainedTombs = this.db
-      .prepare(`SELECT intent_id, record_json, record_digest FROM retained_record_tombstones`)
-      .all() as { intent_id: string; record_json: string; record_digest: string }[];
-    for (const tomb of retainedTombs) {
-      if (digestOfRecordJson(tomb.record_json) !== tomb.record_digest) {
-        problems.push({ intentId: tomb.intent_id, problem: 'RETAINED_DIGEST_MISMATCH' });
-        continue;
-      }
-      let decoded: unknown;
-      try {
-        decoded = JSON.parse(tomb.record_json);
-      } catch {
-        problems.push({ intentId: tomb.intent_id, problem: 'E_LEDGER_CORRUPT' });
-        continue;
-      }
-      const parsed = parseIntentRecord(decoded);
-      if (!parsed.ok) {
-        problems.push({ intentId: tomb.intent_id, problem: 'E_LEDGER_CORRUPT' });
-        continue;
-      }
-      for (const target of parsed.value.targets) {
+    for (const { intentId, record } of parsedRetained) {
+      for (const target of record.targets) {
         const constraint = this.retainedConstraintRow(target.naturalKey);
-        if (constraint?.tombstone_intent_id !== tomb.intent_id) {
-          problems.push({ intentId: tomb.intent_id, problem: 'MISSING_RETAINED_CONSTRAINT' });
+        if (constraint?.tombstone_intent_id !== intentId) {
+          problems.push({ intentId, problem: 'MISSING_RETAINED_CONSTRAINT' });
         } else if (constraint.target_id !== target.targetId) {
-          problems.push({ intentId: tomb.intent_id, problem: 'RETAINED_CONSTRAINT_MISMATCH' });
+          problems.push({ intentId, problem: 'RETAINED_CONSTRAINT_MISMATCH' });
         }
       }
       const retainedConstraints = this.db
@@ -2306,15 +2319,15 @@ class SqliteLedgerCore {
            FROM retained_key_constraints
            WHERE tombstone_intent_id = ?`,
         )
-        .all(tomb.intent_id) as { natural_key: string; target_id: string }[];
+        .all(intentId) as { natural_key: string; target_id: string }[];
       for (const constraint of retainedConstraints) {
-        const matches = parsed.value.targets.some(
+        const matches = record.targets.some(
           (target) =>
             target.naturalKey === constraint.natural_key &&
             target.targetId === constraint.target_id,
         );
         if (!matches) {
-          problems.push({ intentId: tomb.intent_id, problem: 'EXTRA_RETAINED_CONSTRAINT' });
+          problems.push({ intentId, problem: 'EXTRA_RETAINED_CONSTRAINT' });
         }
       }
     }
@@ -2528,6 +2541,12 @@ function assertOwnershipHistory(db: Database.Database): LedgerResult<void> {
         agentActions: ['await-human-resolution'],
       }),
     );
+  }
+  if (shape === 'MALFORMED') {
+    // Same refusal the upgrade path applies after the WAL flip, moved before it: an
+    // ownership table this build cannot read must fail closed, not get its journal mode
+    // migrated first.
+    return failure(malformedOwnershipError(ownershipColumns(db)));
   }
 
   let row: { id: number } | undefined;
