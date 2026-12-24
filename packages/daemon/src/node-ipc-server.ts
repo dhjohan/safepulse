@@ -135,7 +135,15 @@ export function serveDaemonIpcConnection(
   let closing = false;
   let pumping = false;
   let inFlight = 0;
-  let drainWaiter: (() => void) | null = null;
+  // A single connection can have many buffered frames (a burst of responses);
+  // each blocked writer registers a waiter and `drain` releases all of them.
+  const drainWaiters = new Set<() => void>();
+  const flushDrainWaiters = (): void => {
+    for (const waiter of [...drainWaiters]) {
+      drainWaiters.delete(waiter);
+      waiter();
+    }
+  };
   // True while the decoder holds complete-but-unaccepted frames (a chunk
   // exceeded the per-connection budget). The socket stays paused until the
   // remainder drains, so no frame is dropped and the budget is hard.
@@ -167,8 +175,7 @@ export function serveDaemonIpcConnection(
     socket.once('close', () => {
       closed = true;
       clearHandshakeTimer();
-      drainWaiter?.();
-      drainWaiter = null;
+      flushDrainWaiters();
       resolveClosed();
     });
   });
@@ -178,6 +185,9 @@ export function serveDaemonIpcConnection(
   socket.on('error', () => {
     // No-op: the 'close' listener performs cleanup and resolves waiters.
   });
+  // One persistent drain listener serves every pending writer; a per-write
+  // `once('drain')` pair per frame would stack listeners under backpressure.
+  socket.on('drain', flushDrainWaiters);
 
   const writeFrame = async (value: unknown): Promise<boolean> => {
     if (closed || socket.destroyed) {
@@ -192,13 +202,7 @@ export function serveDaemonIpcConnection(
       return true;
     }
     await new Promise<void>((resolveDrain) => {
-      drainWaiter = resolveDrain;
-      socket.once('drain', () => {
-        if (drainWaiter === resolveDrain) {
-          drainWaiter = null;
-        }
-        resolveDrain();
-      });
+      drainWaiters.add(resolveDrain);
     });
     return !socket.destroyed;
   };
@@ -586,6 +590,21 @@ export function createDaemonIpcListenerSet(
       'the IPC handshake timeout configuration was rejected',
       'handshakeTimeoutMs',
     );
+  }
+  const numericOptions: readonly (readonly [string, number | undefined])[] = [
+    ['maxConnectionsPerListener', options.maxConnectionsPerListener],
+    ['maxFrameBytes', options.maxFrameBytes],
+    ['maxPendingFramesPerConnection', options.maxPendingFramesPerConnection],
+    ['probeTimeoutMs', options.probeTimeoutMs],
+  ];
+  for (const [field, value] of numericOptions) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
+      return transportFailure(
+        'E_DAEMON_CONFIG',
+        'the IPC listener configuration was rejected',
+        field,
+      );
+    }
   }
 
   const maxConnections = options.maxConnectionsPerListener ?? 16;
