@@ -143,6 +143,10 @@ const ARBITRARY_EXECUTION_EXECUTABLES = new Set([
   'ruby',
   'perl',
   'eval',
+  // Database clients are arbitrary execution too: a statement can do anything
+  // the credentials allow.
+  'psql',
+  'mysql',
 ]);
 
 /**
@@ -387,7 +391,40 @@ const CLI_COMMAND_ALTERING_FLAGS = new Set([
   'unset',
   'unset-upstream',
   'dry-run',
+  'output',
+  'set-upstream-to',
+  'edit-description',
+  'copy',
+  'c',
 ]);
+
+/**
+ * True when any short-flag cluster in the raw argv carries a command-altering
+ * character (`-Dv` is `-d -v`). The normalized flags keep each short flag as
+ * its own single-character key, so a cluster is only visible in the raw argv.
+ */
+function hasAlteringShortFlagCluster(rawArgv: readonly string[]): boolean {
+  for (const argument of rawArgv) {
+    if (argument === '--') {
+      break;
+    }
+    if (!argument.startsWith('-') || argument.startsWith('--') || argument.length <= 2) {
+      continue;
+    }
+    // A leading dash followed by a digit is a negative value, not a flag.
+    if (/^-\d/u.test(argument)) {
+      continue;
+    }
+    const equals = argument.indexOf('=');
+    const cluster = equals >= 0 ? argument.slice(1, equals) : argument.slice(1);
+    for (const character of cluster) {
+      if (CLI_COMMAND_ALTERING_FLAGS.has(character)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 /** Executable suffixes that name the same tool as the bare name on Windows. */
 const EXECUTABLE_SUFFIXES = ['.exe', '.cmd', '.bat', '.ps1'];
@@ -402,7 +439,7 @@ function executableKey(executable: string): string {
   return lower;
 }
 
-function classifyCli(normalized: unknown): MutationClassification {
+function classifyCli(normalized: unknown, rawArgv: readonly string[] = []): MutationClassification {
   const shape = cliShape(normalized);
   if (shape === null) {
     return ambiguous('cli', 'UNSUPPORTED_ARGUMENTS');
@@ -441,15 +478,24 @@ function classifyCli(normalized: unknown): MutationClassification {
     candidate.tokens.length > best.tokens.length ? candidate : best,
   );
 
+  // A read-only rule describes what a command reads; an unmodelled operand
+  // after it (a set-url argument, an extra target) can change what happens, so
+  // read-only rules count operands toward the arity budget. Mutating rules
+  // carry their operands as part of the operation and keep the plain
+  // trailing-token budget.
   const trailing = tokens.slice(longest.tokens.length);
-  if (trailing.length > longest.positional) {
+  const positionalCount =
+    longest.mutationClass === 'read-only'
+      ? trailing.length + shape.operands.length
+      : trailing.length;
+  if (positionalCount > longest.positional) {
     return ambiguous('cli', 'UNSUPPORTED_ARGUMENTS');
   }
 
   const flagNames = Object.keys(shape.flags);
   if (longest.mutationClass === 'read-only') {
     const altering = flagNames.find((name) => CLI_COMMAND_ALTERING_FLAGS.has(name));
-    if (altering !== undefined) {
+    if (altering !== undefined || hasAlteringShortFlagCluster(rawArgv)) {
       return ambiguous('cli', 'UNSUPPORTED_ARGUMENTS');
     }
   }
@@ -522,6 +568,19 @@ function pathSegments(path: string): readonly string[] {
   return trimmed.length === 0 ? [] : trimmed.split('/');
 }
 
+/**
+ * Percent-decodes one path segment. A segment that cannot be decoded
+ * (`%E0%A4%A`) or that decodes to a slash smuggles a route boundary past the
+ * split above, so both fail closed instead of being trusted.
+ */
+function decodeSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
 function classifyHttp(normalized: unknown): MutationClassification {
   const shape = httpShape(normalized);
   if (shape === null) {
@@ -533,10 +592,23 @@ function classifyHttp(normalized: unknown): MutationClassification {
   const segments = pathSegments(shape.path);
 
   // Route templates ignore identifier position, so a reworded URL with the same
-  // template classifies identically.
-  const hasAmbiguousSegment = segments.some((segment) =>
-    AMBIGUOUS_PATH_SEGMENTS.has(segment.toLowerCase()),
-  );
+  // template classifies identically. Every segment is decoded before the
+  // ambiguous-segment check: `%67raphql` is `graphql`, `%2f` smuggles a route
+  // boundary, and an undecodable segment proves nothing about the route. The
+  // unknown-host branch below keeps priority, so an untrusted endpoint's
+  // reason codes never change because of encoding.
+  let hasAmbiguousSegment = false;
+  let undecodableSegment = false;
+  for (const segment of segments) {
+    const decoded = decodeSegment(segment);
+    if (decoded === null) {
+      undecodableSegment = true;
+      break;
+    }
+    if (decoded.includes('/') || AMBIGUOUS_PATH_SEGMENTS.has(decoded.toLowerCase())) {
+      hasAmbiguousSegment = true;
+    }
+  }
 
   if (!TRUSTED_HTTP_HOSTS.has(host)) {
     // An unknown host never inherits route trust, and a mutating method on an
@@ -545,6 +617,10 @@ function classifyHttp(normalized: unknown): MutationClassification {
       return ambiguous('http', 'MANIFEST_REQUIRED');
     }
     return ambiguous('http');
+  }
+
+  if (undecodableSegment) {
+    return ambiguous('http', 'UNSUPPORTED_ARGUMENTS');
   }
 
   if (hasAmbiguousSegment) {
@@ -682,8 +758,14 @@ export function classifyMutationRequest(
   }
 
   switch (surface) {
-    case 'cli':
-      return ok(classifyCli(normalized.value));
+    case 'cli': {
+      // The normalizer strips raw argv (flags are parsed and case-normalized);
+      // the short-flag cluster check needs the original argv, so read it from
+      // the request payload before classification.
+      const rawPayload = objectValue(payload);
+      const rawArgv = rawPayload === null ? [] : (stringArrayEntry(rawPayload, 'argv') ?? []);
+      return ok(classifyCli(normalized.value, rawArgv));
+    }
     case 'http':
       return ok(classifyHttp(normalized.value));
     case 'mcp':
