@@ -134,7 +134,7 @@ MCP classification requires the complete identity `server + toolName` to be supp
 - An unknown server or tool is `ambiguous` with reason `MANIFEST_REQUIRED`.
 - A tool name on one server never inherits another server's classification.
 - `idempotentHint`, `readOnlyHint`, `destructiveHint`, and every other client-supplied hint are ignored. A hint is attacker-controlled input, not a trust boundary.
-- **General-purpose execution tool names are always `ambiguous`,** and no manifest can lift them: `exec`, `execute`, `run`, `shell`, `spawn`, `eval`, `evaluate`.
+- **General-purpose execution tool names are always `ambiguous`,** and no manifest can lift them: `exec`, `execute`, `executecommand`, `run`, `runcommand`, `shell`, `spawn`, `eval`, `evaluate`.
 - The pure package never reads a manifest from disk, the environment, or the network.
 - Parameters are never inspected, so two calls to the same tool share one classification.
 
