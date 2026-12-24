@@ -8,6 +8,7 @@
 
 import { failure, ok, type DomainResult } from './errors.js';
 import type { FingerprintSurface } from './constants.js';
+import { secretKeyCategory } from './secret-keys.js';
 
 export interface CliPayloadInput {
   readonly executable: string;
@@ -47,6 +48,9 @@ function nullPrototype<T extends object>(value: T): T {
   return value;
 }
 
+// Flags whose value must never be consumed when it starts with a dash belong
+// to the secret vocabulary (see `secret-keys.js`); those consume their value
+// through `secretKeyCategory` below. Only ordinary value flags remain here.
 const cliValueFlags = new Set([
   'title',
   'body',
@@ -56,19 +60,6 @@ const cliValueFlags = new Set([
   'branch',
   'message',
   'file',
-  'password',
-  'passwd',
-  'pwd',
-  'token',
-  'api-key',
-  'secret',
-  'authorization',
-  'connection-string',
-  'client-secret',
-  'access-token',
-  'auth-token',
-  'credentials',
-  'private-key',
 ]);
 
 function failUnsupported(detail: string): DomainResult<unknown> {
@@ -190,6 +181,14 @@ function normalizeCliPayload({ executable, argv }: CliPayloadInput): DomainResul
       }
 
       const next = argv[index + 1];
+      // A secret flag's value is consumed even when it starts with a dash:
+      // `--password -secret` must not leak `-secret` as a flag cluster of
+      // single-character keys.
+      if (secretKeyCategory(name) !== null && next !== undefined) {
+        assignFlag(flags, name, next);
+        index += 1;
+        continue;
+      }
       if (cliValueFlags.has(name) && next !== undefined && !next.startsWith('-')) {
         assignFlag(flags, name, next);
         index += 1;
@@ -222,6 +221,11 @@ function normalizeCliPayload({ executable, argv }: CliPayloadInput): DomainResul
     }
 
     const next = argv[index + 1];
+    if (secretKeyCategory(alias) !== null && next !== undefined) {
+      assignFlag(flags, alias, next);
+      index += 1;
+      continue;
+    }
     if (cliValueFlags.has(alias) && next !== undefined && !next.startsWith('-')) {
       assignFlag(flags, alias, next);
       index += 1;
