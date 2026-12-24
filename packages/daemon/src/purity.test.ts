@@ -21,13 +21,23 @@ import { describe, expect, test } from 'vitest';
 const sourceDirectory = dirname(fileURLToPath(import.meta.url));
 const rootEntry = join(sourceDirectory, 'index.ts');
 
-const FORBIDDEN_SPECIFIERS = ['better-sqlite3', '@safepulse/ledger/node'];
+const FORBIDDEN_SPECIFIERS = [
+  'better-sqlite3',
+  '@safepulse/ledger/node',
+  '@safepulse/fingerprint/node',
+];
 const FORBIDDEN_SOURCE_PATTERNS: readonly (readonly [RegExp, string])[] = [
-  [/\bprocess\./u, 'process access'],
+  [/\bprocess\b/u, 'process access'],
+  [/\bglobalThis\.(?:process|fetch|crypto|Buffer)\b/u, 'global host access'],
   [/\bDate\.now\b/u, 'clock read'],
+  [/\bnew Date\(/u, 'clock read'],
   [/\bMath\.random\b/u, 'randomness'],
+  [/\bcrypto\.(?:randomUUID|getRandomValues)\b/u, 'randomness'],
   [/\bfetch\(/u, 'network access'],
-  [/\bnode:/u, 'a node built-in import'],
+  [/\bset(?:Timeout|Interval)\b/u, 'timer'],
+  [/\bconsole\./u, 'console output'],
+  [/\bBuffer\./u, 'Node Buffer'],
+  [/\brequire\(/u, 'CommonJS require'],
 ];
 
 interface GraphScan {
