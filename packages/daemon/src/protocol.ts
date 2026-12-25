@@ -963,9 +963,10 @@ function parseErrorEnvelope(input: unknown): DaemonIpcErrorEnvelope | null {
     if (
       key.length === 0 ||
       key.length > 64 ||
+      !SAFE_MESSAGE_PATTERN.test(key) ||
       typeof value !== 'string' ||
       value.length > 120 ||
-      !/^[\x20-\x7E]*$/u.test(value)
+      !SAFE_MESSAGE_PATTERN.test(value)
     ) {
       return null;
     }

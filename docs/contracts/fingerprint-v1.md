@@ -160,8 +160,16 @@ Sensitive keys are normalized to case-insensitive alphanumeric tokens. Redacted 
 - Bearer tokens
 - Generic token fields such as `token`, `refreshToken`, and `idToken`
 - Credential and session fields from major providers, including `secretAccessKey`,
-  `awsSecretAccessKey`, `awsSessionToken`, and `x-amz-security-token`
+  `awsSecretAccessKey`, `awsSessionToken`, `x-amz-security-token`,
+  `x-amz-credential`, and `x-goog-credential`
 - Signing parameters such as `signature`, `x-amz-signature`, and `x-goog-signature`
+
+CLI flag normalization and payload redaction share one secret-name vocabulary.
+A CLI flag whose name is in that vocabulary consumes its value even when the
+value starts with a dash (`--password -secret`), so a secret is never mistaken
+for a cluster of single-character flags. On the HTTP surface, the normalized
+`query` object applies the query-parameter vocabulary (including `sig`) to its
+members; every other surface keeps the plain field-name behavior.
 
 Matching is exact after normalization. Near misses such as `tokenCount`,
 `tokenizer`, `secretary`, and `keyId` are deliberately not redacted, because

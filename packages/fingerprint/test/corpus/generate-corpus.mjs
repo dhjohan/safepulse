@@ -494,6 +494,57 @@ cli(
 cli('git', ['log', '--force'], AMBIGUOUS, 'A force flag changes a read-only operation.');
 cli('git', ['status', '--delete'], AMBIGUOUS, 'A deleting flag changes a read-only operation.');
 cli(
+  'git',
+  ['remote', '-v', 'set-url', 'origin', 'https://example.com/r.git'],
+  AMBIGUOUS,
+  'An operand on a read-only listing changes what it configures.',
+);
+cli(
+  'git',
+  ['remote', '-v', 'add', 'origin', 'https://example.com/r.git'],
+  AMBIGUOUS,
+  'An operand on a read-only listing changes what it configures.',
+);
+cli('git', ['branch', '-df', 'main'], AMBIGUOUS, 'A deleting short flag changes the operation.');
+cli('git', ['branch', '-Dv', 'main'], AMBIGUOUS, 'A deleting short flag changes the operation.');
+cli(
+  'git',
+  ['remote', '--token', '-D'],
+  AMBIGUOUS,
+  'An altering short flag stays altering even when a secret flag precedes it.',
+);
+cli(
+  'git',
+  ['branch', '--list', 'new-branch'],
+  AMBIGUOUS,
+  'An operand on a read-only listing is not permission.',
+);
+cli(
+  'git',
+  ['branch', '--set-upstream-to=origin/main', 'feat'],
+  AMBIGUOUS,
+  'An upstream-setting flag changes a read-only operation.',
+);
+cli('git', ['diff', '--output=/tmp/out'], AMBIGUOUS, 'An output flag changes where a read goes.');
+cli(
+  'kubectl',
+  ['logs', 'deployment/widgets', '-c', 'nginx'],
+  READ_ONLY,
+  'A container selector does not change what the command reads.',
+);
+cli(
+  'git',
+  ['grep', '-c', 'pattern'],
+  READ_ONLY,
+  'A count flag does not change what the command reads.',
+);
+cli(
+  'gh',
+  ['pr', 'view', '-w', '42', 'extra'],
+  AMBIGUOUS,
+  'An operand on a read-only view is not permission.',
+);
+cli(
   'kubectl',
   ['get', 'pods', 'extra', 'tokens', 'here'],
   AMBIGUOUS,
@@ -638,6 +689,10 @@ httpBatch(
     ['PUT', 'https://gitlab.com/api/v4/projects/1/repository/raw/blob/data.bin'],
     ['POST', 'https://api.bitbucket.org/graphql'],
     ['PUT', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/raw/blob/data.bin'],
+    ['POST', 'https://api.github.com/%67raphql'],
+    ['GET', 'https://api.github.com/graph%71l'],
+    ['GET', 'https://api.github.com/repos%2fgraphql'],
+    ['GET', 'https://api.github.com/%E0%A4%A'],
   ],
   AMBIGUOUS,
   'The route or host semantics are unmodelled, so no class is granted.',

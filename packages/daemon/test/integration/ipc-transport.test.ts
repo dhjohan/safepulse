@@ -758,6 +758,28 @@ describe('IPC handshake and framing enforcement', () => {
       expect(result.error.details['field']).toBe('handshakeTimeoutMs');
     }
   });
+
+  test('non-positive or non-integer numeric options are rejected at creation', () => {
+    for (const [field, value] of [
+      ['maxConnectionsPerListener', 0],
+      ['maxConnectionsPerListener', 2.5],
+      ['maxFrameBytes', 0],
+      ['maxPendingFramesPerConnection', -1],
+      ['probeTimeoutMs', 0],
+    ] as const) {
+      const rejected = createDaemonIpcListenerSet({
+        instance: `test-${randomBytes(4).toString('hex')}`,
+        runtimeDir: tmpdir(),
+        credentials: { agent: generateDaemonIpcCredential() },
+        handler: echoHandler(),
+        [field]: value,
+      });
+      expect(errorCode(rejected), `${field}=${String(value)}`).toBe('E_DAEMON_CONFIG');
+      if (!rejected.ok) {
+        expect(rejected.error.details['field']).toBe(field);
+      }
+    }
+  });
 });
 
 describe('IPC client timeout and disconnect semantics', () => {
@@ -1390,5 +1412,30 @@ describe('IPC listener lifecycle', () => {
       expect(listenResult.error.details['rollbackCleanup']).toBe('incomplete');
       expect(JSON.stringify(listenResult.error)).not.toContain(instance);
     }
+  });
+});
+
+describe('IPC client request size limit', () => {
+  test('an oversized request is refused before it consumes its id', async () => {
+    const counter = { calls: [] as number[] };
+    const setup = await createTestListenerSet(echoHandler(counter));
+    const agent = unwrap(
+      await connectClient(endpointPath(setup.set.endpoints[0]), setup.agentCredential),
+    );
+
+    const oversized = {
+      v: 1,
+      id: 'request-oversize-01',
+      operation: 'getIntent',
+      args: { intentId: 'intent-ipc-0001' },
+      padding: 'x'.repeat(300_000),
+    };
+    const refused = await agent.call(oversized);
+    expect(errorCode(refused)).toBe('E_DAEMON_PROTOCOL');
+
+    // The id was never consumed, so it can be reused immediately.
+    const retried = unwrap(await agent.call({ ...requestMessage('request-oversize-01') }));
+    expect(responseErrorCode(retried)).toBe('OK');
+    expect(counter.calls).toHaveLength(1);
   });
 });

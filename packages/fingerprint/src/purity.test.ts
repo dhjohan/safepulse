@@ -23,14 +23,24 @@ const rootEntry = join(sourceDirectory, 'index.ts');
 /** Files that must never be reachable from the pure root export. */
 const FORBIDDEN_MODULES = ['node-digest.ts'];
 
-const FORBIDDEN_SPECIFIERS = ['@safepulse/ledger', '@safepulse/core'];
+const FORBIDDEN_SPECIFIERS = [
+  '@safepulse/ledger',
+  '@safepulse/daemon',
+  '@safepulse/core',
+  '@safepulse/fingerprint/node',
+];
 
 const FORBIDDEN_SOURCE_PATTERNS: readonly (readonly [RegExp, string])[] = [
-  [/\bprocess\./u, 'process access'],
+  [/\bprocess\b/u, 'process access'],
+  [/\bglobalThis\.(?:process|fetch|crypto|Buffer)\b/u, 'global host access'],
   [/\bDate\.now\b/u, 'clock read'],
+  [/\bnew Date\(/u, 'clock read'],
   [/\bMath\.random\b/u, 'randomness'],
+  [/\bcrypto\.(?:randomUUID|getRandomValues)\b/u, 'randomness'],
   [/\bfetch\(/u, 'network access'],
+  [/\bset(?:Timeout|Interval)\b/u, 'timer'],
   [/\bconsole\./u, 'console output'],
+  [/\bBuffer\./u, 'Node Buffer'],
   [/\brequire\(/u, 'CommonJS require'],
 ];
 

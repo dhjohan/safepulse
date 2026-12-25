@@ -155,6 +155,40 @@ describe('serialization', () => {
     }
   });
 
+  test('path-style detail keys survive a round trip through the envelope', () => {
+    // createValidationError emits keys like `$.state` and `$.evidence.0`;
+    // DetailKeySchema must accept them or a failure cannot be re-parsed.
+    const error = createSchemaError({
+      code: 'E_SCHEMA_VALIDATION',
+      message: 'value does not satisfy the intent contract',
+      details: { $: 'custom', '$.state': 'invalid_enum_value', '$.evidence.0': 'custom' },
+      agentActions: ['amend-intent'],
+    });
+    const parsed = parseSchemaError(JSON.parse(serializeSchemaError(error)) as unknown);
+    assert.deepEqual(expectSuccess(parsed).details, error.details);
+  });
+
+  test('detail keys with control characters are rejected', () => {
+    assert.equal(
+      parseSchemaError({
+        code: 'E_SCHEMA_VALIDATION',
+        message: 'bounded',
+        details: { 'bad\nkey': 'value' },
+        agentActions: [],
+      }).ok,
+      false,
+    );
+    assert.equal(
+      parseSchemaError({
+        code: 'E_SCHEMA_VALIDATION',
+        message: 'bounded',
+        details: { '$.bad\u007fkey': 'value' },
+        agentActions: [],
+      }).ok,
+      false,
+    );
+  });
+
   test('a malformed serialized envelope is rejected', () => {
     assert.equal(parseSchemaError({ code: 'NOPE' }).ok, false);
     assert.equal(parseSchemaError('nonsense').ok, false);

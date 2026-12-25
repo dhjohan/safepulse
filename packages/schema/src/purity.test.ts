@@ -21,14 +21,24 @@ const sourceDirectory = dirname(fileURLToPath(import.meta.url));
 const rootEntry = join(sourceDirectory, 'index.ts');
 
 /** Packages that inherently touch the host; the schema may never import them. */
-const FORBIDDEN_SPECIFIERS = ['@safepulse/ledger', '@safepulse/fingerprint', '@safepulse/core'];
+const FORBIDDEN_SPECIFIERS = [
+  '@safepulse/ledger',
+  '@safepulse/fingerprint',
+  '@safepulse/core',
+  '@safepulse/daemon',
+];
 
 const FORBIDDEN_SOURCE_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/\bprocess\b/u, 'process access'],
+  [/\bglobalThis\.(?:process|fetch|crypto|Buffer)\b/u, 'global host access'],
   [/\bDate\.now\b/u, 'clock read'],
   [/\bnew Date\(/u, 'clock read'],
   [/\bMath\.random\b/u, 'randomness'],
+  [/\bcrypto\.(?:randomUUID|getRandomValues)\b/u, 'randomness'],
   [/\bfetch\(/u, 'network access'],
+  [/\bset(?:Timeout|Interval)\b/u, 'timer'],
+  [/\bconsole\./u, 'console output'],
+  [/\bBuffer\./u, 'Node Buffer'],
   [/\brequire\(/u, 'CommonJS require'],
 ];
 

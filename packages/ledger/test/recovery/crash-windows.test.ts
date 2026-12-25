@@ -10,6 +10,104 @@
  * The assertion order matters: `sawAnnouncement` must be false first, otherwise the
  * test would pass on a scenario it never created.
  */
+
+import { afterEach, describe, expect, test } from 'vitest';
+
+import { openLedgerStore } from '@safepulse/ledger/node';
+import type { LedgerResult, LedgerStore } from '@safepulse/ledger';
+
+import {
+  createWorkspace,
+  runToAbruptExit,
+  runToCompletion,
+  runUntilCheckpointThenKill,
+} from './support/process-harness.js';
+import { eventKinds, readJournal } from './support/upstream-journal.js';
+
+const created = '2026-03-01T10:00:00Z';
+const dispatchedAt = '2026-03-01T10:00:05Z';
+const settledAt = '2026-03-01T10:00:10Z';
+const recoveredAt = '2026-03-01T11:00:00Z';
+
+const INTENT_ID = 'intent-crash-0001';
+const TARGET_ID = 'target-crash-0001';
+const KEY = 'github:acme/widgets:pull-request-crash';
+
+const workspaces: ReturnType<typeof createWorkspace>[] = [];
+const stores: LedgerStore[] = [];
+
+afterEach(async () => {
+  for (const store of stores.splice(0)) {
+    await store.close();
+  }
+  for (const workspace of workspaces.splice(0)) {
+    workspace.cleanup();
+  }
+});
+
+function unwrap<T>(result: LedgerResult<T>): T {
+  if (!result.ok) {
+    throw new Error(`expected a ledger value, received ${result.error.code}`);
+  }
+  return result.value;
+}
+
+function code(result: LedgerResult<unknown>): string {
+  return result.ok ? 'OK' : result.error.code;
+}
+
+function workspace(): ReturnType<typeof createWorkspace> {
+  const created_ = createWorkspace();
+  workspaces.push(created_);
+  return created_;
+}
+
+function crashConfig(
+  space: ReturnType<typeof createWorkspace>,
+  checkpoint: string,
+): Record<string, unknown> {
+  return {
+    dbPath: space.dbPath,
+    journalPath: space.journalPath,
+    checkpoint,
+    intentId: INTENT_ID,
+    targetId: TARGET_ID,
+    naturalKey: KEY,
+    createdAt: created,
+    dispatchedAt,
+    settledAt,
+    recoveredAt,
+  };
+}
+
+/**
+ * Opens the database the crashed process left behind, without recovering it.
+ *
+ * A killed owner leaves an unexpired lease, so takeover is refused until that lease
+ * expires - which is the intended behaviour, not an inconvenience. Rather than waiting,
+ * the parent supplies a clock past the expiry, which is exactly what a real successor
+ * observes after the TTL and keeps these tests fast and deterministic.
+ */
+function reopen(space: ReturnType<typeof createWorkspace>): LedgerStore {
+  const opened = openLedgerStore(
+    {
+      databasePath: space.dbPath,
+      ownership: {
+        ownerId: 'owner-recovery-parent',
+        ttlMs: 15_000,
+        heartbeatIntervalMs: 5_000,
+        nowMs: () => Date.now() + 120_000,
+      },
+    },
+    created,
+  );
+  if (!opened.ok) {
+    throw new Error(`reopen failed: ${opened.error.code}`);
+  }
+  stores.push(opened.value);
+  return opened.value;
+}
+
 describe('unacknowledged crash windows', () => {
   const cases: readonly {
     name: string;
@@ -168,103 +266,6 @@ describe('unacknowledged crash windows', () => {
  * A worker can commit and die before the parent reads its line, so a missing
  * `READY` is not evidence of an absent write. Only the database is evidence.
  */
-
-import { afterEach, describe, expect, test } from 'vitest';
-
-import { openLedgerStore } from '@safepulse/ledger/node';
-import type { LedgerResult, LedgerStore } from '@safepulse/ledger';
-
-import {
-  createWorkspace,
-  runToAbruptExit,
-  runToCompletion,
-  runUntilCheckpointThenKill,
-} from './support/process-harness.js';
-import { eventKinds, readJournal } from './support/upstream-journal.js';
-
-const created = '2026-03-01T10:00:00Z';
-const dispatchedAt = '2026-03-01T10:00:05Z';
-const settledAt = '2026-03-01T10:00:10Z';
-const recoveredAt = '2026-03-01T11:00:00Z';
-
-const INTENT_ID = 'intent-crash-0001';
-const TARGET_ID = 'target-crash-0001';
-const KEY = 'github:acme/widgets:pull-request-crash';
-
-const workspaces: ReturnType<typeof createWorkspace>[] = [];
-const stores: LedgerStore[] = [];
-
-afterEach(async () => {
-  for (const store of stores.splice(0)) {
-    await store.close();
-  }
-  for (const workspace of workspaces.splice(0)) {
-    workspace.cleanup();
-  }
-});
-
-function unwrap<T>(result: LedgerResult<T>): T {
-  if (!result.ok) {
-    throw new Error(`expected a ledger value, received ${result.error.code}`);
-  }
-  return result.value;
-}
-
-function code(result: LedgerResult<unknown>): string {
-  return result.ok ? 'OK' : result.error.code;
-}
-
-function workspace(): ReturnType<typeof createWorkspace> {
-  const created_ = createWorkspace();
-  workspaces.push(created_);
-  return created_;
-}
-
-function crashConfig(
-  space: ReturnType<typeof createWorkspace>,
-  checkpoint: string,
-): Record<string, unknown> {
-  return {
-    dbPath: space.dbPath,
-    journalPath: space.journalPath,
-    checkpoint,
-    intentId: INTENT_ID,
-    targetId: TARGET_ID,
-    naturalKey: KEY,
-    createdAt: created,
-    dispatchedAt,
-    settledAt,
-    recoveredAt,
-  };
-}
-
-/**
- * Opens the database the crashed process left behind, without recovering it.
- *
- * A killed owner leaves an unexpired lease, so takeover is refused until that lease
- * expires - which is the intended behaviour, not an inconvenience. Rather than waiting,
- * the parent supplies a clock past the expiry, which is exactly what a real successor
- * observes after the TTL and keeps these tests fast and deterministic.
- */
-function reopen(space: ReturnType<typeof createWorkspace>): LedgerStore {
-  const opened = openLedgerStore(
-    {
-      databasePath: space.dbPath,
-      ownership: {
-        ownerId: 'owner-recovery-parent',
-        ttlMs: 15_000,
-        heartbeatIntervalMs: 5_000,
-        nowMs: () => Date.now() + 120_000,
-      },
-    },
-    created,
-  );
-  if (!opened.ok) {
-    throw new Error(`reopen failed: ${opened.error.code}`);
-  }
-  stores.push(opened.value);
-  return opened.value;
-}
 
 describe('crash windows', () => {
   test('C0 — killed before prepare commits leaves nothing behind', async () => {

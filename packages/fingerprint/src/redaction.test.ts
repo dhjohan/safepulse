@@ -226,6 +226,9 @@ describe('credential field coverage', () => {
     'x-goog-api-key',
     'signature',
     'x-amz-signature',
+    'x-goog-signature',
+    'x-amz-credential',
+    'x-goog-credential',
   ] as const;
 
   const nearMissFields = ['tokenCount', 'tokenizer', 'secretary', 'keyId', 'author'] as const;
@@ -375,6 +378,60 @@ describe('url secret handling', () => {
   test('leaves a non-URL string alone', async () => {
     const result = expectSuccess(await redactPayload({ url: 'not a url at all' }, options));
     expect(result.value).toEqual({ url: 'not a url at all' });
+  });
+});
+
+describe('query parameter redaction', () => {
+  test('a normalized HTTP query object redacts query-parameter secrets', async () => {
+    const result = expectSuccess(
+      await redactPayload(
+        { query: { sig: 'opaque-signature-value', page: '2' } },
+        { ...options, redactHttpQueryKeys: true },
+      ),
+    );
+
+    expect(result.redactions).toEqual([
+      { path: ['query', 'sig'], category: 'detected-token', equality: true },
+    ]);
+    expect(result.value).toMatchObject({
+      query: { sig: { redacted: 'detected-token' }, page: '2' },
+    });
+    expect(canonicalText(result.value)).not.toContain('opaque-signature-value');
+  });
+
+  test('the same query object is untouched without the HTTP flag', async () => {
+    const result = expectSuccess(
+      await redactPayload({ query: { sig: 'opaque-signature-value', page: '2' } }, options),
+    );
+
+    expect(result.redactions).toEqual([]);
+    expect(result.value).toEqual({ query: { sig: 'opaque-signature-value', page: '2' } });
+  });
+
+  test('a signed URL query parameter is redacted inside the URL', async () => {
+    const result = expectSuccess(
+      await redactPayload(
+        { url: 'https://api.example.com/file?sig=opaque-signature-value' },
+        options,
+      ),
+    );
+
+    expect(result.value).toMatchObject({
+      url: { redacted: 'detected-token', value: 'https://api.example.com/file?sig=[REDACTED]' },
+    });
+    expect(canonicalText(result.value)).not.toContain('opaque-signature-value');
+  });
+
+  test('a JWT embedded in a longer string is redacted', async () => {
+    // Assembled at runtime from parts: a contiguous JWT-shaped literal in the
+    // source would trip the secret scanner, and no valid-looking token is ever
+    // committed (same discipline as the other token fixtures here).
+    const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0In0', 'c2lnbmF0dXJl'].join('.');
+    const result = expectSuccess(await redactPayload({ message: `Bearer ${jwt}` }, options));
+
+    expect(result.redactions.length).toBe(1);
+    expect(result.redactions[0]?.category).toBe('bearer-token');
+    expect(canonicalText(result.value)).not.toContain('eyJhbGciOiJIUzI1NiJ9');
   });
 });
 
