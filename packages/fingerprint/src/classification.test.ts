@@ -173,6 +173,50 @@ describe('cli classification', () => {
     expect(cli('kubectl', ['get', 'pods', '-A'])).toBe('read-only');
     expect(cli('kubectl', ['get', 'pods', '-a'])).toBe('read-only');
   });
+
+  test('operands on a read-only rule are not permission', () => {
+    expect(cli('git', ['branch', '--list'])).toBe('read-only');
+    expect(cli('git', ['branch', '--list', 'new-branch'])).toBe('ambiguous');
+    expect(cli('git', ['remote', '-v', 'set-url', 'origin', 'https://example.com/r.git'])).toBe(
+      'ambiguous',
+    );
+    expect(cli('git', ['remote', '-v', 'add', 'origin', 'https://example.com/r.git'])).toBe(
+      'ambiguous',
+    );
+    expect(cli('gh', ['pr', 'view', '-w', '42', 'extra'])).toBe('ambiguous');
+  });
+
+  test('a mutating rule keeps its operand budget unchanged', () => {
+    // Scoping the operand arity check to read-only rules must not regress the
+    // mutating cases the corpus already validates.
+    expect(cli('git', ['commit', '-m', 'add widgets'])).toBe('local-mutating');
+    expect(cli('git', ['reset', '--hard', 'HEAD~1'])).toBe('local-mutating');
+  });
+
+  test('an altering short flag in a cluster makes a read-only rule ambiguous', () => {
+    expect(cli('git', ['branch', '-df', 'main'])).toBe('ambiguous');
+    expect(cli('git', ['branch', '-Dv', 'main'])).toBe('ambiguous');
+    expect(cli('git', ['branch', '--set-upstream-to=origin/main', 'feat'])).toBe('ambiguous');
+    expect(cli('git', ['diff', '--output=/tmp/out'])).toBe('ambiguous');
+  });
+
+  test('a single-character selector flag is not altering', () => {
+    // `-c` selects a container (kubectl) or counts matches (git grep); it does
+    // not change the operation, so these reads stay read-only.
+    expect(cli('kubectl', ['logs', 'deployment/widgets', '-c', 'nginx'])).toBe('read-only');
+    expect(cli('kubectl', ['describe', 'pod/widgets', '-c', 'nginx'])).toBe('read-only');
+    expect(cli('git', ['grep', '-c', 'pattern'])).toBe('read-only');
+  });
+
+  test('a secret flag cannot swallow an altering single-character flag', () => {
+    // Structural pin: on this branch the CLI surface still refuses to consume
+    // a dash-prefixed secret value, so `-D`/`-d` reach the flag map directly
+    // and the raw-argv check is redundant here. Once the surface consumes
+    // secret values, such a token is only visible in the raw argv, and these
+    // assertions are what keep the command ambiguous.
+    expect(cli('git', ['remote', '--token', '-D'])).toBe('ambiguous');
+    expect(cli('git', ['branch', '--password', '-d'])).toBe('ambiguous');
+  });
 });
 
 describe('http classification', () => {
@@ -223,6 +267,16 @@ describe('http classification', () => {
       'external-mutating',
     );
   });
+
+  test('a percent-encoded path segment is decoded before the ambiguity check', () => {
+    expect(http('POST', 'https://api.github.com/%67raphql')).toBe('ambiguous');
+    expect(http('GET', 'https://api.github.com/graph%71l')).toBe('ambiguous');
+    expect(http('GET', 'https://api.github.com/repos%2fgraphql')).toBe('ambiguous');
+  });
+
+  test('an undecodable path segment fails closed', () => {
+    expect(http('GET', 'https://api.github.com/%E0%A4%A')).toBe('ambiguous');
+  });
 });
 
 describe('mcp classification', () => {
@@ -255,7 +309,7 @@ describe('mcp classification', () => {
     expect(mcp('github', 'execute_command', manifest)).toBe('ambiguous');
   });
 
-  test('client hints are never consulted', () => {
+  test('a general-purpose execution tool stays ambiguous even when a manifest declares it read-only', () => {
     // Even a manifest that declares a mutating tool read-only cannot make a
     // general-purpose execution tool safe.
     const misleading: McpClassificationManifest = {
@@ -263,6 +317,23 @@ describe('mcp classification', () => {
       tools: [{ server: 'x', toolName: 'shell', mutationClass: 'read-only', ruleId: 't' }],
     };
     expect(mcp('x', 'shell', misleading)).toBe('ambiguous');
+  });
+
+  test('client hints on an mcp request are ignored', () => {
+    // A caller-declared hint is not a classification: the request is
+    // classified without consulting it, and an unmanifested tool stays
+    // ambiguous no matter what the client claims.
+    const result = expectSuccess(
+      classifyMutationRequest('mcp', {
+        server: 'x',
+        toolName: 'shell',
+        params: {},
+        idempotentHint: true,
+        readOnlyHint: true,
+        destructiveHint: false,
+      }),
+    );
+    expect(result.mutationClass).toBe('ambiguous');
   });
 
   test('a parameter-shaped difference is ambiguous without a trusted parser', () => {
