@@ -86,6 +86,9 @@ export async function fingerprintRequest(
     digestProvider: dependencies.digestProvider,
     ...(dependencies.machineSalt === undefined ? {} : { machineSalt: dependencies.machineSalt }),
     secretEqualityPolicy: policy,
+    // The HTTP surface's normalized `query` object carries query-parameter
+    // names (e.g. `sig`); redact them as query material, not field names.
+    ...(request.surface === 'http' ? { redactHttpQueryKeys: true } : {}),
   });
   if (!redacted.ok) {
     return redacted;

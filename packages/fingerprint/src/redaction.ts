@@ -16,27 +16,14 @@ import {
 } from './constants.js';
 import { type DigestProvider, isSha256Digest, isUint8Array } from './digest.js';
 import { canonicalizeJson, type JsonObject, type JsonValue } from './canonical.js';
+import {
+  secretKeyCategory,
+  secretQueryKeyCategory,
+  type RedactionCategory,
+} from './secret-keys.js';
 
-export const REDACTION_CATEGORIES = [
-  'authorization-header',
-  'proxy-authorization-header',
-  'cookie',
-  'api-key',
-  'access-token',
-  'auth-token',
-  'security-token',
-  'password',
-  'secret',
-  'client-secret',
-  'connection-string',
-  'credentials',
-  'private-key',
-  'bearer-token',
-  'url-password',
-  'detected-token',
-] as const;
-
-export type RedactionCategory = (typeof REDACTION_CATEGORIES)[number];
+export { REDACTION_CATEGORIES, secretKeyCategory } from './secret-keys.js';
+export type { RedactionCategory } from './secret-keys.js';
 
 export interface RedactionRecord {
   readonly path: readonly string[];
@@ -48,6 +35,12 @@ export interface RedactionOptions {
   readonly digestProvider?: DigestProvider;
   readonly machineSalt?: Uint8Array;
   readonly secretEqualityPolicy?: SecretEqualityPolicy;
+  /**
+   * Applies query-parameter secret keys (e.g. `sig`) to the members of a
+   * top-level `query` object. The HTTP surface passes this for normalized
+   * requests; other surfaces keep the plain field-name behavior.
+   */
+  readonly redactHttpQueryKeys?: boolean;
 }
 
 export interface RedactionSuccess {
@@ -65,92 +58,6 @@ interface SecretMarker {
   readonly hmac?: string;
 }
 
-/**
- * Field names that carry credential, signing, or session material.
- *
- * Matching is exact after alphanumeric normalization, so near misses such as
- * `tokenCount`, `tokenizer`, and `secretary` are deliberately not redacted.
- * Ambiguous names such as a bare `key`, `auth`, or `description` are absent by
- * design: they are object keys, and redacting them would destroy safe metadata
- * without protecting a secret.
- */
-const secretKeys: readonly (readonly [RedactionCategory, readonly string[]])[] = [
-  ['authorization-header', ['authorization']],
-  ['proxy-authorization-header', ['proxyauthorization']],
-  ['cookie', ['cookie', 'setcookie']],
-  ['api-key', ['apikey', 'xapikey', 'xgoogapikey', 'googleapikey', 'apikeyid']],
-  [
-    'access-token',
-    [
-      'accesstoken',
-      'githubtoken',
-      'gittoken',
-      'token',
-      'refreshtoken',
-      'idtoken',
-      'oauth2token',
-      'personaltoken',
-    ],
-  ],
-  ['auth-token', ['authtoken']],
-  [
-    'security-token',
-    [
-      'securitytoken',
-      'sessiontoken',
-      'awssecuritytoken',
-      'awssessiontoken',
-      'xamzsecuritytoken',
-      'awssecuritycredentials',
-    ],
-  ],
-  ['password', ['password', 'passwd', 'pwd', 'pgpassword', 'mysqlpwd', 'dbpassword']],
-  ['secret', ['secret', 'secretkey', 'secretaccesskey', 'awssecretaccesskey', 'signingsecret']],
-  ['client-secret', ['clientsecret']],
-  ['connection-string', ['connectionstring', 'connectionstrings']],
-  ['credentials', ['credentials', 'credential']],
-  ['private-key', ['privatekey']],
-  ['bearer-token', ['bearertoken']],
-  ['detected-token', ['signature', 'signaturekey', 'xamzsignature', 'gosignature']],
-];
-
-/**
- * Query parameter names that carry credential or signing material. This is a
- * superset of the field table plus `sig`, which is common in signed URLs but
- * too ambiguous to redact as a generic object key.
- */
-const secretQueryKeys: readonly string[] = [
-  'apikey',
-  'xapikey',
-  'xgoogapikey',
-  'googleapikey',
-  'accesstoken',
-  'authtoken',
-  'token',
-  'refreshtoken',
-  'idtoken',
-  'sessiontoken',
-  'securitytoken',
-  'awssessiontoken',
-  'xamzsecuritytoken',
-  'signature',
-  'sig',
-  'xamzsignature',
-  'gosignature',
-  'password',
-  'passwd',
-  'pwd',
-  'secret',
-  'secretkey',
-  'secretaccesskey',
-  'awssecretaccesskey',
-  'clientsecret',
-  'connectionstring',
-  'credentials',
-  'privatekey',
-  'bearertoken',
-];
-
 const tokenPatterns: readonly (readonly [RedactionCategory, RegExp])[] = [
   ['detected-token', /gh[pousr]_[A-Za-z0-9]{36}/],
   ['detected-token', /github_pat_[A-Za-z0-9_]{20,}/],
@@ -159,7 +66,13 @@ const tokenPatterns: readonly (readonly [RedactionCategory, RegExp])[] = [
   ['detected-token', /rk_live_[A-Za-z0-9]{8,}/],
   ['detected-token', /whsec_[A-Za-z0-9]{8,}/],
   ['detected-token', /AKIA[0-9A-Z]{16}/],
-  ['bearer-token', /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/],
+  // Unanchored: a JWT inside a longer string (`Authorization: Bearer eyJ...`)
+  // is a bearer credential too. The delimiters keep it from matching a plain
+  // dotted identifier that merely starts with `eyJ`.
+  [
+    'bearer-token',
+    /(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:$|[^A-Za-z0-9_-])/,
+  ],
 ];
 
 const encoder = new TextEncoder();
@@ -261,7 +174,7 @@ function sensitiveQueryPairs(query: string): readonly number[] {
     const rawValue = equals < 0 ? '' : pair.slice(equals + 1);
     const decodedValue = decodeQueryComponent(rawValue);
     if (
-      secretQueryKeys.includes(normalizeKey(decodeQueryComponent(rawKey))) ||
+      secretQueryKeyCategory(decodeQueryComponent(rawKey)) !== null ||
       isTokenShaped(rawValue) ||
       isTokenShaped(decodedValue)
     ) {
@@ -297,7 +210,7 @@ function isSecretFreeUrl(candidate: string, password: string): boolean {
     return false;
   }
   for (const [key, entry] of reparsed.searchParams.entries()) {
-    if (secretQueryKeys.includes(normalizeKey(key)) && !isPlaceholder(entry)) {
+    if (secretQueryKeyCategory(key) !== null && !isPlaceholder(entry)) {
       return false;
     }
     if (isTokenShaped(entry) && !isPlaceholder(entry)) {
@@ -360,20 +273,6 @@ function urlSecretFinding(value: string): UrlSecretFinding | null {
     category,
     sanitized: isSecretFreeUrl(candidate, parsed.password) ? candidate : null,
   };
-}
-
-function normalizeKey(key: string): string {
-  return key.toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-function secretKeyCategory(key: string): RedactionCategory | null {
-  const normalized = normalizeKey(key);
-  for (const [category, keys] of secretKeys) {
-    if (keys.some((candidate) => normalized === candidate)) {
-      return category;
-    }
-  }
-  return null;
 }
 
 interface StringSecretFinding {
@@ -579,7 +478,13 @@ async function redactValue(
       return failure('E_UNSUPPORTED_PAYLOAD', 'unsafe object key', { key });
     }
 
-    const category = secretKeyCategory(key);
+    // The HTTP surface's normalized `query` object carries query-parameter
+    // names; a plain `query` member is a parameter, not a field name, so the
+    // query vocabulary applies there and nowhere else.
+    const category =
+      options.redactHttpQueryKeys === true && path.length === 1 && path[0] === 'query'
+        ? (secretQueryKeyCategory(key) ?? secretKeyCategory(key))
+        : secretKeyCategory(key);
     if (category !== null) {
       const marker = await secretMarker(category, entry, options);
       if (!marker.ok) {
@@ -636,4 +541,4 @@ export async function redactPayload(
   return ok({ value: redacted.value.value, redactions: redacted.value.records });
 }
 
-export { secretKeyCategory, stringSecretCategory };
+export { stringSecretCategory };

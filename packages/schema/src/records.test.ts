@@ -121,6 +121,30 @@ describe('intent record validation', () => {
     );
     expect(Object.keys(error.details)).toContain('$.evidence.0');
   });
+
+  test('rejects reconciliation evidence dated after the record update', () => {
+    const unknown = unknownSingleTargetIntent();
+    // updatedAt is FIXTURE_INSTANTS.unknown (2026-01-05T09:00:30Z); evidence dated
+    // after it can never have been attached by a transition, which clamps every
+    // transition's updatedAt to its own occurredAt.
+    const error = expectFailure(
+      parseIntentRecord({
+        ...unknown,
+        evidence: [
+          {
+            evidenceId: 'evidence-future-0001',
+            kind: 'absence',
+            adapter: 'github',
+            probedAt: '2026-01-05T09:01:30Z',
+            absenceClassification: 'NOT_FOUND',
+            evidenceDigest: FIXTURE_DIGESTS.absence,
+            anchorRef: 'anchor-preflight-0001',
+          },
+        ],
+      }),
+    );
+    expect(Object.keys(error.details)).toContain('$.evidence.0');
+  });
 });
 
 describe('identifier and natural-key bounds', () => {

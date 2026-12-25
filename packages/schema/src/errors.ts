@@ -34,8 +34,12 @@ export const SAFE_TEXT_REGEX = /^[\x20-\x7E]*$/;
 /** Agent action vocabulary. */
 export const AgentActionSchema = z.enum(AGENT_ACTIONS);
 
-/** Detail keys are identifiers so that details stay safe to log verbatim. */
-export const DETAIL_KEY_REGEX = /^[a-zA-Z][a-zA-Z0-9._-]*$/;
+/**
+ * Detail keys are either plain identifiers or validation paths produced by
+ * `describeIssuePath` (`$`, `$.state`, `$.evidence.0`), so both shapes are
+ * accepted; both are printable ASCII and stay safe to log verbatim.
+ */
+export const DETAIL_KEY_REGEX = /^(?:\$|\$\.[a-zA-Z0-9._-]+|[a-zA-Z][a-zA-Z0-9._-]*)$/;
 
 export const DetailKeySchema = z
   .string()

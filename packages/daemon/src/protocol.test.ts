@@ -482,4 +482,39 @@ describe('IPC response envelopes', () => {
       expect(errorCode(parseDaemonIpcResponse(input))).toBe('E_DAEMON_PROTOCOL');
     }
   });
+
+  test('error detail keys must be printable ASCII', () => {
+    for (const key of ['\n', '\r', '\t', '\u0000', '\u007f', 'na\u00efve']) {
+      const response = {
+        v: 1,
+        id: 'request-ipc-0001',
+        result: {
+          ok: false,
+          error: {
+            code: 'E_DAEMON_PROTOCOL',
+            message: 'malformed',
+            details: { [key]: 'value' },
+            agentActions: ['operator-action'],
+          },
+        },
+      };
+      expect(errorCode(parseDaemonIpcResponse(response)), JSON.stringify(key)).toBe(
+        'E_DAEMON_PROTOCOL',
+      );
+    }
+    const valid = {
+      v: 1,
+      id: 'request-ipc-0002',
+      result: {
+        ok: false,
+        error: {
+          code: 'E_DAEMON_PROTOCOL',
+          message: 'malformed',
+          details: { 'field.name-1': 'value' },
+          agentActions: ['operator-action'],
+        },
+      },
+    };
+    expect(errorCode(parseDaemonIpcResponse(valid))).toBe('OK');
+  });
 });
