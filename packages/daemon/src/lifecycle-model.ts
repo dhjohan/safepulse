@@ -1213,6 +1213,13 @@ export function transition(state: CoordinatorState, event: DaemonEvent): Transit
       ) {
         return { state, effects: [] };
       }
+      // This completion sweep begins teardown for a shutdown drain; it never
+      // retries a cleanup that already failed. A pending unbind failure is
+      // retried only by an explicit close. A failed store close cannot reach
+      // here: a store stuck CLOSING+closeFailed is excluded by the guards above.
+      if (state.listeners.phase === 'UNBINDING' && state.listeners.unbindFailed) {
+        return { state, effects: [] };
+      }
       return cleanupWithoutAttempt(state, 'SHUTDOWN');
     }
 

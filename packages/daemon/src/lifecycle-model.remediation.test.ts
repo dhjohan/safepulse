@@ -704,6 +704,30 @@ describe('listener unbind failure', () => {
     expect(unbound.effects).toEqual([]);
   });
 
+  test('the shutdown-completed sweep does not retry a failed unbind', () => {
+    const first = transition(ready(), { kind: 'close-requested' });
+    const heartbeatStopped = transition(first.state, { kind: 'heartbeat-stopped', attemptId: 1 });
+    const storeClosed = transition(heartbeatStopped.state, {
+      kind: 'store-closed',
+      attemptId: 1,
+    }).state;
+    const failed = transition(storeClosed, { kind: 'listeners-unbind-failed', attemptId: 1 }).state;
+
+    // The coordinator fires this completion once teardown looks drained (store
+    // NONE, heartbeat stopped, attempt null). It must not re-issue the failed
+    // unbind: only an explicit close retries it, and STOPPED waits for the
+    // retried unbind - never for a sweep.
+    const sweep = transition(failed, { kind: 'shutdown-completed' });
+    expect(sweep.effects).toEqual([]);
+    expect(sweep.state).toBe(failed);
+    expect(sweep.state.lifecycle).toBe('STOPPING');
+    expect(sweep.state.listeners).toEqual({
+      phase: 'UNBINDING',
+      attemptId: 1,
+      unbindFailed: true,
+    });
+  });
+
   test('a failed unbind during attempt cleanup delays finalization until an explicit close retries it', () => {
     const starting = run(throughRecovering(initialState()), [
       { kind: 'recovery-completed-with', recoveryId: 1, recoveredIntentIds: [] },
