@@ -250,3 +250,60 @@ describe('IPC frame encoder', () => {
     expect(daemonOk(undefined).ok).toBe(true);
   });
 });
+
+describe('IPC frame decoder hardening', () => {
+  test('rejects duplicate keys with insignificant whitespace between tokens', () => {
+    const cases = [
+      '{"a" : 1 , "a" : 2}',
+      '{"a" : "x" , "a" : "y"}',
+      '{ "a":\t1,\t"a": 2 }',
+      '{"a" : { "k" : 1 , "k" : 2 }}',
+      '{"list": [ { "k" : 1 , "k" : 2 } ]}',
+    ];
+    for (const text of cases) {
+      const decoder = new DaemonIpcFrameDecoder();
+      const result = decoder.push(Buffer.from(`${text}\n`, 'utf8'));
+      expect(errorCode(result), text).toBe('E_DAEMON_PROTOCOL');
+      if (!result.ok) {
+        expect(result.error.details['field']).toBe('duplicate-key');
+      }
+    }
+  });
+
+  test('rejects a chunk larger than retained + budget before concatenating', () => {
+    // With maxFrames=1 the pre-concat bound is DAEMON_IPC_MAX_RETAINED_BYTES +
+    // (maxFrameBytes + 2); a one-byte-larger chunk fails closed even with an empty
+    // remainder, and the same bound applies with a partial frame retained.
+    const maxFrameBytes = 8;
+    const over = DAEMON_IPC_MAX_RETAINED_BYTES + (maxFrameBytes + 2) + 1;
+
+    const fresh = new DaemonIpcFrameDecoder({ maxFrameBytes });
+    const emptyRetained = fresh.pushBounded(Buffer.alloc(over, 0x61), 1);
+    expect(errorCode(emptyRetained)).toBe('E_DAEMON_PROTOCOL');
+    if (!emptyRetained.ok) {
+      expect(emptyRetained.error.details['field']).toBe('oversized');
+    }
+
+    const retained = new DaemonIpcFrameDecoder({ maxFrameBytes });
+    const seeded = retained.pushBounded(Buffer.from('{"a":1', 'utf8'), 5);
+    expect(unwrap(seeded).hasRemainder).toBe(true);
+    const withRetained = retained.pushBounded(Buffer.alloc(over, 0x61), 1);
+    expect(errorCode(withRetained)).toBe('E_DAEMON_PROTOCOL');
+    if (!withRetained.ok) {
+      expect(withRetained.error.details['field']).toBe('oversized');
+    }
+  });
+
+  test('a chunk exactly at the bound still fails the retained-cap check', () => {
+    const maxFrameBytes = 8;
+    const atBound = DAEMON_IPC_MAX_RETAINED_BYTES + (maxFrameBytes + 2);
+    const decoder = new DaemonIpcFrameDecoder({ maxFrameBytes });
+    // Equal to the bound, so the pre-concat check admits it; no newline exists,
+    // so nothing is consumed and the trailing-cap check must fail closed.
+    const result = decoder.pushBounded(Buffer.alloc(atBound, 0x61), 1);
+    expect(errorCode(result)).toBe('E_DAEMON_PROTOCOL');
+    if (!result.ok) {
+      expect(result.error.details['field']).toBe('oversized');
+    }
+  });
+});

@@ -589,8 +589,9 @@ Three deliberate asymmetries:
    simply refused. Otherwise a stopped caller could never learn whether its work landed.
 3. **`quiesce` is idempotent but `reacquire` is not.** Asking twice to quiesce is a no-op;
    asking twice to reacquire would start a second attempt while the first is in flight.
-   Quiesce is admitted in every lifecycle because it only ever stops new work, which is always
-   safe to ask for.
+   Quiesce is admitted in `READY` (and is a no-op in `QUIESCING`) because it only ever stops
+   new work; it is refused in `CREATED`, `STOPPING`, and `STOPPED`, where there is no live
+   coordinator to quiesce.
 
 The settlement rows are further restricted by identity, not just by operation name:
 `commitDispatchedIntent` and `markUnknownOutcome` are admitted only for an `intentId`

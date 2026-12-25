@@ -83,8 +83,9 @@ part of at most 9 digits, and a mandatory `Z`. Local offsets such as
 including leap years. Every transition rejects a timestamp that is not at least
 as late as the record's last update. Dispatch metadata must match the intent's
 adapter and surface, and `DISPATCHED` or directly `COMMITTED` records must carry
-dispatch metadata. Resolutions and reconciliation evidence must not predate the
-intent; reconciliation evidence must not predate dispatch.
+dispatch metadata. Resolutions and reconciliation evidence must neither predate the
+intent nor postdate the record's last update; reconciliation evidence must not
+predate dispatch.
 
 ## States
 

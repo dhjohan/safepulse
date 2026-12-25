@@ -171,3 +171,29 @@ describe('canonical byte budget', () => {
     expectFailureCode(canonicalizeJson(value), 'E_PAYLOAD_TOO_LARGE');
   });
 });
+
+describe('secret flag values', () => {
+  test('a secret flag consumes a leading-dash value', () => {
+    const parsed: unknown = JSON.parse(normalizedCli(['--password', '-mySecretPass']));
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new Error('normalized CLI payload must be an object');
+    }
+    const flags = (parsed as Record<string, unknown>)['flags'] as Record<string, unknown>;
+    expect(flags['password']).toBe('-mySecretPass');
+    // The secret must not leak as a cluster of single-character flag keys.
+    expect(Object.keys(flags)).toEqual(['password']);
+  });
+
+  test('a secret flag consumes its value before an operand-looking argument', () => {
+    const parsed: unknown = JSON.parse(
+      normalizedCli(['curl', '--cookie', 'sess-secret-123', 'https://example.com']),
+    );
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new Error('normalized CLI payload must be an object');
+    }
+    const flags = (parsed as Record<string, unknown>)['flags'] as Record<string, unknown>;
+    expect(flags['cookie']).toBe('sess-secret-123');
+    const operands = (parsed as Record<string, unknown>)['operands'] as readonly unknown[];
+    expect(operands).not.toContain('sess-secret-123');
+  });
+});

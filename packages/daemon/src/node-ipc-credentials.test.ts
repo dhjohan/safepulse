@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -122,6 +122,20 @@ describe('IPC credential files', () => {
       unwrap(await writeDaemonIpcCredentialFile(path, generateDaemonIpcCredential()));
       await chmod(path, 0o644);
       expect(errorCode(await loadDaemonIpcCredentialFile(path))).toBe('E_DAEMON_CONFIG');
+    },
+  );
+
+  test.skipIf(process.platform === 'win32')(
+    'a symlink to a valid credential file is refused',
+    async () => {
+      const directory = await tempDirectory();
+      const target = join(directory, 'target.credential');
+      unwrap(await writeDaemonIpcCredentialFile(target, generateDaemonIpcCredential()));
+      const link = join(directory, 'link.credential');
+      await symlink(target, link);
+      // lstat reports the link itself, which is not a regular file; stat would
+      // follow it and accept a credential reached through an unexpected path.
+      expect(errorCode(await loadDaemonIpcCredentialFile(link))).toBe('E_DAEMON_CONFIG');
     },
   );
 

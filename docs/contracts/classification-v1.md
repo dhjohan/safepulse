@@ -78,7 +78,7 @@ Ambiguity always wins over permission. A request is only granted a class when on
 
 ## CLI rules
 
-Commands are matched as a **subcommand prefix plus a bounded number of trailing positional tokens**. Trailing positionals matter because they can change what a command does: `gh pr view 42` reads one pull request, but an extra unmodelled token is not permission to assume the same thing.
+Commands are matched as a **subcommand prefix plus a bounded number of trailing positional tokens**. Trailing positionals matter because they can change what a command does: `gh pr view 42` reads one pull request, but an extra unmodelled token is not permission to assume the same thing. For a **read-only** rule the bound counts operands as well as trailing subcommand tokens: a read-only listing with an operand it does not model (`git remote -v set-url …`, `git branch --list new-branch`) is `ambiguous`. Mutating rules carry their operands as part of the operation and keep the plain trailing-token bound.
 
 Rules exist for `gh`, `git`, `kubectl`, `npm`, `pnpm`, `pip`, and `docker`, and are keyed by executable. A Windows executable suffix (`gh.exe`) names the same tool as the bare name.
 
@@ -102,7 +102,7 @@ Examples:
 - **A shell or interpreter is arbitrary execution.** `bash`, `sh`, `zsh`, `dash`, `cmd`, `powershell`, `pwsh`, `python`, `python3`, `node`, `ruby`, `perl`, and `eval` are always `ambiguous`, whatever their arguments.
 - **A database client is arbitrary execution.** `psql` and `mysql` are always `ambiguous`, because a statement can do anything the credentials allow.
 - **Flag identity is case-sensitive.** `--Force` and `--force` are different requests, so no adapter-independent short-alias table is applied: the normalizer receives only an executable name, and one tool's aliases must not be applied to another.
-- **A flag that changes the operation downgrades a read.** `git branch -d old` is not a read, even though `git branch --list` is.
+- **A flag that changes the operation downgrades a read.** `git branch -d old` is not a read, even though `git branch --list` is. Combined short-flag clusters are split before the check, so `-df` and `-Dv` are treated like their individual altering characters.
 - **`kubectl exec` is arbitrary remote execution**, not a modelled mutation.
 - **A dry-run flag does not make a mutation read-only.** `kubectl delete pod x --dry-run=client` is still `external-mutating`.
 - **An unknown executable, and an unmodelled subcommand under a known tool, are `ambiguous`.**
@@ -123,6 +123,7 @@ On a trusted host:
 - **An unknown host never inherits route trust.** A lookalike host, or a familiar path on an untrusted host, is always `ambiguous`.
 - **A mutating method on an unknown host is not confirmed external.** It returns `ambiguous` with reason `MANIFEST_REQUIRED`, not `external-mutating`.
 - **Operation-carrying routes are always `ambiguous`**, because the effect lives in a body or parameter the rules do not parse: `graphql`, `gql`, `search`, `query`, `exec`, `proxy`, `raw`, and `sql` route segments.
+- **Every path segment is percent-decoded before that check.** `%67raphql` is `graphql`, a decoded slash smuggles a route boundary (`repos%2fgraphql`), and an undecodable segment (`%E0%A4%A`) proves nothing about the route: all three are `ambiguous`.
 - **Hosts with non-standard conventions are deliberately excluded** and therefore `ambiguous`. Slack uses POST for reads, so method alone cannot classify it. Model APIs can trigger agentic side effects that are not durable mutations of a named resource. Payment and issue-tracker APIs need per-route modelling.
 - **Redirects are not followed and response bodies are never inspected.**
 - **The documented limitation of the blanket GET rule:** classifying GET as a read on a trusted host assumes the host does not expose state-changing GET routes. If a trusted host does, the correct fix is a per-route rule for it, not a blanket downgrade.
@@ -134,7 +135,7 @@ MCP classification requires the complete identity `server + toolName` to be supp
 - An unknown server or tool is `ambiguous` with reason `MANIFEST_REQUIRED`.
 - A tool name on one server never inherits another server's classification.
 - `idempotentHint`, `readOnlyHint`, `destructiveHint`, and every other client-supplied hint are ignored. A hint is attacker-controlled input, not a trust boundary.
-- **General-purpose execution tool names are always `ambiguous`,** and no manifest can lift them: `exec`, `execute`, `run`, `shell`, `spawn`, `eval`, `evaluate`.
+- **General-purpose execution tool names are always `ambiguous`,** and no manifest can lift them: `exec`, `execute`, `executecommand`, `run`, `runcommand`, `shell`, `spawn`, `eval`, `evaluate`.
 - The pure package never reads a manifest from disk, the environment, or the network.
 - Parameters are never inspected, so two calls to the same tool share one classification.
 

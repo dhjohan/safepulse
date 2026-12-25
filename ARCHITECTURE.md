@@ -112,10 +112,12 @@ safepulse/
    └─ core/                  # vestigial; keeps the initial slice tooling check
 ```
 
-Notes on generated / output directories (already git-ignored): `packages/*/dist`,
-`dist/`, `build/`, `out/`, `coverage/`, `.turbo/`, `.cache/`, `*.tsbuildinfo`,
-`packages/schema/contracts` (committed output of `contracts:generate`),
-`packages/fingerprint/test/corpus`. `.tools/`, `.venv/`, `.pre-commit-cache/` are local
+Notes on generated / output directories: `packages/*/dist`, `dist/`, `build/`, `out/`,
+`coverage/`, `.turbo/`, `.cache/`, `*.tsbuildinfo`, and the same-named directories
+elsewhere are build output and are git-ignored. `packages/schema/contracts` and
+`packages/fingerprint/test/corpus` are **committed** generated output of
+`contracts:generate` and `corpus:generate` — never hand-edit them; regenerate them with
+the owning tool and commit the result. `.tools/`, `.venv/`, `.pre-commit-cache/` are local
 tooling and must not be committed.
 
 ### Package / export surface

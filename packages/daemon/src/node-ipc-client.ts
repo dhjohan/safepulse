@@ -43,6 +43,10 @@ export interface DaemonIpcClient {
    * Transport-level failure (timeout, disconnect, malformed response) is a
    * failed result; a well-formed error or UNKNOWN-outcome response envelope
    * is a successful result carrying that envelope.
+   *
+   * Correlation IDs are retained in memory for the connection lifetime to
+   * guarantee single-use safety; very high-volume long-lived callers should
+   * periodically reconnect.
    */
   call(message: unknown): Promise<DaemonResult<DaemonIpcResponse>>;
   /** Destroys the connection; pending calls resolve as outcome unknown. */
@@ -125,9 +129,10 @@ export async function connectDaemonIpcClient(
     );
   }
   const scheduler = options.scheduler ?? globalTimerScheduler;
-  const decoder = new DaemonIpcFrameDecoder(
-    options.maxFrameBytes === undefined ? {} : { maxFrameBytes: options.maxFrameBytes },
-  );
+  // Matches the decoder's own default so the pre-send check below agrees with
+  // what the peer will accept.
+  const maxFrameBytes = options.maxFrameBytes ?? DAEMON_IPC_LIMITS.requestBytes;
+  const decoder = new DaemonIpcFrameDecoder({ maxFrameBytes });
   const socket: Socket = createConnection(options.path);
   const pending = new Map<string, PendingCall>();
   // The most recent settled ids on this connection. Reuse of one of these is
@@ -287,6 +292,17 @@ export async function connectDaemonIpcClient(
       const encoded = encodeDaemonIpcFrame(message);
       if (!encoded.ok) {
         return Promise.resolve(encoded);
+      }
+      // Refuse an oversized request before it consumes its correlation id or the
+      // socket's buffer; the id stays reusable and nothing is written.
+      if (Buffer.byteLength(encoded.value, 'utf8') - 1 > maxFrameBytes) {
+        return Promise.resolve(
+          clientFailure(
+            'E_DAEMON_PROTOCOL',
+            'the IPC request exceeds the frame byte limit',
+            'size',
+          ),
+        );
       }
       return new Promise<DaemonResult<DaemonIpcResponse>>((resolveCall) => {
         const timer = scheduler.setTimeout(() => {
