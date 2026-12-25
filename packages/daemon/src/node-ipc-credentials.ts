@@ -9,7 +9,7 @@
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { lstat, readFile, writeFile } from 'node:fs/promises';
 
 import { daemonFailure, daemonOk, type DaemonResult } from './errors.js';
 import { DAEMON_IPC_CREDENTIAL_BYTES, DAEMON_IPC_CREDENTIAL_TEXT_LENGTH } from './protocol.js';
@@ -91,7 +91,7 @@ export async function loadDaemonIpcCredentialFile(
   const platform = options.platform ?? process.platform;
   let mode: number;
   try {
-    const info = await stat(path);
+    const info = await lstat(path);
     if (!info.isFile()) {
       return credentialConfigFailure('credentialFile');
     }
