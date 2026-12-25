@@ -201,7 +201,12 @@ describe('immutability helpers', () => {
   test('intentEvidenceIds lists attached evidence identifiers', () => {
     const record = buildIntentFixture();
     expect(intentEvidenceIds(record)).toEqual([]);
-    const withEvidence = buildIntentFixture({ evidence: [commitEvidenceFixture()] });
+    // Evidence observed at probe time cannot outrun the record's update time:
+    // the contract now rejects records whose evidence postdates their update.
+    const withEvidence = buildIntentFixture({
+      evidence: [commitEvidenceFixture()],
+      updatedAt: FIXTURE_INSTANTS.probe,
+    });
     expect(intentEvidenceIds(withEvidence)).toEqual([commitEvidenceFixture().evidenceId]);
   });
 });

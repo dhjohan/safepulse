@@ -106,6 +106,11 @@ function hasDuplicateJsonKey(text: string): boolean {
       stringStart = index;
       continue;
     }
+    // Whitespace carries no structure; skipping it explicitly keeps the state
+    // machine from reaching the scalar-value branch on it.
+    if (char === ' ' || char === '\t' || char === '\r' || char === '\n') {
+      continue;
+    }
     const top = stack.at(-1);
     if (char === '{') {
       stack.push({ kind: 'object', keys: new Set<string>(), expecting: 'key' });
@@ -261,8 +266,21 @@ export class DaemonIpcFrameDecoder {
     if (!Number.isSafeInteger(maxFrames) || maxFrames < 0) {
       return this.#fail(framingFailure('maxFrames'));
     }
+    // Bound the work before concatenating: the retained tail is at most
+    // DAEMON_IPC_MAX_RETAINED_BYTES and the loop below can accept at most
+    // maxFrames frames of at most maxFrameBytes + newline bytes each, so any
+    // chunk larger than the sum is a flood, not a legitimate burst. Reject it
+    // before allocating, not after.
+    const maxInputBytes = DAEMON_IPC_MAX_RETAINED_BYTES + maxFrames * (this.#maxFrameBytes + 2);
+    if (this.#retained.length + chunk.length > maxInputBytes) {
+      return this.#fail(framingFailure('oversized'));
+    }
     const data: Uint8Array =
-      this.#retained.length === 0 ? chunk : Buffer.concat([this.#retained, Buffer.from(chunk)]);
+      chunk.length === 0
+        ? this.#retained
+        : this.#retained.length === 0
+          ? chunk
+          : Buffer.concat([this.#retained, Buffer.from(chunk)]);
     const frames: unknown[] = [];
     let offset = 0;
     while (offset < data.length && frames.length < maxFrames) {
