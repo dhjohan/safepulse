@@ -199,6 +199,24 @@ describe('cli classification', () => {
     expect(cli('git', ['branch', '--set-upstream-to=origin/main', 'feat'])).toBe('ambiguous');
     expect(cli('git', ['diff', '--output=/tmp/out'])).toBe('ambiguous');
   });
+
+  test('a single-character selector flag is not altering', () => {
+    // `-c` selects a container (kubectl) or counts matches (git grep); it does
+    // not change the operation, so these reads stay read-only.
+    expect(cli('kubectl', ['logs', 'deployment/widgets', '-c', 'nginx'])).toBe('read-only');
+    expect(cli('kubectl', ['describe', 'pod/widgets', '-c', 'nginx'])).toBe('read-only');
+    expect(cli('git', ['grep', '-c', 'pattern'])).toBe('read-only');
+  });
+
+  test('a secret flag cannot swallow an altering single-character flag', () => {
+    // Structural pin: on this branch the CLI surface still refuses to consume
+    // a dash-prefixed secret value, so `-D`/`-d` reach the flag map directly
+    // and the raw-argv check is redundant here. Once the surface consumes
+    // secret values, such a token is only visible in the raw argv, and these
+    // assertions are what keep the command ambiguous.
+    expect(cli('git', ['remote', '--token', '-D'])).toBe('ambiguous');
+    expect(cli('git', ['branch', '--password', '-d'])).toBe('ambiguous');
+  });
 });
 
 describe('http classification', () => {

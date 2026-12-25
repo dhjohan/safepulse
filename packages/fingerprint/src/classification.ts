@@ -395,20 +395,22 @@ const CLI_COMMAND_ALTERING_FLAGS = new Set([
   'set-upstream-to',
   'edit-description',
   'copy',
-  'c',
 ]);
 
 /**
- * True when any short-flag cluster in the raw argv carries a command-altering
- * character (`-Dv` is `-d -v`). The normalized flags keep each short flag as
- * its own single-character key, so a cluster is only visible in the raw argv.
+ * True when any short-flag token in the raw argv carries a command-altering
+ * character. Clusters are split per character (`-Dv` is `-d -v`), and
+ * single-character tokens are checked as well: the CLI surface consumes a
+ * secret flag's value even when it starts with a dash, which can remove a
+ * single-character altering flag from the normalized flag map. The raw argv
+ * is the only place such a token remains visible.
  */
 function hasAlteringShortFlagCluster(rawArgv: readonly string[]): boolean {
   for (const argument of rawArgv) {
     if (argument === '--') {
       break;
     }
-    if (!argument.startsWith('-') || argument.startsWith('--') || argument.length <= 2) {
+    if (!argument.startsWith('-') || argument.startsWith('--')) {
       continue;
     }
     // A leading dash followed by a digit is a negative value, not a flag.

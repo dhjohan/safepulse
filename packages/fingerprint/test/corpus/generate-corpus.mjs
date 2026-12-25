@@ -509,6 +509,12 @@ cli('git', ['branch', '-df', 'main'], AMBIGUOUS, 'A deleting short flag changes 
 cli('git', ['branch', '-Dv', 'main'], AMBIGUOUS, 'A deleting short flag changes the operation.');
 cli(
   'git',
+  ['remote', '--token', '-D'],
+  AMBIGUOUS,
+  'An altering short flag stays altering even when a secret flag precedes it.',
+);
+cli(
+  'git',
   ['branch', '--list', 'new-branch'],
   AMBIGUOUS,
   'An operand on a read-only listing is not permission.',
@@ -520,6 +526,18 @@ cli(
   'An upstream-setting flag changes a read-only operation.',
 );
 cli('git', ['diff', '--output=/tmp/out'], AMBIGUOUS, 'An output flag changes where a read goes.');
+cli(
+  'kubectl',
+  ['logs', 'deployment/widgets', '-c', 'nginx'],
+  READ_ONLY,
+  'A container selector does not change what the command reads.',
+);
+cli(
+  'git',
+  ['grep', '-c', 'pattern'],
+  READ_ONLY,
+  'A count flag does not change what the command reads.',
+);
 cli(
   'gh',
   ['pr', 'view', '-w', '42', 'extra'],
