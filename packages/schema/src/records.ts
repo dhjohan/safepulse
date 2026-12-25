@@ -490,6 +490,13 @@ export const IntentRecordSchema = z
           path: ['evidence', index],
         });
       }
+      if (!isTimestampNotBefore(record.updatedAt, evidenceTimestamp(evidence))) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'evidence must not postdate the record update',
+          path: ['evidence', index],
+        });
+      }
       if (
         record.dispatch !== null &&
         !isTimestampNotBefore(evidenceTimestamp(evidence), record.dispatch.dispatchedAt)
