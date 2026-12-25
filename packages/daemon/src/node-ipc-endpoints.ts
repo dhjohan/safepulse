@@ -10,7 +10,7 @@
  * identity still matches the one this process bound may be removed.
  */
 
-import { lstat, mkdir, stat, unlink } from 'node:fs/promises';
+import { lstat, mkdir, unlink } from 'node:fs/promises';
 import { createConnection, type Socket } from 'node:net';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 
@@ -275,7 +275,7 @@ export async function daemonIpcEndpointIdentity(
     return null;
   }
   try {
-    const info = await stat(endpoint.path, { bigint: true });
+    const info = await lstat(endpoint.path, { bigint: true });
     return { dev: info.dev, ino: info.ino };
   } catch {
     return null;
