@@ -22,7 +22,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "corpus:generate": "pnpm run build && node test/corpus/generate-corpus.mjs"
+    "corpus:generate": "pnpm run build && node test/corpus/generate-corpus.mjs && prettier --write test/corpus/mutation-classification-v1.json"
   },
   "devDependencies": {
     "@safepulse/schema": "workspace:*"
