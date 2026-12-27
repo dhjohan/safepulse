@@ -149,6 +149,9 @@ Collision decisions are per target, not per intent. An operator's aggregate over
 - reject an authorization timestamp that predates the original's latest state;
 - bind the grant to exactly one superseding intent identifier;
 - reject a bound identifier equal to the original intent;
+- refuse a new grant whose bound identifier belongs to a compacted record
+  (`E_LEDGER_CONFLICT`, `reason: COMPACTED_IDENTITY`), because such a grant could
+  never be consumed and would only block retention of its original;
 - persist the grant with `consumedByIntentId` unset.
 
 ### Consumption
@@ -291,10 +294,11 @@ tombstone carries the intent identifier, the terminal state, the final update
 timestamp, the compaction timestamp, the record version, and a SHA-256 digest of the
 exact stored record bytes.
 
-A compacted identifier is **spent**: `prepareIntent` refuses to reuse it with
-`E_LEDGER_CONFLICT` and `reason: COMPACTED_IDENTITY`. A tombstone is an identity and
-audit record; it is not retryable and it does not participate in collision
-decisions.
+A compacted identifier is **spent**: `prepareIntent` and `createSupersedingIntent`
+refuse to reuse it, and `registerRetryAuthorization` refuses to bind a new grant to
+it, all with `E_LEDGER_CONFLICT` and `reason: COMPACTED_IDENTITY`. A tombstone is an
+identity and audit record; it is not retryable and it does not participate in
+collision decisions.
 
 Integrity verifies that a tombstone never coexists with a live record of the same
 identity (`RESURRECTED_INTENT`), and reports `tombstoneCount` so compaction is
@@ -343,7 +347,8 @@ path. The rules and their reasoning are in
 - Lease and ledger writes share one connection, so a heartbeat cannot starve behind the
   ledger's own write lock.
 - `openLedgerStoreReadOnly` performs no writes at all: it does not create the file, does
-  not migrate, and does not touch the lease.
+  not migrate, and does not touch the lease. It applies only the connection-scoped
+  non-writing pragmas (`busy_timeout`, `trusted_schema = OFF`).
 
 Multi-process **mutation** contention is no longer reachable, but the storage invariants
 still need concurrent connections to exercise them: the claim index, the record version,

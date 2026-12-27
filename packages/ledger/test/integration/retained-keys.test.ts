@@ -653,6 +653,15 @@ describe('compacted identity is spent on every write path', () => {
         ),
       }),
     );
+    // Register the grant while the successor identity is still live, so the grant is
+    // valid at registration time and only later does retention retire the identifier.
+    const authorization = grant(
+      'spent',
+      'intent-spent-original',
+      'intent-spent-retired',
+      '2020-01-01T00:00:20Z',
+    );
+    unwrap(await store.registerRetryAuthorization({ authorization }));
     unwrap(
       await store.markFailedSafe({
         intentId: 'intent-spent-retired',
@@ -667,13 +676,6 @@ describe('compacted identity is spent on every write path', () => {
 
     // The guard was originally only in `prepareIntent`, so this path resurrected a
     // spent identity and left integrity to report it on an unrepairable ledger.
-    const authorization = grant(
-      'spent',
-      'intent-spent-original',
-      'intent-spent-retired',
-      '2020-01-01T00:00:20Z',
-    );
-    unwrap(await store.registerRetryAuthorization({ authorization }));
     const outcome = await store.createSupersedingIntent({
       authorization,
       originalIntentId: 'intent-spent-original',
@@ -698,6 +700,22 @@ describe('compacted identity is spent on every write path', () => {
     if (!outcome.ok) {
       expect(outcome.error.code).toBe('E_LEDGER_CONFLICT');
       expect(outcome.error.details['reason']).toBe('COMPACTED_IDENTITY');
+    }
+
+    // A new grant naming an already-compacted successor is refused at registration
+    // rather than left as an immutable unconsumed row that can never be used.
+    const late = await store.registerRetryAuthorization({
+      authorization: grant(
+        'spent-late',
+        'intent-spent-original',
+        'intent-spent-retired',
+        '2020-01-01T00:00:30Z',
+      ),
+    });
+    expect(late.ok).toBe(false);
+    if (!late.ok) {
+      expect(late.error.code).toBe('E_LEDGER_CONFLICT');
+      expect(late.error.details['reason']).toBe('COMPACTED_IDENTITY');
     }
 
     // And the ledger is still repairable rather than wedged on integrity.

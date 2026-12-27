@@ -11,14 +11,15 @@
  * what the API forbids, including a forged or partially restored database.
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, test } from 'vitest';
 
-import { openLedgerStore } from '@safepulse/ledger/node';
+import { openLedgerStore, openLedgerStoreReadOnly } from '@safepulse/ledger/node';
 import type { LedgerResult, LedgerStore } from '@safepulse/ledger';
 import type { IntentRecord, RetryAuthorization } from '@safepulse/schema';
 
@@ -385,6 +386,118 @@ describe('integrity detects what the API forbids', () => {
     expect(problems).toContain('RECORD_PROJECTION_MISMATCH');
   });
 
+  test('a tampered updated_at projection is reported', async () => {
+    const harness = await openHarness('negative-updated-at');
+    await buildChain(harness);
+
+    // Retention evaluates age from this column, so a forged timestamp must not be
+    // able to pass integrity while the authoritative record still carries the real one.
+    tamper(harness.databasePath, (db) => {
+      db.prepare(
+        "UPDATE intents SET updated_at = '2020-01-01T00:00:59Z' WHERE intent_id = 'intent-chain-a'",
+      ).run();
+    });
+
+    const problems = await problemsOf(harness.store);
+    expect(problems).toContain('RECORD_PROJECTION_MISMATCH');
+  });
+
+  test('a tampered dispatched_at projection is reported', async () => {
+    const harness = await openHarness('negative-dispatched-at');
+    await buildChain(harness);
+
+    tamper(harness.databasePath, (db) => {
+      db.prepare(
+        "UPDATE intents SET dispatched_at = '2020-01-01T00:00:31Z' WHERE intent_id = 'intent-chain-b'",
+      ).run();
+    });
+
+    const problems = await problemsOf(harness.store);
+    expect(problems).toContain('RECORD_PROJECTION_MISMATCH');
+  });
+
+  test('a tampered contract_version projection is reported', async () => {
+    const harness = await openHarness('negative-contract-version');
+    await buildChain(harness);
+
+    tamper(harness.databasePath, (db) => {
+      db.prepare(
+        "UPDATE intents SET contract_version = 2 WHERE intent_id = 'intent-chain-c'",
+      ).run();
+    });
+
+    const problems = await problemsOf(harness.store);
+    expect(problems).toContain('RECORD_PROJECTION_MISMATCH');
+  });
+
+  test('a retry authorization naming a compacted successor is refused', async () => {
+    const harness = await openHarness('negative-grant-compacted');
+    const oldFailed = '2020-01-01T00:00:05Z';
+
+    // Compact a failed-safe record to retire its identifier.
+    const prepared = unwrap(
+      await harness.store.prepareIntent({
+        candidate: candidate(
+          'intent-compacted-succ',
+          'github:acme/widgets:compacted',
+          'target-compacted',
+          ANCHOR_A,
+        ),
+      }),
+    );
+    unwrap(
+      await harness.store.markFailedSafe({
+        intentId: 'intent-compacted-succ',
+        expectedRecordVersion: prepared.recordVersion,
+        occurredAt: oldFailed,
+      }),
+    );
+    const retention = unwrap(
+      await harness.store.runRetention({
+        retainedAt: '2021-01-01T00:00:00Z',
+        maxFailedSafeAgeDays: 30,
+        batchSize: 10,
+      }),
+    );
+    expect(retention.compactedIntentIds).toContain('intent-compacted-succ');
+
+    // A fresh original that can legitimately be granted a retry.
+    unwrap(
+      await harness.store.prepareIntent({
+        candidate: candidate(
+          'intent-orig-absent',
+          'github:acme/widgets:orig',
+          'target-orig',
+          ANCHOR_A,
+        ),
+      }),
+    );
+    await toReconciledAbsent(harness.store, 'intent-orig-absent', ANCHOR_A, [
+      '2020-01-01T00:00:10Z',
+      '2020-01-01T00:00:15Z',
+      '2020-01-01T00:00:20Z',
+    ]);
+    const authorization: RetryAuthorization = {
+      authorizationId: 'retry-auth-compacted',
+      originalIntentId: 'intent-orig-absent',
+      originalTargetNaturalKeys: ['github:acme/widgets:orig'],
+      operatorId: 'operator-negative-1',
+      authorizedAt: '2020-01-01T00:00:25Z',
+      justification: 'negative matrix fixture',
+      supersedingIntentId: 'intent-compacted-succ',
+    };
+
+    const result = await harness.store.registerRetryAuthorization({ authorization });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('E_LEDGER_CONFLICT');
+      expect(result.error.details['reason']).toBe('COMPACTED_IDENTITY');
+    }
+
+    // The refused grant left no row behind and the healthy ledger is still clean.
+    expect(await problemsOf(harness.store)).toEqual([]);
+  });
+
   test('a supersession cycle is reported rather than looping', async () => {
     const harness = await openHarness('negative-cycle');
     await buildChain(harness);
@@ -486,5 +599,53 @@ describe('a corrupt ledger fails closed for recovery and retention', () => {
     const row = check.prepare('SELECT COUNT(*) AS t FROM intents').get() as { t: number };
     expect(row.t).toBe(1);
     check.close();
+  });
+});
+
+describe('read-only open', () => {
+  test('a read-only open and its reads write nothing to the database', async () => {
+    const harness = await openHarness('negative-readonly');
+    unwrap(
+      await harness.store.prepareIntent({
+        candidate: candidate(
+          'intent-readonly',
+          'github:acme/widgets:readonly',
+          'target-readonly',
+          ANCHOR_A,
+        ),
+      }),
+    );
+    unwrap(await harness.store.close());
+    stores.length = 0;
+
+    const digestOf = (path: string): string =>
+      createHash('sha256').update(readFileSync(path)).digest('hex');
+    const before = digestOf(harness.databasePath);
+    const walPath = `${harness.databasePath}-wal`;
+    const hadWal = existsSync(walPath);
+
+    const reader = unwrap(openLedgerStoreReadOnly({ databasePath: harness.databasePath }));
+    try {
+      expect(unwrap(await reader.getIntent({ intentId: 'intent-readonly' })).record.state).toBe(
+        'INTENT_PREPARED',
+      );
+      expect(unwrap(await reader.inspectIntegrity()).ok).toBe(true);
+    } finally {
+      unwrap(await reader.close());
+    }
+
+    // The database file is byte-identical. SQLite may create WAL sidecars for a
+    // read-only WAL connection (an empty -wal and its shared-memory index); a -wal
+    // that did not exist before must carry no frames.
+    expect(digestOf(harness.databasePath)).toBe(before);
+    if (!hadWal && existsSync(walPath)) {
+      expect(readFileSync(walPath).byteLength).toBe(0);
+    }
+    // No other file in the directory may have changed: only the database and the
+    // empty WAL sidecar are permitted to exist.
+    const unexpected = readdirSync(dirname(harness.databasePath)).filter(
+      (name) => name !== 'ledger.db' && name !== 'ledger.db-wal' && name !== 'ledger.db-shm',
+    );
+    expect(unexpected).toEqual([]);
   });
 });

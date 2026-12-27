@@ -129,6 +129,7 @@ const MAX_INTEGRITY_PROBLEMS = 32;
 
 interface IntentRow {
   readonly intent_id: string;
+  readonly contract_version: number;
   readonly record_json: string;
   readonly record_version: number;
   readonly state: string;
@@ -141,6 +142,7 @@ interface IntentRow {
   readonly superseded_by_intent_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
+  readonly dispatched_at: string | null;
 }
 
 /**
@@ -231,9 +233,9 @@ function digestOfRecordJson(recordJson: string): string {
  * `json_extract`, because a malformed record must be *reported* as corrupt, not
  * turned into a failing query that hides which row is damaged.
  */
-const INTENT_ROW_COLUMNS = `intent_id, record_json, record_version, state, operation, adapter,
-  surface, payload_storage, payload_sha256, supersedes_intent_id, superseded_by_intent_id,
-  created_at, updated_at`;
+const INTENT_ROW_COLUMNS = `intent_id, contract_version, record_json, record_version, state,
+  operation, adapter, surface, payload_storage, payload_sha256, supersedes_intent_id,
+  superseded_by_intent_id, created_at, updated_at, dispatched_at`;
 
 interface ClaimRow {
   readonly natural_key: string;
@@ -1490,6 +1492,15 @@ class SqliteLedgerCore {
         });
       }
 
+      // A grant naming a compacted identifier can never be consumed: identity
+      // compaction promises the identifier is spent, so an immutable unconsumed
+      // grant would only block retention of its original. Refuse it at
+      // registration instead of leaving an unusable row behind.
+      const retiredSuccessor = this.assertIdentityUnused(authorization.supersedingIntentId);
+      if (retiredSuccessor !== null) {
+        return failure(retiredSuccessor);
+      }
+
       const superseding = this.db
         .prepare(
           `SELECT authorization_id
@@ -2136,12 +2147,15 @@ class SqliteLedgerCore {
         problems.push({ intentId: row.intent_id, problem: 'STATE_PROJECTION_MISMATCH' });
       }
       if (
+        row.contract_version !== record.version ||
         row.operation !== record.operation ||
         row.adapter !== record.adapter ||
         row.surface !== record.surface ||
         row.payload_storage !== record.payload.storage ||
         row.payload_sha256 !== record.payload.sha256 ||
         row.created_at !== record.createdAt ||
+        row.updated_at !== record.updatedAt ||
+        row.dispatched_at !== (record.dispatch?.dispatchedAt ?? null) ||
         row.supersedes_intent_id !== record.supersedesIntentId ||
         row.superseded_by_intent_id !== record.supersededByIntentId
       ) {
@@ -2764,6 +2778,25 @@ function applyConnectionPragmas(db: Database.Database): LedgerResult<void> {
 }
 
 /**
+ * Applies the connection-scoped, non-writing pragmas on the read-only path.
+ *
+ * Separate from {@link applyConnectionPragmas} because a read-only connection
+ * cannot (and must not be asked to) configure durability settings it has no
+ * authority to change: `busy_timeout` avoids spurious lock errors while a
+ * writer is active, and `trusted_schema = OFF` refuses schema expressions that
+ * could execute during a read. Neither writes to the database.
+ */
+function applyReadOnlyConnectionPragmas(db: Database.Database): LedgerResult<void> {
+  try {
+    db.pragma(`busy_timeout = ${String(DEFAULT_BUSY_TIMEOUT_MS)}`);
+    db.pragma('trusted_schema = OFF');
+  } catch (error) {
+    return failure(mapEngineError(error));
+  }
+  return ok(undefined);
+}
+
+/**
  * Switches the database to write-ahead logging.
  *
  * This is the **only** durability setting that persists in the file: `journal_mode` is
@@ -3104,6 +3137,11 @@ export function openLedgerStoreReadOnly(
     db = new Database(options.databasePath, { readonly: true, fileMustExist: true });
   } catch (error) {
     return failure(mapEngineError(error));
+  }
+  const connection = applyReadOnlyConnectionPragmas(db);
+  if (!connection.ok) {
+    closeQuietly(db);
+    return failure(connection.error);
   }
   let version: number;
   try {
