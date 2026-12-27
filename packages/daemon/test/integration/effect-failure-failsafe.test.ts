@@ -12,6 +12,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -20,6 +21,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import {
   generateDaemonIpcCredential,
   removeDaemonIpcEndpointFile,
+  resolveDaemonIpcEndpoint,
   type DaemonIpcCleanupOps,
 } from '@safepulse/daemon/node-ipc';
 
@@ -33,8 +35,16 @@ import {
 
 const fixtures: DaemonFixture[] = [];
 const runDirs: string[] = [];
+const rawServers: Server[] = [];
 
 afterEach(async () => {
+  for (const server of rawServers.splice(0)) {
+    await new Promise<void>((resolveClose) => {
+      server.close(() => {
+        resolveClose();
+      });
+    });
+  }
   for (const fixture of fixtures.splice(0)) {
     await fixture.cleanup();
   }
@@ -111,6 +121,23 @@ describe('D-11 effect failure failsafe', () => {
   test('a throwing listener bind fails start instead of holding the attempt open', async () => {
     const runDir = newRunDir();
     const instance = `failsafe-bind-${randomBytes(4).toString('hex')}`;
+    const endpoint = resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir: runDir });
+    if (!endpoint.ok) {
+      throw new Error(`expected the agent endpoint to resolve, received ${endpoint.error.code}`);
+    }
+    if (endpoint.value.platform === 'posix') {
+      // POSIX probes an existing path with lstat before connecting; on a fresh
+      // directory the probe reports 'absent' and never reaches the seam. Hold a
+      // real socket at the endpoint so the probe runs and the seam throws.
+      const squatter = createServer();
+      rawServers.push(squatter);
+      await new Promise<void>((resolveListen, rejectListen) => {
+        squatter.once('error', rejectListen);
+        squatter.listen(endpoint.value.path, () => {
+          resolveListen();
+        });
+      });
+    }
     const fixture = track(
       createDaemonFixture({
         operationWaitTimeoutMs: NOT_A_TIMEOUT,
