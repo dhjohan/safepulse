@@ -24,7 +24,6 @@ import { createCoordinator } from '@safepulse/daemon/node';
 import {
   connectDaemonIpcClient,
   generateDaemonIpcCredential,
-  probeDaemonIpcEndpoint,
   removeDaemonIpcEndpointFile,
   resolveDaemonIpcEndpoint,
   type DaemonIpcCleanupOps,
@@ -33,6 +32,7 @@ import {
 } from '@safepulse/daemon/node-ipc';
 
 import { createDaemonFixture, type DaemonFixture } from '../support/fixture.js';
+import { probeUntilConclusive } from '../support/probe-until.js';
 
 const fixtures: DaemonFixture[] = [];
 const runDirs: string[] = [];
@@ -94,7 +94,9 @@ function statusRequest(id: string): Record<string, unknown> {
  * 250 ms connect bound: it exists to fail a pre-bind stale check fast, and on a
  * loaded CI runner it can expire before the kernel completes a perfectly good
  * connect, yielding 'inconclusive' instead of 'live'. The budget below keeps
- * the assertion deterministic without weakening what it proves.
+ * the assertion deterministic, and `probeUntilConclusive` retries only while
+ * the probe is 'inconclusive' (#77) so a conclusive result is never re-rolled
+ * and 'inconclusive' is never accepted as proof of absence.
  */
 const PROBE_OPTIONS = { connectTimeoutMs: 5_000 } as const;
 
@@ -140,12 +142,12 @@ describe('IPC binder lifecycle', () => {
     expect(started.health).toBe('HEALTHY');
 
     const endpoint = agentEndpointFor(instance, runDir);
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
     // No operator credential was provisioned, so no operator listener exists.
     const operatorEndpoint = unwrap(
       resolveDaemonIpcEndpoint({ instance, role: 'operator', runtimeDir: runDir }),
     );
-    expect(await probeDaemonIpcEndpoint(operatorEndpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(operatorEndpoint, PROBE_OPTIONS)).toBe('absent');
 
     const client = await connectAgentClient(endpoint, agentCredential);
     const response = unwrap(await client.call(statusRequest('request-binder-01')));
@@ -155,7 +157,7 @@ describe('IPC binder lifecycle', () => {
 
     const closed = unwrap(await fixture.coordinator.close());
     expect(closed.lifecycle).toBe('STOPPED');
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
   test('a live operator endpoint fails the bind and leaves no listener bound', async () => {
@@ -199,7 +201,7 @@ describe('IPC binder lifecycle', () => {
     expect(status.health).toBe('DEGRADED');
     // The rollback removed the agent bind that succeeded before the failure.
     const agentEndpoint = agentEndpointFor(instance, runDir);
-    expect(await probeDaemonIpcEndpoint(agentEndpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(agentEndpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
   test('a failed listener unbind keeps STOPPING unreachable until an explicit close retries it', async () => {
@@ -251,7 +253,7 @@ describe('IPC binder lifecycle', () => {
     expect(retried.ok).toBe(true);
     expect(fixture.coordinator.status().lifecycle).toBe('STOPPED');
     const endpoint = agentEndpointFor(instance, runDir);
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
   test('a close during bind waits for the late listener to be unbound', async () => {
@@ -272,7 +274,7 @@ describe('IPC binder lifecycle', () => {
     await held.hit;
 
     const endpoint = agentEndpointFor(instance, runDir);
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
 
     // The close queues behind the suspended bind effect. When the gate
     // releases, the attempt is cancelled and the late listener must be unbound
@@ -287,7 +289,7 @@ describe('IPC binder lifecycle', () => {
     }
     const closed = unwrap(await closing);
     expect(closed.lifecycle).toBe('STOPPED');
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
   test('a gate fault after a real bind followed by a failed cleanup never reports success (D-12)', async () => {
@@ -338,7 +340,7 @@ describe('IPC binder lifecycle', () => {
     // The server was closed before the endpoint cleanup failed, and on POSIX
     // the socket file was stashed aside by the cleanup attempt, so the endpoint
     // itself reads absent on both platforms - never a live listener.
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('absent');
     const stranded = readdirSync(runDir).filter((name) => name.includes('.closing-'));
     if (process.platform === 'win32') {
       // No socket file exists on Windows, so there is nothing to stash or leak.
@@ -357,9 +359,9 @@ describe('IPC binder lifecycle', () => {
     });
     fixtures.push(successor);
     expect(unwrap(await successor.coordinator.start()).lifecycle).toBe('READY');
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
     expect(unwrap(await successor.coordinator.close()).lifecycle).toBe('STOPPED');
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
   test('a gate fault before the unbind never reports a completed unbind', async () => {
@@ -383,12 +385,12 @@ describe('IPC binder lifecycle', () => {
     }
     expect(fixture.coordinator.status().lifecycle).toBe('STOPPING');
     // The listener is still live: the faulted unbind never claimed otherwise.
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
 
     const retried = await fixture.coordinator.close();
     expect(retried.ok).toBe(true);
     expect(fixture.coordinator.status().lifecycle).toBe('STOPPED');
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
   test('an unbind failure during reacquisition fails close instead of hanging', async () => {
@@ -496,7 +498,7 @@ describe('IPC binder lifecycle', () => {
     fixtures.push(fixture);
     expect(unwrap(await fixture.coordinator.start()).lifecycle).toBe('READY');
     const endpoint = agentEndpointFor(instance, runDir);
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
 
     // Force ownership loss: a competitor takes the lease and the next heartbeat
     // renewal discovers it.
@@ -505,14 +507,14 @@ describe('IPC binder lifecycle', () => {
     await flush();
     expect(fixture.coordinator.status().health).toBe('DEGRADED');
     // Lease loss alone does not unbind: the listeners stay until cleanup runs.
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
 
     await fixture.releaseCompetitors();
     const reacquired = unwrap(await fixture.operator.reacquire());
     expect(reacquired.lifecycle).toBe('READY');
     expect(reacquired.health).toBe('HEALTHY');
     // The replacement set is live at the same endpoint path.
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
 
     const client = await connectAgentClient(endpoint, agentCredential);
     const response = unwrap(await client.call(statusRequest('request-reacq-01')));
@@ -521,7 +523,7 @@ describe('IPC binder lifecycle', () => {
 
     const closed = unwrap(await fixture.coordinator.close());
     expect(closed.lifecycle).toBe('STOPPED');
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('absent');
   });
 });
 
