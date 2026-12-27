@@ -285,70 +285,6 @@ the commit-fault case above, and is deferred with it rather than claimed as cove
 contract) or test against a bounded filesystem in CI, which needs a container or a
 loop device, plus fault injection below the SQLite driver.
 
-### D-11 — A generic effect failure can record an outcome without a correlated model event
-
-|          |                                                              |
-| :------- | :----------------------------------------------------------- |
-| Where    | `packages/daemon/src/node-store.ts` (`scheduleEffect` catch) |
-| Contract | `docs/contracts/daemon-v1.md` §Startup and shutdown errors   |
-
-`scheduleEffect` catches an unexpected throw and records it through `recordEffectFailure`, but
-that path does not schedule a model failure event. A startup or reacquisition attempt can
-therefore hold an outcome without leaving `RECOVERING`, so `start()`/`reacquire()` wait for a
-completion that never arrives. Every production effect body currently has a targeted catch, so
-no ordinary-path defect is demonstrated; E2 Step 7 deliberately left this out to keep the
-correction narrow.
-
-**To close:** make the generic catch schedule the correlated failure event its specific catch
-would (`open-failed`, `recovery-failed`, `store-close-failed`, or the heartbeat/listener
-equivalent), and cover it with an effect-gate fault that would otherwise wedge `start()`.
-
-**E4.3 disposition (2026-12-19):** reviewed the effect bodies one by one against the generic
-catch in `scheduleEffect`. Findings:
-
-- **`run-recovery` has one unguarded await**: `isoOf(this.now())` (node-store.ts, `run-recovery`
-  case) sits **outside** any try/catch. A clock that returns `NaN` (making `new Date(NaN)`
-  throw a `RangeError`), or a test-injected `nowMs` that throws, escapes into the generic
-  catch. The effect's `recoveryOutcomes` entry is recorded, but no `recovery-failed` event is
-  scheduled, so `runRecovery()`'s `waitFor` — which requires both the outcome _and_
-  `state.recovery` to clear — waits forever with no timeout. `open-store` guards the same
-  call inside its try/catch (node-store.ts, `open-store` case); `run-recovery` does not.
-- **Two dependency calls are trusted to return failure Results rather than throw**:
-  `set.listen()` (`bind-listeners`) and `set.close()` (`unbind-listeners`). If either rejects
-  instead of returning its failure envelope, the generic catch fires. For a startup/reacquire
-  attempt the outcome is recorded but no `*-failed` event is scheduled, so `start()`/
-  `reacquire()` (`waitFor` with no timeout) never settle. For an unbind during shutdown,
-  `close()` is saved by the teardown-failure wait it uses, but the model keeps the listeners in
-  `UNBINDING` forever and no `listeners-unbind-failed` ever fires.
-- **The waiters this wedges all poll `waitFor` with `timeoutMs === undefined`**, so there is no
-  upper bound; only a model event or an abandoned drain can unblock them.
-- Everything else is guarded: `open-store`, `close-store`, `start/stop-heartbeat`,
-  `settle-recovered-intent`, and `resolve-drain-abandoned` either catch inside the effect body or
-  only touch non-throwing state. `waitGate` itself cannot throw.
-- The same family of hole exists one layer up for effects that are scheduled without any catch:
-  `scheduleVerifyIntegrity` and `heartbeatOnce` run under `schedule()`, which swallows rejections
-  silently. That failure mode leaves no outcome and no event at all rather than the half-reported
-  one above.
-
-No production-reachable path was demonstrated: with the default clock and the shipped adapters,
-every store and transport failure surfaces as a returned `Result`, so the generic catch is
-unreachable in production paths today. Reaching it requires an injected hostile clock or an
-adapter that violates its Result-returning contract. Accordingly this finding is **narrowed, not
-closed**, and the E4.3 race-matrix suite deliberately pins adjacent behaviours (e.g. a lease loss
-can only be observed once the mutation holding the gate settles) rather than pretend this path is
-covered.
-
-**Still open** — what closes it, in order:
-
-1. Guard `isoOf(this.now())` in `run-recovery` the same way `open-store` does, and either
-   try/catch `set.listen()`/`set.close()` into their dedicated failure paths, or wrap the
-   generic catch so it schedules the correlated failure event for the effect kind it caught
-   (the approach the original text proposes).
-2. Give `start()`, `reacquire()` and `runRecovery()` a bounded `waitFor` timeout that fails
-   closed, so even an unforeseeable future escape degrades to `E_DAEMON_INVARIANT` instead of
-   an unbounded wait.
-3. Cover each with an effect-gate or injected-clock fault test that would otherwise wedge.
-
 ### D-12 — A gate fault after a real listener bind can leave an untracked bound set
 
 |          |                                                               |
@@ -448,3 +384,4 @@ any future change to this discipline is caught.
 | Two events existed in the model with no case in either switch                    | `quiesce-resolved` and `drain-completed` deleted; an event with no case is a matrix cell that means nothing                                                                                                                                                                                                                                                                                                                        |
 | Recovery had no way to say which dispatches it promoted                          | `recovery-completed-with` carries the recovered intent ids; the coordinator settles exactly those, and the outstanding set has no bulk clear                                                                                                                                                                                                                                                                                       |
 | Teardown was only reachable through a graceful shutdown                          | `close` is admitted in every state, is two-phased, and is the one operation allowed to interrupt an attempt; abandoned drains resolve with a distinct code                                                                                                                                                                                                                                                                         |
+| D-11 — Generic effect failure could record an outcome without a model event      | Generic catch schedules the correlated model event; run-recovery guards its default clock read; throwing listener listen/close seams reach the dedicated failure path; start/reacquire/runRecovery/close/final-settlement waits are bounded by operationWaitTimeoutMs and fail closed with E_DAEMON_INVARIANT; effect-failure-failsafe.test.ts covers each fault. Closes commit 1f20a56.                                           |
