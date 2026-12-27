@@ -150,9 +150,11 @@ class CanonicalWriter {
     let wroteKey = false;
     for (const [key, entry] of entries) {
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        ancestors.delete(value);
         return failure('E_CANONICALIZATION', 'unsafe object key', { key });
       }
       if (!isJsonValue(entry)) {
+        ancestors.delete(value);
         return failure('E_CANONICALIZATION', 'object value is not a supported JSON value', { key });
       }
       if (wroteKey) {

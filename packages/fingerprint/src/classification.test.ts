@@ -209,11 +209,10 @@ describe('cli classification', () => {
   });
 
   test('a secret flag cannot swallow an altering single-character flag', () => {
-    // Structural pin: on this branch the CLI surface still refuses to consume
-    // a dash-prefixed secret value, so `-D`/`-d` reach the flag map directly
-    // and the raw-argv check is redundant here. Once the surface consumes
-    // secret values, such a token is only visible in the raw argv, and these
-    // assertions are what keep the command ambiguous.
+    // The CLI surface consumes a secret-vocabulary flag's next argument even when
+    // it is dash-prefixed, so `-D`/`-d` disappear from the flag map as the secret
+    // value and are only visible in the raw argv. The raw-argv cluster check is
+    // what keeps these commands ambiguous.
     expect(cli('git', ['remote', '--token', '-D'])).toBe('ambiguous');
     expect(cli('git', ['branch', '--password', '-d'])).toBe('ambiguous');
   });
