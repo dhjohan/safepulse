@@ -153,6 +153,14 @@ describe('daemon root exports', () => {
         label: 'fractional timeout',
         options: { databasePath: 'ledger.db', quiescenceTimeoutMs: 1.5 },
       },
+      {
+        label: 'clipped operation wait timeout',
+        options: { databasePath: 'ledger.db', operationWaitTimeoutMs: 0 },
+      },
+      {
+        label: 'fractional operation wait timeout',
+        options: { databasePath: 'ledger.db', operationWaitTimeoutMs: 1.5 },
+      },
       { label: 'clock without scheduler', options: { databasePath: 'ledger.db', nowMs: () => 1 } },
       {
         label: 'scheduler without clock',

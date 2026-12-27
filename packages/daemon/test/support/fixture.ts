@@ -243,7 +243,11 @@ function createManualEffectGate(): ManualEffectGate {
 export interface FixtureOptions {
   readonly ownerId?: string;
   readonly quiescenceTimeoutMs?: number;
+  /** Bound on the coordinator's internal waits; defaults to its production value. */
+  readonly operationWaitTimeoutMs?: number;
   readonly heartbeatIntervalMs?: number;
+  /** Overrides the coordinator clock; the fixture clock still drives the competitor. */
+  readonly nowMs?: () => number;
   /** IPC transport configuration for the fixture's coordinator (E3.3 binder). */
   readonly ipc?: DaemonIpcOptions;
 }
@@ -283,11 +287,14 @@ export function createDaemonFixture(options: FixtureOptions = {}): DaemonFixture
     ...(options.quiescenceTimeoutMs === undefined
       ? {}
       : { quiescenceTimeoutMs: options.quiescenceTimeoutMs }),
+    ...(options.operationWaitTimeoutMs === undefined
+      ? {}
+      : { operationWaitTimeoutMs: options.operationWaitTimeoutMs }),
     ...(options.heartbeatIntervalMs === undefined
       ? {}
       : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
     ...(options.ipc === undefined ? {} : { ipc: options.ipc }),
-    nowMs: () => clock.now(),
+    nowMs: options.nowMs ?? (() => clock.now()),
     scheduler,
     effectGate: gate,
   });
