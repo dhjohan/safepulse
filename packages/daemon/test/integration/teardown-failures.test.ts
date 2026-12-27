@@ -16,12 +16,12 @@ import { afterEach, describe, expect, test } from 'vitest';
 
 import {
   generateDaemonIpcCredential,
-  probeDaemonIpcEndpoint,
   resolveDaemonIpcEndpoint,
   type DaemonIpcEndpoint,
 } from '@safepulse/daemon/node-ipc';
 
 import { createDaemonFixture, type DaemonFixture } from '../support/fixture.js';
+import { probeUntilConclusive } from '../support/probe-until.js';
 
 const fixtures: DaemonFixture[] = [];
 const runDirs: string[] = [];
@@ -98,7 +98,7 @@ describe('teardown failure isolation', () => {
     );
     await started(fixture);
     const endpoint = agentEndpoint(instance, runDir);
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
 
     // The unbind is refused before it runs: the listener stays bound and the failure
     // must stay visible to close() even though the store closes successfully in the
@@ -112,12 +112,12 @@ describe('teardown failure isolation', () => {
       expect(closed.error.code).toBe('E_DAEMON_INVARIANT');
     }
     expect(fixture.coordinator.status().lifecycle).toBe('STOPPING');
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
 
     const retried = await fixture.coordinator.close();
     expect(retried.ok).toBe(true);
     expect(fixture.coordinator.status().lifecycle).toBe('STOPPED');
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
   test('a failed heartbeat stop is reported by close even when everything else succeeds', async () => {

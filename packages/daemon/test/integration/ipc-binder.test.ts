@@ -6,8 +6,10 @@
  * The listeners are wired to the coordinator's real dispatcher (E3.4), so a
  * request gets a real dispatched `status` response from the coordinator's
  * current state. Synchronization is event-based: the manual effect gate, the
- * manual heartbeat scheduler, and gated promises. No assertion waits on
- * wall-clock time.
+ * manual heartbeat scheduler, and gated promises. The only wall-clock bound is
+ * the probe retry helper (`test/support/probe-until.ts`), which retries a
+ * load-inconclusive endpoint probe until a deadline without weakening any
+ * assertion.
  */
 
 import { randomBytes } from 'node:crypto';

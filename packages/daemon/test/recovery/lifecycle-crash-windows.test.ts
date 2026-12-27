@@ -14,7 +14,8 @@ import { afterEach, describe, expect, test } from 'vitest';
 
 import { openLedgerStore } from '@safepulse/ledger/node';
 import type { LedgerStore } from '@safepulse/ledger';
-import { probeDaemonIpcEndpoint, type DaemonIpcClient } from '@safepulse/daemon/node-ipc';
+import { type DaemonIpcClient } from '@safepulse/daemon/node-ipc';
+import { probeUntilConclusive } from '../support/probe-until.js';
 
 import {
   callSuccess,
@@ -368,9 +369,9 @@ describe('crash mid-reacquisition', () => {
     const agentEndpoint = endpointFor(harness.instance, harness.space.runtimeDir, 'agent');
     const operatorEndpoint = endpointFor(harness.instance, harness.space.runtimeDir, 'operator');
     if (process.platform === 'win32') {
-      expect(await probeDaemonIpcEndpoint(agentEndpoint, PROBE_OPTIONS)).toBe('absent');
+      expect(await probeUntilConclusive(agentEndpoint, PROBE_OPTIONS)).toBe('absent');
     } else {
-      expect(await probeDaemonIpcEndpoint(agentEndpoint, PROBE_OPTIONS)).toBe('stale');
+      expect(await probeUntilConclusive(agentEndpoint, PROBE_OPTIONS)).toBe('stale');
     }
 
     const restarted = await restartCoordinator(harness);
@@ -383,8 +384,8 @@ describe('crash mid-reacquisition', () => {
       expect(read.value.recordVersion).toBe(3);
     }
     expect(restarted.status().outstandingCount).toBe(0);
-    expect(await probeDaemonIpcEndpoint(agentEndpoint, PROBE_OPTIONS)).toBe('live');
-    expect(await probeDaemonIpcEndpoint(operatorEndpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(agentEndpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(operatorEndpoint, PROBE_OPTIONS)).toBe('live');
     await expectIntegrityClean(restarted);
   });
 });
