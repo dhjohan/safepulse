@@ -196,4 +196,18 @@ describe('secret flag values', () => {
     const operands = (parsed as Record<string, unknown>)['operands'] as readonly unknown[];
     expect(operands).not.toContain('sess-secret-123');
   });
+
+  test('a secret flag does not consume a long flag as its value', () => {
+    // A long flag is itself a flag: swallowing it as the secret's value would
+    // hide an altering long flag such as `--delete` from classification.
+    const parsed: unknown = JSON.parse(normalizedCli(['--password', '--delete', 'operand']));
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new Error('normalized CLI payload must be an object');
+    }
+    const flags = (parsed as Record<string, unknown>)['flags'] as Record<string, unknown>;
+    expect(flags['password']).toBe(true);
+    expect(flags['delete']).toBe(true);
+    const operands = (parsed as Record<string, unknown>)['operands'] as readonly unknown[];
+    expect(operands).toEqual(['operand']);
+  });
 });

@@ -181,10 +181,12 @@ function normalizeCliPayload({ executable, argv }: CliPayloadInput): DomainResul
       }
 
       const next = argv[index + 1];
-      // A secret flag's value is consumed even when it starts with a dash:
-      // `--password -secret` must not leak `-secret` as a flag cluster of
-      // single-character keys.
-      if (secretKeyCategory(name) !== null && next !== undefined) {
+      // A secret flag's value is consumed even when it starts with a single
+      // dash: `--password -secret` must not leak `-secret` as a flag cluster
+      // of single-character keys. A long flag is never consumed as a value:
+      // it is itself a flag, and swallowing one would hide an altering long
+      // flag such as `--delete` or `--output=/tmp/out` from classification.
+      if (secretKeyCategory(name) !== null && next !== undefined && !next.startsWith('--')) {
         assignFlag(flags, name, next);
         index += 1;
         continue;

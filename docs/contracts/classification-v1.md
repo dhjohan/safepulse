@@ -103,6 +103,7 @@ Examples:
 - **A database client is arbitrary execution.** `psql` and `mysql` are always `ambiguous`, because a statement can do anything the credentials allow.
 - **Flag identity is case-sensitive.** `--Force` and `--force` are different requests, so no adapter-independent short-alias table is applied: the normalizer receives only an executable name, and one tool's aliases must not be applied to another.
 - **A flag that changes the operation downgrades a read.** `git branch -d old` is not a read, even though `git branch --list` is. Combined short-flag clusters are split before the check, so `-df` and `-Dv` are treated like their individual altering characters.
+- **A secret flag never swallows a long flag.** A secret-vocabulary flag consumes its next argument as its value only when that argument does not start with `--`: `--password -secret` consumes `-secret` as secret material, but `--password --delete` keeps `--delete` visible as the altering flag it is, so the read above is downgraded.
 - **`kubectl exec` is arbitrary remote execution**, not a modelled mutation.
 - **A dry-run flag does not make a mutation read-only.** `kubectl delete pod x --dry-run=client` is still `external-mutating`.
 - **An unknown executable, and an unmodelled subcommand under a known tool, are `ambiguous`.**
