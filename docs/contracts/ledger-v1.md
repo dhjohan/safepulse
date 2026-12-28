@@ -646,11 +646,16 @@ These are not covered, and the suite does not imply otherwise:
 
 Two rules follow from the crash and retention work and are worth stating directly:
 
-- A record referenced by a `retry_authorizations` row is **never compactable**,
-  whether it is the original or the consumed successor. The authorization table is
-  the only durable proof that a grant was issued and spent. `consumed_by_intent_id`
-  is `ON DELETE RESTRICT`, so losing that history requires a deliberate schema
-  migration rather than an ordinary retention sweep.
+- Authorization rows are **immutable history** (ADR 0003, schema version 2). The
+  `retry_authorizations` table has no foreign keys to `intents`: the identifiers it
+  names are historical facts, not referential obligations. Engine triggers refuse
+  deletion and refuse any update other than the single permitted transition —
+  `consumed_by_intent_id` from `NULL` to an identifier — so consumption can never be
+  cleared, changed, or re-pointed. Retention may therefore compact a grant-referenced
+  record, including a consumed successor, without resurrecting the grant. A record
+  remains **non-compactable** only while it is the original of an **unconsumed**
+  grant (deleting it would strand the grant) or has an unresolved direct successor
+  (see Retention).
 - Integrity validates the **whole supersession chain**, not one hop, and validates
   the disposition at every link. A claim owned by a descendant is legitimate
   however many generations away it is, but only when every record between the

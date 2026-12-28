@@ -99,6 +99,31 @@ client correlation bound, IPC socket error handlers, ledger retained-constraint
 integrity, docs drift cleanup. PR #64 (`chore/handoff-private`) stopped tracking the
 private handoff notes; #70 added this plan.
 
+### Post-E4 review-fix stack
+
+PRs #82–#92 followed E4 on `main`:
+
+- #82 `fix(ledger): prevent stale close from evicting live registry entry`
+- #83 `fix(ledger): harden open path and tombstone validation`
+- #84 `fix(daemon): isolate teardown failure tracking per resource`
+- #85 `fix(daemon): harden IPC framing, backpressure, and validation`
+- #86 `fix(schema): round-trip validation detail keys and bound evidence dates`
+- #87 `fix(fingerprint): close CLI leading-dash and signed-URL redaction gaps`
+- #88 `fix(fingerprint): close CLI operand/cluster and HTTP encoded-path bypasses`
+- #89 `chore(tests): tighten purity guards and reorder crash test imports`
+- #90 `docs: reconcile architecture wording and contract drift`
+- #91 `fix(daemon): stop the shutdown sweep retrying a failed unbind`
+- #92 `chore(fingerprint): format the generated corpus in corpus:generate`
+
+Open issues: **#76** (coordinated Node 22 → 26 upgrade) and **#77** (flaky
+`ipc-binder` probe under Ubuntu CI load).
+
+**Phase 5 sequencing is not yet decided.** `README.md` puts CLI shims and operator
+controls before MCP/HTTP, while this plan groups MCP/CLI/HTTP in Phase 5 and operator
+tooling in Phase 8. Before Phase 5 starts, resolve the order explicitly — for example
+a vertical slice (daemon host → minimal operator CLI → CLI shims → read-only
+reconcilers) before MCP/HTTP.
+
 ## Phase 5 — Interception surfaces — NOT STARTED (needs approval)
 
 Scope: MCP proxy (stdio + Streamable HTTP, manifest overrides), CLI shims
