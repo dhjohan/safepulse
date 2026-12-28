@@ -216,6 +216,23 @@ describe('cli classification', () => {
     expect(cli('git', ['remote', '--token', '-D'])).toBe('ambiguous');
     expect(cli('git', ['branch', '--password', '-d'])).toBe('ambiguous');
   });
+
+  test('a secret flag cannot swallow an altering long flag', () => {
+    // A long flag is itself a flag, never a secret value. Consuming it as the
+    // secret's value would hide an altering long flag such as `--delete` or
+    // `--output=...` from the normalized flag map, and the read-only rule
+    // would classify the command as an unchanged read.
+    expect(cli('git', ['status', '--token', '--delete'])).toBe('ambiguous');
+    expect(cli('git', ['log', '--password', '--output=/tmp/out'])).toBe('ambiguous');
+    expect(cli('git', ['log', '--password', '--force'])).toBe('ambiguous');
+  });
+
+  test('a secret flag with an ordinary value leaves a read read-only', () => {
+    // The negative counterpart: ordinary secret material is consumed and does
+    // not disturb the read-only classification.
+    expect(cli('git', ['log', '--password', 'hunter2'])).toBe('read-only');
+    expect(cli('kubectl', ['get', 'secrets', '--token', 'hunter2'])).toBe('read-only');
+  });
 });
 
 describe('http classification', () => {

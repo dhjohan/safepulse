@@ -515,6 +515,24 @@ cli(
 );
 cli(
   'git',
+  ['status', '--token', '--delete'],
+  AMBIGUOUS,
+  'A secret flag cannot swallow an altering long flag.',
+);
+cli(
+  'git',
+  ['log', '--password', '--output=/tmp/out'],
+  AMBIGUOUS,
+  'A secret flag cannot swallow an altering long flag with a value.',
+);
+cli(
+  'git',
+  ['log', '--password', 'hunter2'],
+  READ_ONLY,
+  'Ordinary secret material stays secret and does not change the operation.',
+);
+cli(
+  'git',
   ['branch', '--list', 'new-branch'],
   AMBIGUOUS,
   'An operand on a read-only listing is not permission.',
