@@ -37,7 +37,6 @@ import {
   daemonIpcEndpointIdentity,
   encodeDaemonIpcCredential,
   generateDaemonIpcCredential,
-  probeDaemonIpcEndpoint,
   probeDaemonIpcEndpointDetailed,
   removeDaemonIpcEndpointFile,
   resolveDaemonIpcEndpoint,
@@ -52,6 +51,8 @@ import {
   type DaemonIpcTimerScheduler,
 } from '@safepulse/daemon/node-ipc';
 import { DaemonIpcFrameDecoder } from '@safepulse/daemon/node-ipc';
+
+import { probeUntilConclusive } from '../support/probe-until.js';
 
 const listenerSets: DaemonIpcListenerSet[] = [];
 const clients: DaemonIpcClient[] = [];
@@ -387,7 +388,7 @@ describe('IPC transport round-trip', () => {
         runtimeDir: setup.runtimeDir,
       }),
     );
-    expect(await probeDaemonIpcEndpoint(operatorEndpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(operatorEndpoint, PROBE_OPTIONS)).toBe('absent');
   });
 });
 
@@ -1003,7 +1004,7 @@ describe('IPC listener lifecycle', () => {
     listenerSets.push(set);
     const listenResult = await set.listen();
     expect(errorCode(listenResult)).toBe('E_DAEMON_ALREADY_RUNNING');
-    expect(await probeDaemonIpcEndpoint(agentEndpoint, PROBE_OPTIONS)).toBe('absent');
+    expect(await probeUntilConclusive(agentEndpoint, PROBE_OPTIONS)).toBe('absent');
   });
 
   test.skipIf(process.platform === 'win32')(
@@ -1050,7 +1051,7 @@ describe('IPC listener lifecycle', () => {
       child.kill('SIGKILL');
       await exited;
       expect(existsSync(agentEndpoint.path)).toBe(true);
-      expect(await probeDaemonIpcEndpoint(agentEndpoint, PROBE_OPTIONS)).toBe('stale');
+      expect(await probeUntilConclusive(agentEndpoint, PROBE_OPTIONS)).toBe('stale');
 
       const agentCredential = generateDaemonIpcCredential();
       const set = unwrap(

@@ -46,7 +46,7 @@ import {
   spawnDaemonHost,
   UNKNOWN_AT,
 } from './support/daemon-host-fixture.js';
-import { probeDaemonIpcEndpoint } from '@safepulse/daemon/node-ipc';
+import { probeUntilConclusive } from '../support/probe-until.js';
 
 afterEach(cleanupDaemonHosts);
 
@@ -220,7 +220,7 @@ describe('daemon crash windows (unacknowledged)', () => {
     expect(harness.worker.events, 'a killed-during-bind worker announces nothing').toEqual([]);
 
     const endpoint = endpointFor(harness.instance, harness.space.runtimeDir, 'agent');
-    const probe = await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS);
+    const probe = await probeUntilConclusive(endpoint, PROBE_OPTIONS);
     if (process.platform === 'win32') {
       // A dead process takes its pipe with it, so Windows offers no on-disk
       // proof that the bind happened before the kill - the gate point
@@ -237,7 +237,7 @@ describe('daemon crash windows (unacknowledged)', () => {
     // The restart must not mistake the endpoint for a live daemon, and must
     // bind and serve on the same runtime directory.
     const restarted = await restartCoordinator(harness);
-    expect(await probeDaemonIpcEndpoint(endpoint, PROBE_OPTIONS)).toBe('live');
+    expect(await probeUntilConclusive(endpoint, PROBE_OPTIONS)).toBe('live');
     const status = restarted.status();
     expect(status.lifecycle).toBe('READY');
     await expectIntegrityClean(restarted);
