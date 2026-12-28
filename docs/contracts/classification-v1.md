@@ -134,6 +134,8 @@ On a trusted host:
 MCP classification requires the complete identity `server + toolName` to be supplied by a trusted, caller-provided manifest.
 
 - An unknown server or tool is `ambiguous` with reason `MANIFEST_REQUIRED`.
+- **A manifest that does not satisfy the declared shape supplies nothing.** `version` must be `1`, `tools` must be an array, and every entry must declare a string `server`, `toolName`, and `ruleId` plus a supported `mutationClass`. A malformed manifest is treated as absent — the tool is `ambiguous` with reason `MANIFEST_REQUIRED` — because a manifest that fails its own contract cannot grant a class. The manifest is caller-supplied data, not a request, so this fail-closed ambiguity does not contradict rule precedence 1.
+- **Duplicate entries for one tool identity must agree.** Two entries with the same `server` and `toolName` and the same class are one declaration. Different classes are a conflicting match: `ambiguous` with reason `CONFLICTING_RULES` (rule precedence 3), in either entry order.
 - A tool name on one server never inherits another server's classification.
 - `idempotentHint`, `readOnlyHint`, `destructiveHint`, and every other client-supplied hint are ignored. A hint is attacker-controlled input, not a trust boundary.
 - **General-purpose execution tool names are always `ambiguous`,** and no manifest can lift them: `exec`, `execute`, `executecommand`, `run`, `runcommand`, `shell`, `spawn`, `eval`, `evaluate`.

@@ -320,6 +320,84 @@ describe('mcp classification', () => {
     expect(mcp('github', 'review_code', manifest)).toBe('ambiguous');
   });
 
+  test('a malformed manifest supplies no trusted semantics', () => {
+    // The manifest arrives through a typed public API, but a caller that
+    // deserializes JSON is not type-checked. A manifest that does not satisfy
+    // its own declared shape fails closed to the absent-manifest path instead
+    // of granting a class from bad data, and one malformed entry invalidates
+    // the whole manifest.
+    const wrongVersion: unknown = { ...manifest, version: 2 };
+    const invalidClass: unknown = {
+      version: 1,
+      tools: [
+        { server: 'github', toolName: 'list_issues', mutationClass: 'read-onlyy', ruleId: 't' },
+      ],
+    };
+    const invalidTools: unknown = { version: 1, tools: 'nope' };
+    const tainted: unknown = {
+      version: 1,
+      tools: [
+        { server: 'github', toolName: 'list_issues', mutationClass: 'read-only', ruleId: 't' },
+        { server: 'github', toolName: 'broken', mutationClass: 42, ruleId: 't' },
+      ],
+    };
+    for (const candidate of [wrongVersion, invalidClass, invalidTools, tainted]) {
+      const result = expectSuccess(
+        classifyMutationRequest(
+          'mcp',
+          { server: 'github', toolName: 'list_issues', params: {} },
+          candidate as McpClassificationManifest,
+        ),
+      );
+      expect(result.mutationClass).toBe('ambiguous');
+      expect(result.reasonCode).toBe('MANIFEST_REQUIRED');
+    }
+  });
+
+  test('duplicate manifest entries with different classes conflict', () => {
+    // Rule precedence 3: conflicting matches with different classes produce
+    // `ambiguous`. Either entry order gives the same answer.
+    const conflicting: McpClassificationManifest = {
+      version: 1,
+      tools: [
+        { server: 'github', toolName: 'list_issues', mutationClass: 'read-only', ruleId: 't' },
+        {
+          server: 'github',
+          toolName: 'list_issues',
+          mutationClass: 'external-mutating',
+          ruleId: 't',
+        },
+      ],
+    };
+    const reversed: McpClassificationManifest = {
+      version: 1,
+      tools: [...conflicting.tools].reverse(),
+    };
+    for (const candidate of [conflicting, reversed]) {
+      const result = expectSuccess(
+        classifyMutationRequest(
+          'mcp',
+          { server: 'github', toolName: 'list_issues', params: {} },
+          candidate,
+        ),
+      );
+      expect(result.mutationClass).toBe('ambiguous');
+      expect(result.reasonCode).toBe('CONFLICTING_RULES');
+    }
+  });
+
+  test('duplicate manifest entries with the same class stay deterministic', () => {
+    // Two entries agreeing on one class are one declaration, not a conflict.
+    const duplicated: McpClassificationManifest = {
+      version: 1,
+      tools: [
+        { server: 'github', toolName: 'list_issues', mutationClass: 'read-only', ruleId: 't' },
+        { server: 'github', toolName: 'list_issues', mutationClass: 'read-only', ruleId: 't' },
+      ],
+    };
+    expect(mcp('github', 'list_issues', duplicated)).toBe('read-only');
+  });
+
   test('a general-purpose execution tool cannot be lifted by a manifest', () => {
     expect(mcp('github', 'exec', manifest)).toBe('ambiguous');
     expect(mcp('github', 'execute_command', manifest)).toBe('ambiguous');

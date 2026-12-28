@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "description": "SafePulse mutation classification corpus version 1. Expected values are the reviewed rule decisions captured in docs/contracts/classification-v1.md; the conformance suite asserts every case reproduces exactly its documented class, rule, and reason.",
-  "caseCount": 318,
+  "caseCount": 320,
   "cases": [
     {
       "id": "cli-0001-cli-git-read-only-status",
@@ -5406,6 +5406,57 @@
       "expectedRuleId": "fallback.unknown",
       "expectedReason": "UNKNOWN_OPERATION",
       "rationale": "A declared ambiguity stays ambiguous."
+    },
+    {
+      "id": "mcp-0319-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "list_pull_requests",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 2,
+        "tools": []
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "A malformed manifest supplies no trusted semantics."
+    },
+    {
+      "id": "mcp-0320-fallback-unknown",
+      "surface": "mcp",
+      "payload": {
+        "server": "github",
+        "toolName": "read_file",
+        "params": {
+          "owner": "acme"
+        }
+      },
+      "mcpManifest": {
+        "version": 1,
+        "tools": [
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "read-only",
+            "ruleId": "manifest"
+          },
+          {
+            "server": "github",
+            "toolName": "read_file",
+            "mutationClass": "external-mutating",
+            "ruleId": "manifest"
+          }
+        ]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "CONFLICTING_RULES",
+      "rationale": "Conflicting duplicate manifest entries grant no class."
     }
   ]
 }
