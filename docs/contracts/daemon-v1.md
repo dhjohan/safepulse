@@ -650,7 +650,17 @@ explicit later `close` retries that close. The same discipline applies to
 `heartbeat-stop-failed`: the stop is retried only by an explicit later `close`, and neither
 the store nor the listeners are torn down while heartbeat termination is uncertain. Closing a
 coordinator with no live or pending resources reaches `STOPPED` directly. `STOPPED` is absorbing
-in every field and emits no effects, so no reacquisition or late event can reopen it.
+in every field and emits no effects, so no reacquisition or late event can reopen it. A teardown
+failure is always observed by the close or shutdown that is waiting on the failed resource, even
+when the store has already closed and a later reacquisition attempt is current; a failure
+recorded before an explicit `close` never satisfies that close before its own retry runs.
+
+Every effect failure leaves a correlated model event. An unexpected throw from a dependency that
+was expected to return a failure Result reaches the same failure path as the dedicated catch, so
+an attempt or recovery never holds an outcome while the model waits forever. The adapter's
+internal waits for startup, reacquisition, operator recovery, `close`, and the final-settlement
+teardown are bounded (`operationWaitTimeoutMs`, 30 seconds by default, a positive safe integer);
+expiry fails closed with `E_DAEMON_INVARIANT` and is never reported as success.
 
 A repeated `shutdown` while `STOPPING` is refused with `E_DAEMON_NOT_READY`: the first shutdown
 owns the drain, and a second call neither joins it nor reports its outcome.

@@ -137,7 +137,7 @@ Scope: operator TUI / admin surface. Lifecycle and administration remain operato
   `docs/contracts/intent-v1.md` in the same change.
 - Frozen migrations are never edited; new forward-only migrations only.
 - Open deferred findings (`docs/deferred-findings.md`): D-1, D-2, D-3, D-4, D-6, D-8,
-  D-11, D-12. Do not delete or close them without addressing them.
+  D-12. Do not delete or close them without addressing them.
 
 ## Verification gate (run before completing any change)
 

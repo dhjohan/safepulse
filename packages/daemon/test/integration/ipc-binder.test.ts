@@ -469,6 +469,65 @@ describe('IPC binder lifecycle', () => {
     expect(reacquired.ok).toBe(false);
   });
 
+  test('close during reacquisition observes a retried unbind failure after the store closed', async () => {
+    const runDir = newRunDir();
+    const instance = `binder-${randomBytes(4).toString('hex')}`;
+    const fixture = createDaemonFixture({
+      ipc: {
+        instance,
+        runtimeDir: runDir,
+        credentials: { agent: generateDaemonIpcCredential() },
+      },
+    });
+    fixtures.push(fixture);
+    expect(unwrap(await fixture.coordinator.start()).lifecycle).toBe('READY');
+
+    // Lease loss leaves the coordinator DEGRADED with its listeners bound and
+    // the heartbeat stopped; reacquisition then tears the old resources down.
+    fixture.acquireCompetitor();
+    fixture.scheduler.tick();
+    await flush();
+    expect(fixture.coordinator.status().health).toBe('DEGRADED');
+    await fixture.releaseCompetitors();
+
+    // Each unbind fails before touching the listener set: the first failure is
+    // recorded while the store is still CLOSING under attempt 1, the retried
+    // unbind (emitted by close) runs after store-closed(1) while reacquisition
+    // attempt 2 is current.
+    fixture.gate.failNext(
+      (point) => point.kind === 'before-effect' && point.effect.effect === 'unbind-listeners',
+    );
+    fixture.gate.failNext(
+      (point) => point.kind === 'before-effect' && point.effect.effect === 'unbind-listeners',
+    );
+    // Hold the store close so close() enters the teardown while the store is
+    // still CLOSING and the first unbind failure is still on record.
+    const heldStoreClose = fixture.gate.holdNext(
+      (point) => point.kind === 'before-effect' && point.effect.effect === 'close-store',
+    );
+    const reacquiring = fixture.operator.reacquire();
+    await heldStoreClose.hit;
+
+    // close() snapshots the tracked resource keys (store and listener attempt
+    // 1), clears the failed unbind it is about to retry, and queues the retry.
+    const closing = fixture.coordinator.close();
+    heldStoreClose.release();
+
+    const closed = await closing;
+    expect(closed.ok).toBe(false);
+    if (!closed.ok) {
+      expect(closed.error.code).toBe('E_DAEMON_INVARIANT');
+    }
+    expect(fixture.coordinator.status().lifecycle).toBe('STOPPING');
+
+    // A later explicit close retries the unbind for real and reaches STOPPED.
+    const retried = await fixture.coordinator.close();
+    expect(retried.ok).toBe(true);
+    expect(fixture.coordinator.status().lifecycle).toBe('STOPPED');
+    const reacquired = await reacquiring;
+    expect(reacquired.ok).toBe(false);
+  });
+
   test('a gate fault on a trivial unbind reports failure and a retry reaches STOPPED', async () => {
     const fixture = createDaemonFixture();
     fixtures.push(fixture);

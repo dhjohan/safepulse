@@ -117,6 +117,12 @@ export interface DaemonOptions {
   readonly heartbeatIntervalMs?: number;
   /** Defaults to the contract's 30-second response timeout. */
   readonly quiescenceTimeoutMs?: number;
+  /**
+   * Upper bound on internal waits for start(), reacquire(), runRecovery(), close(),
+   * and the final-settlement teardown to settle. A wait that expires fails closed
+   * with `E_DAEMON_INVARIANT` instead of hanging forever. Defaults to 30 seconds.
+   */
+  readonly operationWaitTimeoutMs?: number;
   readonly nowMs?: () => number;
   /** Drives renewal cadence. Injected so no test waits on a real timer. */
   readonly scheduler?: HeartbeatScheduler;
@@ -161,6 +167,7 @@ export interface HeartbeatScheduler {
 }
 
 const DEFAULT_QUIESCENCE_TIMEOUT_MS = 30_000;
+const DEFAULT_OPERATION_WAIT_TIMEOUT_MS = 30_000;
 
 /** The ledger rejects this for durability reasons; so does the daemon. */
 const MEMORY_PATH = ':memory:';
@@ -352,6 +359,17 @@ export function validateDaemonOptions(options: DaemonOptions): DaemonResult<void
     );
   }
 
+  const operationWaitTimeoutMs =
+    options.operationWaitTimeoutMs ?? DEFAULT_OPERATION_WAIT_TIMEOUT_MS;
+  if (!Number.isSafeInteger(operationWaitTimeoutMs) || operationWaitTimeoutMs <= 0) {
+    return daemonFailure(
+      'E_DAEMON_CONFIG',
+      'operation wait timeout must be a positive integer of milliseconds',
+      { field: 'operationWaitTimeoutMs' },
+      ['operator-action'],
+    );
+  }
+
   // A half-injected clock is worse than no injection: the coordinator would read one clock
   // and the store another, and expiry would mean two different things.
   const hasClock = options.nowMs !== undefined;
@@ -496,6 +514,7 @@ class Coordinator {
   private readonly ttlMs: number;
   private readonly heartbeatIntervalMs: number;
   private readonly quiescenceTimeoutMs: number;
+  private readonly operationWaitTimeoutMs: number;
   private readonly now: () => number;
   private readonly scheduler: HeartbeatScheduler;
   private readonly effectGate: DaemonEffectGate | undefined;
@@ -524,7 +543,11 @@ class Coordinator {
    * unbind failure and a heartbeat-stop failure describe different resources, so
    * they never share a slot: one resource's successful retry must not erase another
    * resource's recorded failure, and one resource's waiter must observe another's.
-   * The waiters (`close`, `shutdown`, the post-settlement wait) poll all three.
+   * Each slot is keyed by the attempt id of the resource that failed. A resource's
+   * attempt id drifts from the current store/attempt id during reacquisition (the
+   * listener bound by attempt 1 is still unbound after the store moved to `NONE`
+   * and attempt 2 is current), so waiters poll every currently tracked resource key
+   * rather than one "current" key that can change underneath the wait.
    */
   private readonly teardownFailures = {
     storeClose: new Map<number, CoordinatorError>(),
@@ -545,6 +568,8 @@ class Coordinator {
     this.ttlMs = options.ownershipTtlMs ?? DEFAULT_OWNERSHIP_TTL_MS;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.quiescenceTimeoutMs = options.quiescenceTimeoutMs ?? DEFAULT_QUIESCENCE_TIMEOUT_MS;
+    this.operationWaitTimeoutMs =
+      options.operationWaitTimeoutMs ?? DEFAULT_OPERATION_WAIT_TIMEOUT_MS;
     this.now = options.nowMs ?? (() => Date.now());
     this.scheduler = options.scheduler ?? createDefaultScheduler();
     this.effectGate = options.effectGate;
@@ -639,9 +664,49 @@ class Coordinator {
       try {
         await this.applyEffect(effect);
       } catch {
+        // Generic safety net (D-11): record the outcome AND schedule the
+        // correlated model event an effect-specific catch would have. Without
+        // the event, an attempt or recovery could hold a failure outcome while
+        // the model stays in its waiting phase forever.
         this.recordEffectFailure(effect, invariantError('an effect failed unexpectedly'));
+        const event = this.effectFailureEvent(effect);
+        if (event !== null) {
+          this.scheduleEvent(event);
+        }
       }
     });
+  }
+
+  /**
+   * The model event the effect-specific failure path schedules for an effect.
+   * Used by the generic catch so an unexpected throw never leaves the model
+   * waiting for a completion that cannot arrive. Null for local-only effects.
+   */
+  private effectFailureEvent(effect: CoordinatorEffect): DaemonEvent | null {
+    switch (effect.effect) {
+      case 'open-store':
+        return { kind: 'open-failed', attemptId: effect.attemptId };
+      case 'close-store':
+        return { kind: 'store-close-failed', attemptId: effect.attemptId };
+      case 'run-recovery':
+        return { kind: 'recovery-failed', recoveryId: effect.recoveryId };
+      case 'bind-listeners':
+        return { kind: 'listeners-bind-failed', attemptId: effect.attemptId };
+      case 'unbind-listeners':
+        return { kind: 'listeners-unbind-failed', attemptId: effect.attemptId };
+      case 'start-heartbeat':
+        return { kind: 'heartbeat-start-failed', attemptId: effect.attemptId };
+      case 'stop-heartbeat':
+        return { kind: 'heartbeat-stop-failed', attemptId: effect.attemptId };
+      case 'settle-recovered-intent':
+        return {
+          kind: 'recovered-intent-settled',
+          recoveryId: effect.recoveryId,
+          intentId: effect.intentId,
+        };
+      case 'resolve-drain-abandoned':
+        return null;
+    }
   }
 
   /**
@@ -693,25 +758,66 @@ class Coordinator {
   }
 
   /**
-   * The failure that blocks teardown for a key, across all teardown resources.
-   * Precedence is deterministic: store first, then listeners, then heartbeat.
+   * Attempt ids of every resource whose teardown can still fail or be retried:
+   * the tracked store, listener, and heartbeat. Teardown failures are recorded
+   * under the resource's own attempt id, which can differ from the current
+   * store/attempt id (a retried listener unbind runs under the old listener's
+   * attempt after the store has moved to `NONE` and a later attempt is current).
+   * Waiters observe the resource keys tracked when their teardown was initiated,
+   * so a failure recorded under any of them wakes the waiter regardless of which
+   * attempt the coordinator's "current" id points at later.
    */
-  private teardownFailureFor(key: number): CoordinatorError | undefined {
+  private teardownResourceKeys(): readonly number[] {
+    const keys = new Set<number>();
+    const { store, listeners, heartbeat } = this.state;
+    if (store.phase !== 'NONE') {
+      keys.add(store.attemptId);
+    }
+    if (listeners.phase !== 'NONE') {
+      keys.add(listeners.attemptId);
+    }
+    if (heartbeat.phase !== 'STOPPED') {
+      keys.add(heartbeat.attemptId);
+    }
+    return [...keys];
+  }
+
+  private teardownFailureIn(
+    failures: ReadonlyMap<number, CoordinatorError>,
+    keys: readonly number[],
+  ): CoordinatorError | undefined {
+    for (const key of keys) {
+      const failure = failures.get(key);
+      if (failure !== undefined) {
+        return failure;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The failure that blocks teardown for the given resource keys, across all
+   * teardown resources. Precedence is deterministic: store first, then
+   * listeners, then heartbeat.
+   */
+  private teardownFailureFor(keys: readonly number[]): CoordinatorError | undefined {
     return (
-      this.teardownFailures.storeClose.get(key) ??
-      this.teardownFailures.listenerUnbind.get(key) ??
-      this.teardownFailures.heartbeatStop.get(key)
+      this.teardownFailureIn(this.teardownFailures.storeClose, keys) ??
+      this.teardownFailureIn(this.teardownFailures.listenerUnbind, keys) ??
+      this.teardownFailureIn(this.teardownFailures.heartbeatStop, keys)
     );
   }
 
-  private hasTeardownFailure(key: number): boolean {
-    return this.teardownFailureFor(key) !== undefined;
+  private hasTeardownFailure(keys: readonly number[]): boolean {
+    return this.teardownFailureFor(keys) !== undefined;
   }
 
-  /** An explicit close owns the retries it initiates; clear every resource for the key. */
-  private clearTeardownFailures(key: number): void {
+  /** An explicit close owns the retries it initiates; clear every resource for the keys. */
+  private clearTeardownFailures(keys: readonly number[]): void {
     for (const failures of Object.values(this.teardownFailures)) {
-      failures.delete(key);
+      for (const key of keys) {
+        failures.delete(key);
+      }
     }
   }
 
@@ -726,14 +832,14 @@ class Coordinator {
           this.teardownFailures.heartbeatStop.set(effect.attemptId, error);
           break;
         case 'unbind-listeners':
-          this.recordUnbindFailure(error);
+          this.recordUnbindFailure(effect.attemptId, error);
           return;
         default:
           // Not a teardown resource: attempt outcome is the only slot this owns.
           break;
       }
-      // Wake any waiter parked on a teardown slot; without this a failure recorded
-      // here would leave `close()` waiting with no timeout and nobody to wake it.
+      // Wake any waiter parked on a teardown slot so it observes this failure
+      // at the moment it is recorded rather than waiting for a later event.
       this.notifyWaiters();
       return;
     }
@@ -744,16 +850,18 @@ class Coordinator {
   }
 
   /**
-   * Records a failed listener unbind under the same key `close()` waits on, so
-   * the caller observes the failure instead of waiting for a completion the
-   * model will not produce. A late bind or a retried unbind can carry an older
-   * attempt id than the current store/attempt; the listener teardown slot must
-   * follow the caller's key, not the effect's. Waiters are notified synchronously
-   * so the caller observes the failure at the moment it is recorded. The slot is
+   * Records a failed listener unbind under the listener resource's own attempt
+   * id, so the caller observes the failure instead of waiting for a completion
+   * the model will not produce. A retried unbind keeps its listener's attempt
+   * id even after the store moved to `NONE` and a reacquisition attempt became
+   * current; waiters watch the tracked resource keys (including the listener's
+   * attempt id) captured when their teardown began, so the failure reaches them
+   * regardless of the current attempt. Waiters are notified synchronously so
+   * the caller observes the failure at the moment it is recorded. The slot is
    * per-resource, so a concurrent successful store close leaves it intact.
    */
-  private recordUnbindFailure(failure: CoordinatorError): void {
-    this.teardownFailures.listenerUnbind.set(this.currentStoreAttemptId() ?? 0, failure);
+  private recordUnbindFailure(attemptId: number, failure: CoordinatorError): void {
+    this.teardownFailures.listenerUnbind.set(attemptId, failure);
     this.notifyWaiters();
   }
 
@@ -1010,9 +1118,12 @@ class Coordinator {
           this.scheduleEvent({ kind: 'recovery-failed', recoveryId: effect.recoveryId });
           return;
         }
-        const recoveredAt = this.recoveryRequests.get(effect.recoveryId) ?? isoOf(this.now());
         let result: CoordinatorResult<RecoveryReport>;
         try {
+          // The default timestamp is computed inside the guard (D-11): a clock
+          // that throws or returns NaN must become a recovery failure, not an
+          // effect that escapes without scheduling recovery-failed.
+          const recoveredAt = this.recoveryRequests.get(effect.recoveryId) ?? isoOf(this.now());
           const inner = await store.runRecovery({ recoveredAt });
           result = inner.ok ? daemonOk(inner.value) : inner;
         } catch {
@@ -1076,7 +1187,21 @@ class Coordinator {
           set = built.value;
         }
         this.listenerSetsByAttempt.set(effect.attemptId, set);
-        const result = await set.listen();
+        let result: DaemonResult<void>;
+        try {
+          result = await set.listen();
+        } catch {
+          // listen() is contracted to return its failure Result; a set that
+          // throws instead still reaches the dedicated bind-failure path (D-11)
+          // so the attempt cannot wait forever for a bind outcome.
+          this.listenerSetsByAttempt.delete(effect.attemptId);
+          this.recordAttemptFailure(
+            effect.attemptId,
+            invariantError('binding the IPC listeners failed unexpectedly'),
+          );
+          this.scheduleEvent({ kind: 'listeners-bind-failed', attemptId: effect.attemptId });
+          return;
+        }
         const afterOk = await this.waitGate({ kind: 'after-effect', effect });
         if (!result.ok) {
           // listen() rolled back every partial bind; this attempt's set is dead.
@@ -1122,29 +1247,44 @@ class Coordinator {
           // faulted after-effect must not be turned into a completed unbind.
           const afterOk = await this.waitGate({ kind: 'after-effect', effect });
           if (afterOk) {
+            this.teardownFailures.listenerUnbind.delete(effect.attemptId);
             this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
             return;
           }
           this.recordUnbindFailure(
+            effect.attemptId,
             invariantError('the effect gate failed after unbinding the IPC listeners'),
           );
           this.scheduleEvent({ kind: 'listeners-unbind-failed', attemptId: effect.attemptId });
           return;
         }
-        const result = await set.close();
+        let failure: CoordinatorError | null = null;
+        try {
+          const result = await set.close();
+          if (!result.ok) {
+            failure = result.error;
+          }
+        } catch {
+          // close() is contracted to return its failure Result; a set that
+          // throws instead still reaches the dedicated unbind-failure path
+          // (D-11) so the model keeps the listener pending and the waiter
+          // observes the failure.
+          failure = invariantError('unbinding the IPC listeners failed unexpectedly');
+        }
         const afterOk = await this.waitGate({ kind: 'after-effect', effect });
-        if (result.ok && afterOk) {
+        if (failure === null && afterOk) {
           this.listenerSetsByAttempt.delete(effect.attemptId);
+          this.teardownFailures.listenerUnbind.delete(effect.attemptId);
           this.scheduleEvent({ kind: 'listeners-unbound', attemptId: effect.attemptId });
           return;
         }
         // The listener may still be bound. Report the failure so the model
         // keeps the resource pending; only an explicit later close retries it
         // (the same discipline as a failed store close or heartbeat stop).
-        const failure = result.ok
-          ? invariantError('the effect gate failed after unbinding the IPC listeners')
-          : result.error;
-        this.recordUnbindFailure(failure);
+        this.recordUnbindFailure(
+          effect.attemptId,
+          failure ?? invariantError('the effect gate failed after unbinding the IPC listeners'),
+        );
         this.scheduleEvent({ kind: 'listeners-unbind-failed', attemptId: effect.attemptId });
         return;
       }
@@ -1232,11 +1372,11 @@ class Coordinator {
         this.scheduleEvent({ kind: 'listeners-bind-failed', attemptId: effect.attemptId });
         return;
       case 'unbind-listeners':
-        // The unbind never ran: report the failure and record it under the
-        // caller's key, never a completed unbind over a listener that may
-        // still be bound. The notification is synchronous so the waiter wakes
-        // before any later cleanup can be reported.
-        this.recordUnbindFailure(failure);
+        // The unbind never ran: report the failure under the listener's attempt
+        // id, never a completed unbind over a listener that may still be bound.
+        // The notification is synchronous so the waiter wakes before any later
+        // cleanup can be reported.
+        this.recordUnbindFailure(effect.attemptId, failure);
         this.scheduleEvent({ kind: 'listeners-unbind-failed', attemptId: effect.attemptId });
         return;
       case 'start-heartbeat':
@@ -1364,11 +1504,17 @@ class Coordinator {
       if (typeof attemptId !== 'number') {
         return attemptId;
       }
-      await this.waitFor(
+      const waitOutcome = await this.waitFor(
         () => this.attemptOutcomes.get(attemptId)?.done === true,
-        undefined,
+        this.operationWaitTimeoutMs,
         false,
       );
+      if (waitOutcome === 'timeout') {
+        // Bounded failsafe (D-11): an unforeseen escape must degrade to a
+        // fail-closed invariant failure instead of an unbounded wait.
+        this.attemptOutcomes.delete(attemptId);
+        return this.invariantFailure();
+      }
       const outcome = this.attemptOutcomes.get(attemptId);
       this.attemptOutcomes.delete(attemptId);
       if (outcome?.failure) {
@@ -1385,28 +1531,34 @@ class Coordinator {
 
   async close(): Promise<CoordinatorResult<DaemonStatus>> {
     return this.runGuarded(async () => {
-      const failureKey = await this.enqueue<number | CoordinatorResult<DaemonStatus>>(() => {
+      const requested = await this.enqueue<
+        { readonly keys: readonly number[] } | { readonly refused: CoordinatorResult<DaemonStatus> }
+      >(() => {
         const denied = this.deny('close');
         if (denied) {
-          return denied;
+          return { refused: denied };
         }
-        const key = this.currentStoreAttemptId() ?? 0;
+        const keys = this.teardownResourceKeys();
         // This explicit close owns any retry it initiates; do not let a prior failure for
-        // the same key satisfy this caller's wait before the retry has run. Clear every
-        // teardown resource, not just one of them.
-        this.clearTeardownFailures(key);
+        // the same resources satisfy this caller's wait before the retry has run. Clear
+        // every teardown resource for every tracked resource key, not just one of them.
+        this.clearTeardownFailures(keys);
         this.transitionNow({ kind: 'close-requested' });
-        return key;
+        return { keys };
       });
-      if (typeof failureKey !== 'number') {
-        return failureKey;
+      if ('refused' in requested) {
+        return requested.refused;
       }
-      await this.waitFor(
-        () => this.state.lifecycle === 'STOPPED' || this.hasTeardownFailure(failureKey),
-        undefined,
+      const failureKeys: readonly number[] = requested.keys;
+      const waitOutcome = await this.waitFor(
+        () => this.state.lifecycle === 'STOPPED' || this.hasTeardownFailure(failureKeys),
+        this.operationWaitTimeoutMs,
         false,
       );
-      const closeFailure = this.teardownFailureFor(failureKey);
+      if (waitOutcome === 'timeout') {
+        return this.invariantFailure();
+      }
+      const closeFailure = this.teardownFailureFor(failureKeys);
       if (closeFailure !== undefined) {
         return { ok: false, error: closeFailure };
       }
@@ -1485,11 +1637,17 @@ class Coordinator {
       if (typeof attemptId !== 'number') {
         return attemptId;
       }
-      await this.waitFor(
+      const waitOutcome = await this.waitFor(
         () => this.attemptOutcomes.get(attemptId)?.done === true,
-        undefined,
+        this.operationWaitTimeoutMs,
         false,
       );
+      if (waitOutcome === 'timeout') {
+        // Bounded failsafe (D-11): an unforeseen escape must degrade to a
+        // fail-closed invariant failure instead of an unbounded wait.
+        this.attemptOutcomes.delete(attemptId);
+        return this.invariantFailure();
+      }
       const outcome = this.attemptOutcomes.get(attemptId);
       this.attemptOutcomes.delete(attemptId);
       if (outcome?.failure) {
@@ -1509,26 +1667,29 @@ class Coordinator {
       if (typeof timeout !== 'number') {
         return timeout;
       }
-      const failureKey = await this.enqueue<number | CoordinatorResult<DaemonStatus>>(() => {
+      const requested = await this.enqueue<
+        { readonly keys: readonly number[] } | { readonly refused: CoordinatorResult<DaemonStatus> }
+      >(() => {
         const denied = this.deny('shutdown');
         if (denied) {
-          return denied;
+          return { refused: denied };
         }
-        const key = this.currentStoreAttemptId() ?? 0;
+        const keys = this.teardownResourceKeys();
         this.transitionNow({ kind: 'shutdown-requested' });
         if (this.state.lifecycle !== 'STOPPING' && this.state.lifecycle !== 'STOPPED') {
-          return refusal('E_DAEMON_NOT_READY');
+          return { refused: refusal('E_DAEMON_NOT_READY') };
         }
-        return key;
+        return { keys };
       });
-      if (typeof failureKey !== 'number') {
-        return failureKey;
+      if ('refused' in requested) {
+        return requested.refused;
       }
       if (this.state.lifecycle === 'STOPPED') {
         return daemonOk(this.status());
       }
+      const failureKeys: readonly number[] = requested.keys;
       const outcome = await this.waitFor(
-        () => this.state.lifecycle === 'STOPPED' || this.hasTeardownFailure(failureKey),
+        () => this.state.lifecycle === 'STOPPED' || this.hasTeardownFailure(failureKeys),
         timeout,
         true,
       );
@@ -1538,7 +1699,7 @@ class Coordinator {
       if (outcome === 'abandoned') {
         return refusal('E_DAEMON_DRAIN_ABANDONED');
       }
-      const closeFailure = this.teardownFailureFor(failureKey);
+      const closeFailure = this.teardownFailureFor(failureKeys);
       if (closeFailure !== undefined) {
         return { ok: false, error: closeFailure };
       }
@@ -1762,11 +1923,18 @@ class Coordinator {
       if (typeof recoveryId !== 'number') {
         return recoveryId;
       }
-      await this.waitFor(
+      const waitOutcome = await this.waitFor(
         () => this.recoveryOutcomes.has(recoveryId) && this.state.recovery?.id !== recoveryId,
-        undefined,
+        this.operationWaitTimeoutMs,
         false,
       );
+      if (waitOutcome === 'timeout') {
+        // Bounded failsafe (D-11): an unforeseen escape must degrade to a
+        // fail-closed invariant failure instead of an unbounded wait.
+        this.recoveryOutcomes.delete(recoveryId);
+        this.recoveryRequests.delete(recoveryId);
+        return this.invariantFailure();
+      }
       const outcome = this.recoveryOutcomes.get(recoveryId);
       this.recoveryOutcomes.delete(recoveryId);
       this.recoveryRequests.delete(recoveryId);
@@ -1866,21 +2034,19 @@ class Coordinator {
       try {
         const turn = await this.enqueue<{
           readonly result: CoordinatorResult<LedgerIntent>;
-          readonly storeAttemptId: number | null;
-          readonly finalSettlement: boolean;
+          readonly finalTeardownKeys: readonly number[] | null;
         }>(async () => {
           const outstanding = this.hasOutstanding(intentId);
           const denied = this.deny(action, outstanding);
           if (denied) {
-            return { result: denied, storeAttemptId: null, finalSettlement: false };
+            return { result: denied, finalTeardownKeys: null };
           }
           const attemptId = this.currentStoreAttemptId();
           const store = this.currentStore();
           if (store === null || attemptId === null) {
             return {
               result: refusal('E_DAEMON_NOT_READY'),
-              storeAttemptId: null,
-              finalSettlement: false,
+              finalTeardownKeys: null,
             };
           }
           const beforeOk = await this.waitGate({
@@ -1892,8 +2058,7 @@ class Coordinator {
           if (!beforeOk) {
             return {
               result: this.invariantFailure(),
-              storeAttemptId: null,
-              finalSettlement: false,
+              finalTeardownKeys: null,
             };
           }
           const result = await call(store);
@@ -1912,23 +2077,25 @@ class Coordinator {
               this.state.lifecycle === 'STOPPING' && this.state.outstanding.length === 0;
             return {
               result: afterOk ? result : this.invariantFailure(),
-              storeAttemptId: attemptId,
-              finalSettlement,
+              finalTeardownKeys: finalSettlement ? this.teardownResourceKeys() : null,
             };
           }
           this.observeLedgerFailure(attemptId, result.error, true);
-          return { result, storeAttemptId: attemptId, finalSettlement: false };
+          return { result, finalTeardownKeys: null };
         });
-        const storeAttemptId = turn.storeAttemptId;
-        if (turn.result.ok && turn.finalSettlement && storeAttemptId !== null) {
+        const teardownKeys = turn.finalTeardownKeys;
+        if (turn.result.ok && teardownKeys !== null) {
           // Teardown was initiated by this final settlement. Wait outside the queue for its
-          // already-scheduled effects, but only for this store generation: an unrelated
+          // already-scheduled effects, but only for the tracked resource keys: an unrelated
           // stale failure must not make the caller observe success while teardown is wedged.
-          await this.waitFor(
-            () => this.state.lifecycle === 'STOPPED' || this.hasTeardownFailure(storeAttemptId),
-            undefined,
+          const waitOutcome = await this.waitFor(
+            () => this.state.lifecycle === 'STOPPED' || this.hasTeardownFailure(teardownKeys),
+            this.operationWaitTimeoutMs,
             false,
           );
+          if (waitOutcome === 'timeout') {
+            return this.invariantFailure();
+          }
         }
         return turn.result;
       } finally {
