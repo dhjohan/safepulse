@@ -41,6 +41,12 @@ not that a safety hole exists. Tracked as **D-1**.
 
 Do not "fix" this by loosening the schema. The schema is correct.
 
+**Resolution (D-1 closed, Option B):** the collision semantics were decided
+fail-closed. The schema was _tightened_, not loosened: `evaluateIntentCollision` now
+refuses grant coverage of `UNKNOWN_OUTCOME`/`NEEDS_HUMAN_RESOLUTION`, matching the
+ledger, and `intent-v1.md` was amended to match. The correction above — that this was
+never a safety hole — stands, and the two layers now agree on one semantics.
+
 ### C-2 — "A forged `record_version` is undetected by integrity"
 
 **Not a defect.** `intents.record_version` has `CHECK (record_version >= 1)`, so an
@@ -170,26 +176,6 @@ rows would need a per-target ownership model that this phase does not justify.
 ---
 
 ## Open deferrals
-
-### D-1 — The ledger is stricter than the intent contract on unknown outcomes
-
-|             |                                                                     |
-| :---------- | :------------------------------------------------------------------ |
-| Where       | `packages/ledger/src/claims.ts`, `claimDispositionFor`              |
-| Contradicts | `docs/contracts/intent-v1.md` ("Human retry authorization")         |
-| Guard       | `packages/ledger/src/claims.test.ts` pins the divergence explicitly |
-
-`UNKNOWN_OUTCOME` and `NEEDS_HUMAN_RESOLUTION` retain an `UNRESOLVED` claim. The
-intent contract says a valid grant may cover them. `docs/contracts/ledger-v1.md`
-says `UNRESOLVED`, so the two contract documents disagree.
-
-**Why deferred:** choosing a side changes collision semantics, which per
-`AGENTS.md` requires a transition-matrix update plus a contract document change in
-the same commit. That is a product decision, not a bug fix.
-
-**To close:** decide which document is authoritative for these two states, then make
-the other side match and delete the corresponding entry from `DIVERGENT_STATES` in
-`claims.test.ts` — the test will fail until both are updated together.
 
 ### D-2 — `supersededByIntentId` is permanently `null`
 
@@ -393,3 +379,4 @@ any future change to this discipline is caught.
 | Recovery had no way to say which dispatches it promoted                          | `recovery-completed-with` carries the recovered intent ids; the coordinator settles exactly those, and the outstanding set has no bulk clear                                                                                                                                                                                                                                                                                       |
 | Teardown was only reachable through a graceful shutdown                          | `close` is admitted in every state, is two-phased, and is the one operation allowed to interrupt an attempt; abandoned drains resolve with a distinct code                                                                                                                                                                                                                                                                         |
 | D-11 — Generic effect failure could record an outcome without a model event      | Generic catch schedules the correlated model event; run-recovery guards its default clock read; throwing listener listen/close seams reach the dedicated failure path; start/reacquire/runRecovery/close/final-settlement waits are bounded by operationWaitTimeoutMs and fail closed with E_DAEMON_INVARIANT; effect-failure-failsafe.test.ts covers each fault. Closes PR #94.                                                   |
+| D-1 — The ledger was stricter than the intent contract on unknown outcomes       | Option B (fail-closed) made the ledger authoritative: `UNKNOWN_OUTCOME`/`NEEDS_HUMAN_RESOLUTION` keep an `UNRESOLVED` claim, and `intent-v1.md` and the schema collision gate `evaluateIntentCollision` now refuse grant coverage of those states (reconcile to a proven absence or commit first). `claims.test.ts` resolves `DIVERGENT_STATES`; a multitarget test pins the refusal. Closes PR #108.                              |

@@ -281,11 +281,15 @@ aggregate override from hiding a committed target. Without a valid
 | `UNKNOWN_OUTCOME`        | `E_INTENT_COLLISION_UNKNOWN_OUTCOME`      |
 | `NEEDS_HUMAN_RESOLUTION` | `E_INTENT_COLLISION_UNKNOWN_OUTCOME`      |
 
-A valid authorization can cover unknown, human-resolution, reconciled-absent,
-and aborted targets in a new superseding intent. It never bypasses a committed,
-prepared, or in-flight target. `ABORTED` alone is not evidence of absence. A
-retry after proven absence also remains an explicit operator decision rather
-than an automatic retry.
+A valid authorization can cover reconciled-absent and aborted targets in a new
+superseding intent. It never bypasses a committed, prepared, or in-flight target,
+and it never covers an unknown-outcome or human-resolution target: retrying a
+mutation of unknown outcome risks executing it twice, so those targets must
+first be reconciled - to `RECONCILED_ABSENT` (proven absence, which an
+authorization can then cover) or `RECONCILED_COMMIT` (already committed) - before
+a retry may proceed. `ABORTED` alone is not evidence of absence. A retry after
+proven absence also remains an explicit operator decision rather than an
+automatic retry.
 
 ## Human retry authorization
 

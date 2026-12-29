@@ -15,7 +15,9 @@ import {
   absenceEvidenceFixture,
   commitEvidenceFixture,
   dispatchedSingleTargetIntent,
+  humanResolutionIntent,
   preparedMultiTargetIntent,
+  reconciledAbsentIntent,
   resolutionAbortFixture,
   resolutionCommitFixture,
   retryAuthorizationFixture,
@@ -201,7 +203,11 @@ describe('retry authorization', () => {
   });
 
   test('an authorization licenses a new intent without reopening the original', () => {
-    const original = unknownSingleTargetIntent();
+    // A proven absence is the authorizable terminal state: the grant licenses a
+    // retry of it, and the original is left byte-identical. An unknown outcome is
+    // deliberately not used here - a grant can never cover it (see the fail-closed
+    // test below).
+    const original = reconciledAbsentIntent();
     const authorization = retryAuthorizationFixture(original);
 
     expectSuccess(validateRetryAuthorization({ authorization, originalIntent: original }));
@@ -239,15 +245,29 @@ describe('retry authorization', () => {
     assert.equal(supersedingIntent.state, 'INTENT_PREPARED');
     assert.equal(supersedingIntent.supersedesIntentId, original.intentId);
     expect(targetStates(supersedingIntent)).toEqual(['INTENT_PREPARED']);
-    assert.equal(original.state, 'UNKNOWN_OUTCOME');
+    assert.equal(original.state, 'RECONCILED_ABSENT');
     assert.equal(original.supersededByIntentId, null);
     assert.equal(original.retryAuthorization, null);
   });
 
   test('an authorization can license a subset of the original targets', () => {
-    const original = unknownMultiTargetIntent();
+    // A partial outcome: one target reconciled to a proven absence (authorizable),
+    // one still unknown (never authorizable). The grant licenses a retry of the
+    // absent subset only; the unknown target is not a candidate and stays put.
+    const partial = expectSuccess(
+      applyTargetEvidence(unknownMultiTargetIntent(), {
+        naturalKey: FIXTURE_NATURAL_KEYS.pushBranch,
+        evidence: {
+          ...absenceEvidenceFixture(),
+          evidenceId: 'evidence-multitarget-absence-subset-0001',
+          adapter: 'git',
+          absenceClassification: 'REF_NOT_FOUND',
+        },
+        occurredAt: FIXTURE_INSTANTS.resolved,
+      }),
+    );
     const authorization = {
-      ...retryAuthorizationFixture(original),
+      ...retryAuthorizationFixture(partial),
       originalTargetNaturalKeys: [
         FIXTURE_NATURAL_KEYS.pushBranch,
         FIXTURE_NATURAL_KEYS.applyManifest,
@@ -257,12 +277,12 @@ describe('retry authorization', () => {
     const superseding = expectSuccess(
       buildSupersedingIntent({
         authorization,
-        originalIntent: original,
+        originalIntent: partial,
         intentId: FIXTURE_IDS.retryIntent,
-        operation: original.operation,
-        surface: original.surface,
-        agent: original.agent,
-        payload: original.payload,
+        operation: partial.operation,
+        surface: partial.surface,
+        agent: partial.agent,
+        payload: partial.payload,
         targets: [
           {
             targetId: 'target-subset-retry-0001',
@@ -278,6 +298,65 @@ describe('retry authorization', () => {
     );
 
     expect(targetNaturalKeys(superseding)).toEqual([FIXTURE_NATURAL_KEYS.pushBranch]);
+    // The still-unknown target was not retried and the partial original is intact.
+    expect(targetStates(partial)).toContain('UNKNOWN_OUTCOME');
+  });
+
+  test('an authorization cannot cover an unknown-outcome or human-resolution target', () => {
+    // Fail-closed collision semantics (D-1): retrying a mutation of unknown outcome
+    // risks executing it twice, so even a valid grant naming the target cannot
+    // license a retry. The operator must reconcile to a proven absence or commit
+    // first; only then does an authorization cover the key.
+    const unknown = unknownSingleTargetIntent();
+    const authorization = retryAuthorizationFixture(unknown);
+
+    // The grant is valid on its own terms...
+    expectSuccess(validateRetryAuthorization({ authorization, originalIntent: unknown }));
+    // ...but the collision gate refuses the unknown target however it is presented.
+    assert.equal(
+      expectFailure(
+        evaluateIntentCollision(unknown, [FIXTURE_NATURAL_KEYS.pullRequest], authorization),
+      ).code,
+      'E_INTENT_COLLISION_UNKNOWN_OUTCOME',
+    );
+    assert.equal(
+      expectFailure(
+        buildSupersedingIntent({
+          authorization,
+          originalIntent: unknown,
+          intentId: FIXTURE_IDS.retryIntent,
+          operation: unknown.operation,
+          surface: unknown.surface,
+          agent: unknown.agent,
+          payload: unknown.payload,
+          targets: [
+            {
+              targetId: 'target-pr-retry-0002',
+              naturalKey: FIXTURE_NATURAL_KEYS.pullRequest,
+              targetState: 'INTENT_PREPARED',
+              payloadSha256: null,
+              anchorRef: null,
+              evidenceRefs: [],
+            },
+          ],
+          createdAt: FIXTURE_INSTANTS.retryCreated,
+        }),
+      ).code,
+      'E_INTENT_COLLISION_UNKNOWN_OUTCOME',
+    );
+
+    // A human-resolution target is refused the same way.
+    const escalated = humanResolutionIntent();
+    assert.equal(
+      expectFailure(
+        evaluateIntentCollision(
+          escalated,
+          [FIXTURE_NATURAL_KEYS.pullRequest],
+          retryAuthorizationFixture(escalated),
+        ),
+      ).code,
+      'E_INTENT_COLLISION_UNKNOWN_OUTCOME',
+    );
   });
 
   test('a retry authorization must name the new intent', () => {

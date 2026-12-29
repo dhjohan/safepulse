@@ -163,7 +163,9 @@ Collision decisions are per target, not per intent. An operator's aggregate over
 1. Load the grant and require it to be unconsumed.
 2. Load and validate the original intent.
 3. Validate candidate targets against the authorized subset.
-4. Reject any attempt to override a committed, prepared, or in-flight target.
+4. Reject any attempt to override a committed, prepared, in-flight, or unresolved
+   (unknown-outcome / needs-human-resolution) target — a grant covers reconciled-absent
+   or aborted keys only, and an unknown outcome must be reconciled before a retry.
 5. Build the candidate through the intent contract's superseding-intent function.
 6. Mark the grant consumed.
 7. Insert the new intent and move only the authorized claims.
