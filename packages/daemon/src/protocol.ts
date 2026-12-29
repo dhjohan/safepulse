@@ -102,6 +102,15 @@ const DISPATCH_REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const CREDENTIAL_TEXT_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u;
 const INSTANCE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/u;
 
+/**
+ * The one id the transport never correlates: `handshake` is carried only by the
+ * server's own bounded handshake-failure frames, so it is not a legal request
+ * correlation id. Rejecting it everywhere a request id is accepted keeps a
+ * client (or a hand-crafted frame) from making a response uncorrelatable, or
+ * from masquerading as the server's control frame.
+ */
+export const DAEMON_IPC_RESERVED_REQUEST_ID = 'handshake' as const;
+
 const AGENT_EXCLUSIVE_IPC_OPERATIONS = [
   'prepareIntent',
   'recordDispatchStart',
@@ -323,9 +332,17 @@ function parseTimestamp(value: unknown): UtcTimestamp | null {
   return parseWith(UtcTimestampSchema, value);
 }
 
-/** True when a value is a legal IPC request-correlation identifier. */
+/**
+ * True when a value is a legal IPC request-correlation identifier. The
+ * reserved handshake id is never a request id: it belongs to the server's own
+ * bounded handshake-failure frames.
+ */
 export function isDaemonIpcRequestId(value: unknown): value is string {
-  return typeof value === 'string' && REQUEST_ID_PATTERN.test(value);
+  return (
+    typeof value === 'string' &&
+    value !== DAEMON_IPC_RESERVED_REQUEST_ID &&
+    REQUEST_ID_PATTERN.test(value)
+  );
 }
 
 function parseRequestId(value: unknown): string | null {
@@ -999,9 +1016,21 @@ export function parseDaemonIpcResponse(input: unknown): DaemonResult<DaemonIpcRe
   if (input['v'] !== DAEMON_IPC_PROTOCOL_VERSION) {
     return protocolFailure('v');
   }
-  const id = parseRequestId(input['id']);
-  if (id === null) {
-    return protocolFailure('id');
+  let id: string;
+  if (input['id'] === DAEMON_IPC_RESERVED_REQUEST_ID) {
+    // The reserved id is carried only by the server's own bounded
+    // handshake-failure frame; any other envelope with it is malformed.
+    const result = input['result'];
+    if (!isRecord(result) || result['ok'] !== false) {
+      return protocolFailure('result');
+    }
+    id = DAEMON_IPC_RESERVED_REQUEST_ID;
+  } else {
+    const parsedId = parseRequestId(input['id']);
+    if (parsedId === null) {
+      return protocolFailure('id');
+    }
+    id = parsedId;
   }
   if (hasOnlyKeys(input, ['v', 'id', 'result'])) {
     if (!isRecord(input['result']) || !hasRequiredKeys(input['result'], ['ok'])) {

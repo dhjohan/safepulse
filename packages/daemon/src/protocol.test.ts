@@ -13,6 +13,7 @@ import {
   DAEMON_IPC_HOST_ONLY_OPERATIONS,
   DAEMON_IPC_LIMITS,
   DAEMON_IPC_OPERATIONS,
+  DAEMON_IPC_RESERVED_REQUEST_ID,
   daemonIpcEndpointBaseName,
   daemonIpcFailureResponse,
   daemonIpcOperationClass,
@@ -20,6 +21,7 @@ import {
   daemonIpcUnknownOutcomeResponse,
   isDaemonIpcInstanceName,
   isDaemonIpcOperationForRole,
+  isDaemonIpcRequestId,
   parseDaemonIpcHandshake,
   parseDaemonIpcRequest,
   parseDaemonIpcResponse,
@@ -435,6 +437,40 @@ describe('IPC request validation', () => {
     if (withNull.operation === 'commitDispatchedIntent') {
       expect(withNull.args.detail).toBeNull();
     }
+  });
+});
+
+describe('IPC reserved request id', () => {
+  test('the handshake id is not a legal request correlation id', () => {
+    expect(DAEMON_IPC_RESERVED_REQUEST_ID).toBe('handshake');
+    expect(isDaemonIpcRequestId('handshake')).toBe(false);
+    expect(isDaemonIpcRequestId('request-ipc-0001')).toBe(true);
+    expect(isDaemonIpcRequestId('handshake-2')).toBe(true);
+  });
+
+  test('a request carrying the reserved id is a protocol error on the id field', () => {
+    const request = requestEnvelope('getIntent', { intentId: INTENT_ID }, 'handshake');
+    const parsed = parseDaemonIpcRequest(request, 'agent');
+    expect(errorCode(parsed)).toBe('E_DAEMON_PROTOCOL');
+    if (!parsed.ok) {
+      expect(parsed.error.details['field']).toBe('id');
+    }
+  });
+
+  test('the response decoder carves out the server handshake-failure frame only', () => {
+    const handshakeFailure = daemonIpcFailureResponse('handshake', {
+      code: 'E_DAEMON_UNAUTHORIZED',
+      message: 'the IPC credential was rejected',
+      details: {},
+      agentActions: ['none'],
+    });
+    expect(unwrap(parseDaemonIpcResponse(handshakeFailure))).toEqual(handshakeFailure);
+
+    const success = { v: 1, id: 'handshake', result: { ok: true, value: {} } };
+    expect(errorCode(parseDaemonIpcResponse(success))).toBe('E_DAEMON_PROTOCOL');
+    expect(errorCode(parseDaemonIpcResponse(daemonIpcUnknownOutcomeResponse('handshake')))).toBe(
+      'E_DAEMON_PROTOCOL',
+    );
   });
 });
 

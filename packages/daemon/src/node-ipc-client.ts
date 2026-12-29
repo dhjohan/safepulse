@@ -21,6 +21,7 @@ import { globalTimerScheduler, type DaemonIpcTimerScheduler } from './node-ipc-t
 import {
   DAEMON_IPC_LIMITS,
   DAEMON_IPC_PROTOCOL_VERSION,
+  DAEMON_IPC_RESERVED_REQUEST_ID,
   isDaemonIpcRequestId,
   parseDaemonIpcResponse,
   type DaemonIpcResponse,
@@ -170,25 +171,38 @@ export async function connectDaemonIpcClient(
     settleAll(authFailure ?? outcomeUnknown());
   };
 
+  /**
+   * Terminates the connection at a fatal data-handler failure: the closed
+   * state latches synchronously, before the socket's close event can arrive,
+   * and pending calls settle with that specific failure. The close event that
+   * follows is then a no-op through markClosed.
+   */
+  const terminateConnection = (failure: DaemonResult<never>): void => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    settleAll(failure);
+    socket.destroy();
+  };
+
   socket.on('data', (chunk: Buffer) => {
     if (closed) {
       return;
     }
     const decoded = decoder.push(chunk);
     if (!decoded.ok) {
-      settleAll(decoded);
-      socket.destroy();
+      terminateConnection(decoded);
       return;
     }
     for (const value of decoded.value) {
       const parsed = parseDaemonIpcResponse(value);
       if (!parsed.ok) {
-        settleAll(parsed);
-        socket.destroy();
+        terminateConnection(parsed);
         return;
       }
       const response = parsed.value;
-      if (response.id === 'handshake') {
+      if (response.id === DAEMON_IPC_RESERVED_REQUEST_ID) {
         if ('result' in response && !response.result.ok) {
           const code = response.result.error.code;
           authFailure =
@@ -199,8 +213,7 @@ export async function connectDaemonIpcClient(
                   'credential',
                 )
               : clientFailure('E_DAEMON_PROTOCOL', 'the IPC handshake was rejected', 'handshake');
-          settleAll(authFailure);
-          socket.destroy();
+          terminateConnection(authFailure);
           return;
         }
         continue;

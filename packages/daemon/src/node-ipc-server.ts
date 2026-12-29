@@ -29,6 +29,7 @@ import { DaemonIpcFrameDecoder, encodeDaemonIpcFrame } from './node-ipc-framing.
 import { unrefTimerScheduler, type DaemonIpcTimerScheduler } from './node-ipc-timers.js';
 import {
   DAEMON_IPC_LIMITS,
+  DAEMON_IPC_RESERVED_REQUEST_ID,
   daemonIpcFailureResponse,
   isDaemonIpcRequestId,
   parseDaemonIpcHandshake,
@@ -252,7 +253,10 @@ export function serveDaemonIpcConnection(
     if (!flushed.ok) {
       remainderPending = false;
       void failConnection(
-        daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', flushed.error),
+        daemonIpcFailureResponse(
+          authenticated ? 'unknown' : DAEMON_IPC_RESERVED_REQUEST_ID,
+          flushed.error,
+        ),
       );
       return;
     }
@@ -263,7 +267,10 @@ export function serveDaemonIpcConnection(
         const finished = decoder.finish();
         if (!finished.ok) {
           void failConnection(
-            daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', finished.error),
+            daemonIpcFailureResponse(
+              authenticated ? 'unknown' : DAEMON_IPC_RESERVED_REQUEST_ID,
+              finished.error,
+            ),
           );
         }
       }
@@ -273,7 +280,10 @@ export function serveDaemonIpcConnection(
       const finished = decoder.finish();
       if (!finished.ok) {
         void failConnection(
-          daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', finished.error),
+          daemonIpcFailureResponse(
+            authenticated ? 'unknown' : DAEMON_IPC_RESERVED_REQUEST_ID,
+            finished.error,
+          ),
         );
       }
     }
@@ -297,12 +307,14 @@ export function serveDaemonIpcConnection(
           }
           const handshake = parseDaemonIpcHandshake(message);
           if (!handshake.ok) {
-            await failConnection(daemonIpcFailureResponse('handshake', handshake.error));
+            await failConnection(
+              daemonIpcFailureResponse(DAEMON_IPC_RESERVED_REQUEST_ID, handshake.error),
+            );
             return;
           }
           if (!daemonIpcCredentialsEqual(options.credential, handshake.value.credential)) {
             await failConnection(
-              daemonIpcFailureResponse('handshake', {
+              daemonIpcFailureResponse(DAEMON_IPC_RESERVED_REQUEST_ID, {
                 code: 'E_DAEMON_UNAUTHORIZED',
                 message: 'the IPC credential was rejected',
                 details: {},
@@ -395,7 +407,10 @@ export function serveDaemonIpcConnection(
       const retained = decoder.pushBounded(chunk, 0);
       if (!retained.ok) {
         void failConnection(
-          daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', retained.error),
+          daemonIpcFailureResponse(
+            authenticated ? 'unknown' : DAEMON_IPC_RESERVED_REQUEST_ID,
+            retained.error,
+          ),
         );
         return;
       }
@@ -406,7 +421,10 @@ export function serveDaemonIpcConnection(
     const decoded = decoder.pushBounded(chunk, capacity);
     if (!decoded.ok) {
       void failConnection(
-        daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', decoded.error),
+        daemonIpcFailureResponse(
+          authenticated ? 'unknown' : DAEMON_IPC_RESERVED_REQUEST_ID,
+          decoded.error,
+        ),
       );
       return;
     }
@@ -432,7 +450,10 @@ export function serveDaemonIpcConnection(
       const finished = decoder.finish();
       if (!finished.ok) {
         void failConnection(
-          daemonIpcFailureResponse(authenticated ? 'unknown' : 'handshake', finished.error),
+          daemonIpcFailureResponse(
+            authenticated ? 'unknown' : DAEMON_IPC_RESERVED_REQUEST_ID,
+            finished.error,
+          ),
         );
       }
       return;
@@ -448,7 +469,7 @@ export function serveDaemonIpcConnection(
       return;
     }
     void failConnection(
-      daemonIpcFailureResponse('handshake', {
+      daemonIpcFailureResponse(DAEMON_IPC_RESERVED_REQUEST_ID, {
         code: 'E_DAEMON_PROTOCOL',
         message: 'the IPC handshake timed out',
         details: { field: 'handshakeTimeout' },

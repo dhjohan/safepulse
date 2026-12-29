@@ -361,6 +361,12 @@ describe('IPC transport round-trip', () => {
     );
     const result = await client.call(requestMessage('request-wrong-01'));
     expect(errorCode(result)).toBe('E_DAEMON_UNAUTHORIZED');
+    // The handshake rejection latches the terminal state synchronously: the
+    // client is already closed when the call settles, without waiting for the
+    // socket's close event, and later calls keep the latched failure.
+    expect(client.closed).toBe(true);
+    const later = await client.call(requestMessage('request-wrong-02'));
+    expect(errorCode(later)).toBe('E_DAEMON_UNAUTHORIZED');
     await flush();
     expect(counter.calls).toHaveLength(0);
   });
@@ -948,6 +954,83 @@ describe('IPC client timeout and disconnect semantics', () => {
     expect(errorCode(result)).toBe('E_DAEMON_OUTCOME_UNKNOWN');
     gate.release();
     await flush();
+  });
+
+  test('a request with the reserved handshake id is refused before any write', async () => {
+    const counter = { calls: [] as number[] };
+    const setup = await createTestListenerSet(echoHandler(counter));
+    const client = unwrap(
+      await connectClient(endpointPath(setup.set.endpoints[0]), setup.agentCredential),
+    );
+    const refused = await client.call(requestMessage('handshake'));
+    expect(errorCode(refused)).toBe('E_DAEMON_PROTOCOL');
+    if (!refused.ok) {
+      expect(refused.error.details['field']).toBe('id');
+    }
+    await flush();
+    expect(counter.calls).toHaveLength(0);
+    // The connection is still usable with an ordinary correlation id.
+    const after = unwrap(await client.call(requestMessage('request-after-reserved-01')));
+    expect(responseErrorCode(after)).toBe('OK');
+  });
+
+  test('fatal data errors mark the client closed synchronously with the specific failure', async () => {
+    const cases: readonly (readonly [string, string, string])[] = [
+      // Framing failure: the server desynchronizes the stream.
+      ['framing', 'not-json\n', 'json'],
+      // Response parsing failure: valid JSON, malformed envelope.
+      ['response', '{"v":1,"id":"request-fatal-01","result":{"ok":true}}\n', 'result'],
+    ];
+    for (const [label, payload, field] of cases) {
+      const directory = await mkdtemp(join(tmpdir(), 'safepulse-ipc-fatal-'));
+      directories.push(directory);
+      const runtimeDir = join(directory, 'run');
+      const instance = `test-${randomBytes(4).toString('hex')}`;
+      const endpoint = unwrap(resolveDaemonIpcEndpoint({ instance, role: 'agent', runtimeDir }));
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+      const server = createServer((socket: Socket) => {
+        let newlines = 0;
+        let sent = false;
+        socket.on('data', (chunk: Buffer) => {
+          if (sent) {
+            return;
+          }
+          for (const byte of chunk) {
+            if (byte === 0x0a) {
+              newlines += 1;
+            }
+          }
+          // Two completed frames arrive — the handshake and the request — so
+          // the pending call is in flight when the fatal payload is sent.
+          if (newlines >= 2) {
+            sent = true;
+            socket.write(payload);
+          }
+        });
+      });
+      rawServers.push(server);
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server.once('error', (error: Error) => {
+          rejectListen(error);
+        });
+        server.listen(endpoint.path, () => {
+          resolveListen();
+        });
+      });
+      const client = unwrap(await connectClient(endpoint.path, generateDaemonIpcCredential()));
+      const pending = client.call(requestMessage('request-fatal-01'));
+      const result = await pending;
+      expect(errorCode(result), label).toBe('E_DAEMON_PROTOCOL');
+      if (!result.ok) {
+        expect(result.error.details['field'], label).toBe(field);
+      }
+      // The terminal state latches before the socket's close event: it is
+      // already true when the pending call settles, and later calls observe it.
+      expect(client.closed, label).toBe(true);
+      const later = await client.call(requestMessage('request-after-fatal-01'));
+      expect(errorCode(later), label).toBe('E_DAEMON_OUTCOME_UNKNOWN');
+    }
   });
 
   test('connecting to a nonexistent endpoint fails without leaking the path', async () => {
