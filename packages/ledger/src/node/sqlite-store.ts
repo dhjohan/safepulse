@@ -3026,6 +3026,16 @@ export function openLedgerStore(
   // database - so closing one releases a lease the other still uses.
   const canonicalPath = canonicalDatabasePath(options.databasePath);
 
+  // One clock sample per open. Bootstrap, the joined-expiry decision, and the final
+  // acquisition must judge the row against the same instant: sampling separately let a
+  // clock that crossed the lease expiry between two reads make those decisions
+  // disagree - a joined registry entry replaced, a token bumped against a live lease.
+  // The trade-off is that a migration outliving the lease no longer refreshes with a
+  // fresh read; the open returns the lease bootstrap wrote, which may already be near
+  // its expiry at return time. That fails closed at the first fence instead of
+  // silently reacquiring from a stale read, and the degradation path reacquires.
+  const nowMs = ownership.nowMs();
+
   // One process, one owner per database. A second open joins the live entry rather than
   // acquiring again, which keeps the fencing token stable and makes the first close a
   // reference-count decrement instead of a release.
@@ -3041,7 +3051,7 @@ export function openLedgerStore(
       ownerId: ownership.ownerId,
       processKey: processKey(),
       ttlMs: ownership.ttlMs,
-      nowMs: ownership.nowMs(),
+      nowMs,
     },
     () => {
       createBootstrapTables(db);
@@ -3070,7 +3080,7 @@ export function openLedgerStore(
   const joined =
     current.lease.fencingToken === joining?.lease.fencingToken &&
     current.lease.processKey === joining.lease.processKey &&
-    current.expiresAtMs > ownership.nowMs();
+    current.expiresAtMs > nowMs;
 
   // The slot is created before any further fallible step so that cleanup has something to
   // undo: bootstrap has already written a lease, and an open that fails afterwards must
@@ -3095,7 +3105,7 @@ export function openLedgerStore(
     ownerId: ownership.ownerId,
     processKey: processKey(),
     ttlMs: ownership.ttlMs,
-    nowMs: ownership.nowMs(),
+    nowMs,
   });
   if (!lease.ok) {
     abandonStartup(db, slot, current.lease);

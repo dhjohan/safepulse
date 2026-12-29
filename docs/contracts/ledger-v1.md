@@ -345,6 +345,16 @@ path. The rules and their reasoning are in
   released the one a healthy owner was using.
 - Ownership is acquired **before** migrations, in the transaction that creates the
   bootstrap tables, so two processes cannot initialise concurrently.
+- The read-decide-write of an already-migrated database is also a single transaction
+  (`BEGIN IMMEDIATE`): two claimants that both saw a free or expired row cannot both
+  write, because the loser's stale token computation would overwrite the winner's fresh
+  lease with a duplicated fencing token.
+- One open samples the clock **once**. Bootstrap, the joined-expiry decision, and the
+  final acquisition judge the row against the same instant, so a clock crossing the
+  lease expiry mid-open cannot make those decisions disagree. The trade-off: an open
+  whose migration outlived the lease returns the lease written at bootstrap, possibly
+  already near its expiry at return time, and fails closed at the first fence rather
+  than silently reacquiring from a stale read.
 - Every write transaction is fenced at start and again immediately before `COMMIT`.
 - Lease and ledger writes share one connection, so a heartbeat cannot starve behind the
   ledger's own write lock.
