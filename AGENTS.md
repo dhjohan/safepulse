@@ -17,7 +17,7 @@
 - `packages/fingerprint` is a pure fingerprint and redaction package. Its root export must not use Node built-ins, filesystem, process, clock, randomness, network, console, or environment access.
 - `@safepulse/fingerprint/node` is the only isolated Node digest adapter; do not move Node imports into the pure root export.
 - The machine salt for HMAC equality is injected by callers; never read it from the environment or filesystem inside `packages/fingerprint`.
-- Corepack installs pinned pnpm under ignored `.tools/`; do not move global package state into the repository.
+- pnpm is installed globally (`npm install -g pnpm@12.29.0`); its store stays under ignored `.tools/`. Do not move global package state into the repository.
 
 ## Setup
 
@@ -31,23 +31,11 @@ python -m pip install pre-commit==4.7.0
 python -m pre_commit install --install-hooks
 ```
 
-Windows PowerShell launcher preparation:
-
-```powershell
-$env:COREPACK_HOME = Join-Path $PWD '.tools/corepack'
-$env:COREPACK_ENABLE_DOWNLOAD_PROMPT = '0'
-corepack install
-$pnpmPackage = Join-Path $env:COREPACK_HOME 'v1\pnpm\12.29.0'
-$env:PATH = "$pnpmPackage;$env:PATH"
-```
-
-POSIX launcher preparation:
+Install the pinned pnpm once. Node 25+ no longer bundles Corepack, so pnpm is installed
+directly and is then on `PATH` for every session (PowerShell or POSIX):
 
 ```sh
-export COREPACK_HOME="$PWD/.tools/corepack"
-export COREPACK_ENABLE_DOWNLOAD_PROMPT='0'
-corepack install
-export PATH="$COREPACK_HOME/v1/pnpm/12.29.0:$PATH"
+npm install -g pnpm@12.29.0
 ```
 
 Then install dependencies:

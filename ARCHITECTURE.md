@@ -14,11 +14,12 @@ plan and status), `AGENTS.md` (binding contributor rules), `docs/deferred-findin
 
 ## 1. Tech stack and exact dependency versions
 
-Runtime: Node.js (pinned in `.node-version` at **v22.24.0**; `engines.node` is
-`>=22.13.0 <23`), ESM only (`"type": "module"`), TypeScript compiled with `tsc`.
+Runtime: Node.js (pinned in `.node-version` at **v26.12.1**; `engines.node` is
+`>=26.0.0 <27`), ESM only (`"type": "module"`), TypeScript compiled with `tsc`.
 
-Package manager and workspace rules (`pnpm-workspace.yaml`): **pnpm 12.29.0** via Corepack
-(`packageManager`), workspace `packages/*`, `strictPeerDependencies: true`,
+Package manager and workspace rules (`pnpm-workspace.yaml`): **pnpm 12.29.0**
+(`packageManager`, installed with `npm install -g pnpm@12.29.0` since Node 25+ dropped
+Corepack), workspace `packages/*`, `strictPeerDependencies: true`,
 `engineStrict: true`, `saveExact: true`, `minimumReleaseAge: 10080` (with
 `minimumReleaseAgeStrict: true`), `blockExoticSubdeps: true`, `verifyStoreIntegrity: true`,
 `dedupeDirectDeps: true`, `storeDir: .tools/pnpm-store`.
@@ -34,7 +35,7 @@ Package manager and workspace rules (`pnpm-workspace.yaml`): **pnpm 12.29.0** vi
 | `typescript-eslint`      | `8.76.0`  |
 | `eslint-config-prettier` | `10.2.0`  |
 | `prettier`               | `3.10.3`  |
-| `@types/node`            | `22.20.8` |
+| `@types/node`            | `26.6.12` |
 
 ### Per-package dependencies (exact)
 
@@ -50,8 +51,8 @@ Package manager and workspace rules (`pnpm-workspace.yaml`): **pnpm 12.29.0** vi
 
 | Tool       | Version    | Where                                                               |
 | :--------- | :--------- | :------------------------------------------------------------------ |
-| Node       | `v22.24.0` | `.node-version`                                                     |
-| pnpm       | `12.29.0`  | `package.json#packageManager`, `.github/workflows/quality.yml` PATH |
+| Node       | `v26.12.1` | `.node-version`                                                     |
+| pnpm       | `12.29.0`  | `package.json#packageManager`, `.github/workflows/quality.yml`      |
 | pre-commit | `4.7.0`    | `AGENTS.md` setup, `.pre-commit-config.yaml`                        |
 | gitleaks   | `v8.30.1`  | run via `go run github.com/zricethezav/gitleaks/v8@v8.30.1`         |
 | actionlint | `v1.7.12`  | run via `go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12` |

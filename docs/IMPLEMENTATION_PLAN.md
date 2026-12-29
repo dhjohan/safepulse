@@ -135,8 +135,8 @@ PRs #97–#105 are the approved remediation of the deferred-findings review (fin
 - #104 `fix(daemon): return E_DAEMON_DRAIN_ABANDONED when quiesce is overtaken`
 - #105 `fix(fingerprint): stop short secret flags swallowing long flags`
 
-Open issues: **#76** (coordinated Node 22 → 26 upgrade). Issue **#77** (flaky
-`ipc-binder` probe under Ubuntu CI load) is closed by #93.
+Open issues: none. Issue **#77** (flaky `ipc-binder` probe under Ubuntu CI load) is closed
+by #93; issue **#76** (coordinated Node 22 → 26 upgrade) is closed by the Node 26 upgrade.
 
 **Phase 5 sequencing is not yet decided.** `README.md` puts CLI shims and operator
 controls before MCP/HTTP, while this plan groups MCP/CLI/HTTP in Phase 5 and operator
