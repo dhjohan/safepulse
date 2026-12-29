@@ -223,7 +223,11 @@ function normalizeCliPayload({ executable, argv }: CliPayloadInput): DomainResul
     }
 
     const next = argv[index + 1];
-    if (secretKeyCategory(alias) !== null && next !== undefined) {
+    // Same rule as the long-flag branch above: a single-dash value is consumed
+    // so it does not leak as a cluster of single-character flag keys, but a
+    // long flag is never swallowed as a secret's value, or an altering
+    // `--delete` / `--output=/tmp/out` would hide from classification.
+    if (secretKeyCategory(alias) !== null && next !== undefined && !next.startsWith('--')) {
       assignFlag(flags, alias, next);
       index += 1;
       continue;

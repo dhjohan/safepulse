@@ -159,6 +159,16 @@ describe('cli classification', () => {
     expect(cli('git', ['log', '--source'])).toBe('read-only');
   });
 
+  test('a short secret flag does not swallow an altering long flag', () => {
+    // The short-flag twin of the secret-flag rule: `-token` must not consume
+    // `--delete` as its value, or the altering long flag hides from the
+    // normalized flag map and the read is not downgraded.
+    expect(cli('git', ['status', '-token', '--delete'])).toBe('ambiguous');
+    expect(cli('git', ['log', '-secret', '--output=/tmp/out'])).toBe('ambiguous');
+    // A short secret flag still consumes ordinary secret material.
+    expect(cli('git', ['log', '-token', 'hunter2'])).toBe('read-only');
+  });
+
   test('a dry-run flag does not make a mutating command read-only', () => {
     const result = expectSuccess(
       classifyMutationRequest('cli', {

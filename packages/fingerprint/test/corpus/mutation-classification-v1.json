@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "description": "SafePulse mutation classification corpus version 1. Expected values are the reviewed rule decisions captured in docs/contracts/classification-v1.md; the conformance suite asserts every case reproduces exactly its documented class, rule, and reason.",
-  "caseCount": 320,
+  "caseCount": 323,
   "cases": [
     {
       "id": "cli-0001-cli-git-read-only-status",
@@ -2336,6 +2336,42 @@
       "surface": "cli",
       "payload": {
         "executable": "git",
+        "argv": ["status", "-token", "--delete"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "A short secret flag cannot swallow an altering long flag."
+    },
+    {
+      "id": "cli-0196-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["log", "-secret", "--output=/tmp/out"]
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNSUPPORTED_ARGUMENTS",
+      "rationale": "A short secret flag cannot swallow an altering long flag with a value."
+    },
+    {
+      "id": "cli-0197-cli-git-read-only-log",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
+        "argv": ["log", "-token", "hunter2"]
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "cli.git.read-only.log",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A short secret flag still consumes ordinary secret material without changing the operation."
+    },
+    {
+      "id": "cli-0198-fallback-unknown",
+      "surface": "cli",
+      "payload": {
+        "executable": "git",
         "argv": ["branch", "--list", "new-branch"]
       },
       "expectedClass": "ambiguous",
@@ -2344,7 +2380,7 @@
       "rationale": "An operand on a read-only listing is not permission."
     },
     {
-      "id": "cli-0196-fallback-unknown",
+      "id": "cli-0199-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "git",
@@ -2356,7 +2392,7 @@
       "rationale": "An upstream-setting flag changes a read-only operation."
     },
     {
-      "id": "cli-0197-fallback-unknown",
+      "id": "cli-0200-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "git",
@@ -2368,7 +2404,7 @@
       "rationale": "An output flag changes where a read goes."
     },
     {
-      "id": "cli-0198-cli-kubectl-read-only-logs",
+      "id": "cli-0201-cli-kubectl-read-only-logs",
       "surface": "cli",
       "payload": {
         "executable": "kubectl",
@@ -2380,7 +2416,7 @@
       "rationale": "A container selector does not change what the command reads."
     },
     {
-      "id": "cli-0199-cli-git-read-only-grep",
+      "id": "cli-0202-cli-git-read-only-grep",
       "surface": "cli",
       "payload": {
         "executable": "git",
@@ -2392,7 +2428,7 @@
       "rationale": "A count flag does not change what the command reads."
     },
     {
-      "id": "cli-0200-fallback-unknown",
+      "id": "cli-0203-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "gh",
@@ -2404,7 +2440,7 @@
       "rationale": "An operand on a read-only view is not permission."
     },
     {
-      "id": "cli-0201-fallback-unknown",
+      "id": "cli-0204-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "kubectl",
@@ -2416,7 +2452,7 @@
       "rationale": "Excess positionals exceed the modelled arity."
     },
     {
-      "id": "cli-0202-fallback-unknown",
+      "id": "cli-0205-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "npm",
@@ -2428,7 +2464,7 @@
       "rationale": "A lifecycle script runs arbitrary package-defined commands."
     },
     {
-      "id": "cli-0203-fallback-unknown",
+      "id": "cli-0206-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "npm",
@@ -2440,7 +2476,7 @@
       "rationale": "A package exec runs arbitrary commands."
     },
     {
-      "id": "cli-0204-fallback-unknown",
+      "id": "cli-0207-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "pnpm",
@@ -2452,7 +2488,7 @@
       "rationale": "A package exec runs arbitrary commands."
     },
     {
-      "id": "cli-0205-fallback-unknown",
+      "id": "cli-0208-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "pnpm",
@@ -2464,7 +2500,7 @@
       "rationale": "A download-and-execute helper runs arbitrary commands."
     },
     {
-      "id": "cli-0206-fallback-unknown",
+      "id": "cli-0209-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "pip",
@@ -2476,7 +2512,7 @@
       "rationale": "An unmodelled subcommand is never assumed safe."
     },
     {
-      "id": "cli-0207-fallback-unknown",
+      "id": "cli-0210-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "pip",
@@ -2488,7 +2524,7 @@
       "rationale": "An unmodelled subcommand is never assumed safe."
     },
     {
-      "id": "cli-0208-fallback-unknown",
+      "id": "cli-0211-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "docker",
@@ -2500,7 +2536,7 @@
       "rationale": "Running a container is unmodelled: it can execute anything."
     },
     {
-      "id": "cli-0209-fallback-unknown",
+      "id": "cli-0212-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "docker",
@@ -2512,7 +2548,7 @@
       "rationale": "An unmodelled subcommand is never assumed safe."
     },
     {
-      "id": "cli-0210-fallback-unknown",
+      "id": "cli-0213-fallback-unknown",
       "surface": "cli",
       "payload": {
         "executable": "docker",
@@ -2524,50 +2560,11 @@
       "rationale": "An unmodelled subcommand is never assumed safe."
     },
     {
-      "id": "http-0211-http-api-github-com-get-read-get",
-      "surface": "http",
-      "payload": {
-        "method": "GET",
-        "url": "https://api.github.com/repos/acme/widgets/pulls",
-        "body": null
-      },
-      "expectedClass": "read-only",
-      "expectedRuleId": "http.api.github.com.get.read-get",
-      "expectedReason": "MATCHED_RULE",
-      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
-    },
-    {
-      "id": "http-0212-http-api-github-com-get-read-get",
-      "surface": "http",
-      "payload": {
-        "method": "GET",
-        "url": "https://api.github.com/repos/acme/widgets/pulls/42",
-        "body": null
-      },
-      "expectedClass": "read-only",
-      "expectedRuleId": "http.api.github.com.get.read-get",
-      "expectedReason": "MATCHED_RULE",
-      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
-    },
-    {
-      "id": "http-0213-http-api-github-com-get-read-get",
-      "surface": "http",
-      "payload": {
-        "method": "GET",
-        "url": "https://api.github.com/repos/other/repo/pulls",
-        "body": null
-      },
-      "expectedClass": "read-only",
-      "expectedRuleId": "http.api.github.com.get.read-get",
-      "expectedReason": "MATCHED_RULE",
-      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
-    },
-    {
       "id": "http-0214-http-api-github-com-get-read-get",
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/repos/acme/widgets/issues",
+        "url": "https://api.github.com/repos/acme/widgets/pulls",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2580,7 +2577,7 @@
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/repos/acme/widgets/issues/7",
+        "url": "https://api.github.com/repos/acme/widgets/pulls/42",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2593,7 +2590,7 @@
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/user",
+        "url": "https://api.github.com/repos/other/repo/pulls",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2606,7 +2603,7 @@
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/rate_limit",
+        "url": "https://api.github.com/repos/acme/widgets/issues",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2619,7 +2616,7 @@
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/orgs/acme",
+        "url": "https://api.github.com/repos/acme/widgets/issues/7",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2632,7 +2629,7 @@
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/repos/acme/widgets/releases",
+        "url": "https://api.github.com/user",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2645,7 +2642,7 @@
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/repos/acme/widgets/commits",
+        "url": "https://api.github.com/rate_limit",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2658,7 +2655,7 @@
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/repos/acme/widgets/contents/README.md",
+        "url": "https://api.github.com/orgs/acme",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2671,7 +2668,7 @@
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/repos/acme/widgets/languages",
+        "url": "https://api.github.com/repos/acme/widgets/releases",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2684,7 +2681,7 @@
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://api.github.com/repos/acme/widgets/stargazers",
+        "url": "https://api.github.com/repos/acme/widgets/commits",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2697,6 +2694,45 @@
       "surface": "http",
       "payload": {
         "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/contents/README.md",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0225-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/languages",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0226-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/acme/widgets/stargazers",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.api.github.com.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0227-http-api-github-com-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
         "url": "https://api.github.com/",
         "body": null
       },
@@ -2706,7 +2742,7 @@
       "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
     },
     {
-      "id": "http-0225-http-api-github-com-head-read-get",
+      "id": "http-0228-http-api-github-com-head-read-get",
       "surface": "http",
       "payload": {
         "method": "HEAD",
@@ -2719,7 +2755,7 @@
       "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
     },
     {
-      "id": "http-0226-http-api-github-com-options-read-get",
+      "id": "http-0229-http-api-github-com-options-read-get",
       "surface": "http",
       "payload": {
         "method": "OPTIONS",
@@ -2732,7 +2768,7 @@
       "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
     },
     {
-      "id": "http-0227-http-api-uploads-github-com-get-read-get",
+      "id": "http-0230-http-api-uploads-github-com-get-read-get",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -2745,7 +2781,7 @@
       "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
     },
     {
-      "id": "http-0228-http-api-gitlab-com-get-read-get",
+      "id": "http-0231-http-api-gitlab-com-get-read-get",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -2758,7 +2794,7 @@
       "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
     },
     {
-      "id": "http-0229-http-gitlab-com-get-read-get",
+      "id": "http-0232-http-gitlab-com-get-read-get",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -2771,7 +2807,7 @@
       "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
     },
     {
-      "id": "http-0230-http-api-bitbucket-org-get-read-get",
+      "id": "http-0233-http-api-bitbucket-org-get-read-get",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -2784,50 +2820,11 @@
       "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
     },
     {
-      "id": "http-0231-http-kubernetes-default-get-read-get",
-      "surface": "http",
-      "payload": {
-        "method": "GET",
-        "url": "https://kubernetes.default/api/v1/namespaces/default/pods",
-        "body": null
-      },
-      "expectedClass": "read-only",
-      "expectedRuleId": "http.kubernetes.default.get.read-get",
-      "expectedReason": "MATCHED_RULE",
-      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
-    },
-    {
-      "id": "http-0232-http-kubernetes-default-get-read-get",
-      "surface": "http",
-      "payload": {
-        "method": "GET",
-        "url": "https://kubernetes.default/api/v1/namespaces/default/services",
-        "body": null
-      },
-      "expectedClass": "read-only",
-      "expectedRuleId": "http.kubernetes.default.get.read-get",
-      "expectedReason": "MATCHED_RULE",
-      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
-    },
-    {
-      "id": "http-0233-http-kubernetes-default-get-read-get",
-      "surface": "http",
-      "payload": {
-        "method": "GET",
-        "url": "https://kubernetes.default/api/v1/namespaces/default/deployments",
-        "body": null
-      },
-      "expectedClass": "read-only",
-      "expectedRuleId": "http.kubernetes.default.get.read-get",
-      "expectedReason": "MATCHED_RULE",
-      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
-    },
-    {
       "id": "http-0234-http-kubernetes-default-get-read-get",
       "surface": "http",
       "payload": {
         "method": "GET",
-        "url": "https://kubernetes.default/api/v1/nodes",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/pods",
         "body": null
       },
       "expectedClass": "read-only",
@@ -2840,6 +2837,45 @@
       "surface": "http",
       "payload": {
         "method": "GET",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/services",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.kubernetes.default.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0236-http-kubernetes-default-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://kubernetes.default/api/v1/namespaces/default/deployments",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.kubernetes.default.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0237-http-kubernetes-default-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://kubernetes.default/api/v1/nodes",
+        "body": null
+      },
+      "expectedClass": "read-only",
+      "expectedRuleId": "http.kubernetes.default.get.read-get",
+      "expectedReason": "MATCHED_RULE",
+      "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
+    },
+    {
+      "id": "http-0238-http-kubernetes-default-get-read-get",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
         "url": "https://kubernetes.default/healthz",
         "body": null
       },
@@ -2849,7 +2885,7 @@
       "rationale": "A GET or HEAD on a trusted host reads a named resource or collection."
     },
     {
-      "id": "http-0236-http-api-github-com-post-external-mutating",
+      "id": "http-0239-http-api-github-com-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -2862,7 +2898,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0237-http-api-github-com-post-external-mutating",
+      "id": "http-0240-http-api-github-com-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -2875,7 +2911,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0238-http-api-github-com-post-external-mutating",
+      "id": "http-0241-http-api-github-com-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -2888,7 +2924,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0239-http-api-github-com-patch-external-mutating",
+      "id": "http-0242-http-api-github-com-patch-external-mutating",
       "surface": "http",
       "payload": {
         "method": "PATCH",
@@ -2901,7 +2937,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0240-http-api-github-com-put-external-mutating",
+      "id": "http-0243-http-api-github-com-put-external-mutating",
       "surface": "http",
       "payload": {
         "method": "PUT",
@@ -2914,7 +2950,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0241-http-api-github-com-put-external-mutating",
+      "id": "http-0244-http-api-github-com-put-external-mutating",
       "surface": "http",
       "payload": {
         "method": "PUT",
@@ -2927,7 +2963,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0242-http-api-github-com-delete-external-mutating",
+      "id": "http-0245-http-api-github-com-delete-external-mutating",
       "surface": "http",
       "payload": {
         "method": "DELETE",
@@ -2940,7 +2976,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0243-http-api-github-com-delete-external-mutating",
+      "id": "http-0246-http-api-github-com-delete-external-mutating",
       "surface": "http",
       "payload": {
         "method": "DELETE",
@@ -2953,7 +2989,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0244-http-api-github-com-post-external-mutating",
+      "id": "http-0247-http-api-github-com-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -2966,7 +3002,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0245-http-api-github-com-post-external-mutating",
+      "id": "http-0248-http-api-github-com-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -2979,7 +3015,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0246-http-api-github-com-post-external-mutating",
+      "id": "http-0249-http-api-github-com-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -2992,7 +3028,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0247-http-api-github-com-patch-external-mutating",
+      "id": "http-0250-http-api-github-com-patch-external-mutating",
       "surface": "http",
       "payload": {
         "method": "PATCH",
@@ -3005,7 +3041,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0248-http-api-github-com-delete-external-mutating",
+      "id": "http-0251-http-api-github-com-delete-external-mutating",
       "surface": "http",
       "payload": {
         "method": "DELETE",
@@ -3018,7 +3054,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0249-http-kubernetes-default-post-external-mutating",
+      "id": "http-0252-http-kubernetes-default-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3031,7 +3067,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0250-http-kubernetes-default-put-external-mutating",
+      "id": "http-0253-http-kubernetes-default-put-external-mutating",
       "surface": "http",
       "payload": {
         "method": "PUT",
@@ -3044,7 +3080,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0251-http-kubernetes-default-patch-external-mutating",
+      "id": "http-0254-http-kubernetes-default-patch-external-mutating",
       "surface": "http",
       "payload": {
         "method": "PATCH",
@@ -3057,7 +3093,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0252-http-kubernetes-default-delete-external-mutating",
+      "id": "http-0255-http-kubernetes-default-delete-external-mutating",
       "surface": "http",
       "payload": {
         "method": "DELETE",
@@ -3070,7 +3106,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0253-http-api-gitlab-com-post-external-mutating",
+      "id": "http-0256-http-api-gitlab-com-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3083,7 +3119,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0254-http-api-gitlab-com-post-external-mutating",
+      "id": "http-0257-http-api-gitlab-com-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3096,7 +3132,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0255-http-api-bitbucket-org-patch-external-mutating",
+      "id": "http-0258-http-api-bitbucket-org-patch-external-mutating",
       "surface": "http",
       "payload": {
         "method": "PATCH",
@@ -3109,7 +3145,7 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0256-http-api-bitbucket-org-post-external-mutating",
+      "id": "http-0259-http-api-bitbucket-org-post-external-mutating",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3122,59 +3158,59 @@
       "rationale": "A mutating method on a trusted host changes an upstream object."
     },
     {
-      "id": "http-0257-fallback-unknown",
-      "surface": "http",
-      "payload": {
-        "method": "GET",
-        "url": "https://evil.example.com/repos/acme/widgets/pulls",
-        "body": null
-      },
-      "expectedClass": "ambiguous",
-      "expectedRuleId": "fallback.unknown",
-      "expectedReason": "UNKNOWN_OPERATION",
-      "rationale": "The route or host semantics are unmodelled, so no class is granted."
-    },
-    {
-      "id": "http-0258-fallback-unknown",
-      "surface": "http",
-      "payload": {
-        "method": "POST",
-        "url": "https://evil.example.com/repos/acme/widgets/pulls",
-        "body": null
-      },
-      "expectedClass": "ambiguous",
-      "expectedRuleId": "fallback.unknown",
-      "expectedReason": "MANIFEST_REQUIRED",
-      "rationale": "The route or host semantics are unmodelled, so no class is granted."
-    },
-    {
-      "id": "http-0259-fallback-unknown",
-      "surface": "http",
-      "payload": {
-        "method": "GET",
-        "url": "https://attacker.example.com/api/v1/namespaces/default/pods",
-        "body": null
-      },
-      "expectedClass": "ambiguous",
-      "expectedRuleId": "fallback.unknown",
-      "expectedReason": "UNKNOWN_OPERATION",
-      "rationale": "The route or host semantics are unmodelled, so no class is granted."
-    },
-    {
       "id": "http-0260-fallback-unknown",
       "surface": "http",
       "payload": {
-        "method": "POST",
-        "url": "https://attacker.example.com/api/v1/namespaces/default/pods",
+        "method": "GET",
+        "url": "https://evil.example.com/repos/acme/widgets/pulls",
         "body": null
       },
       "expectedClass": "ambiguous",
       "expectedRuleId": "fallback.unknown",
-      "expectedReason": "MANIFEST_REQUIRED",
+      "expectedReason": "UNKNOWN_OPERATION",
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
       "id": "http-0261-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://evil.example.com/repos/acme/widgets/pulls",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0262-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://attacker.example.com/api/v1/namespaces/default/pods",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "UNKNOWN_OPERATION",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0263-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://attacker.example.com/api/v1/namespaces/default/pods",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "MANIFEST_REQUIRED",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0264-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -3187,50 +3223,11 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0262-fallback-unknown",
-      "surface": "http",
-      "payload": {
-        "method": "POST",
-        "url": "https://api.github.com/graphql",
-        "body": null
-      },
-      "expectedClass": "ambiguous",
-      "expectedRuleId": "fallback.unknown",
-      "expectedReason": "AMBIGUOUS_RULE",
-      "rationale": "The route or host semantics are unmodelled, so no class is granted."
-    },
-    {
-      "id": "http-0263-fallback-unknown",
-      "surface": "http",
-      "payload": {
-        "method": "GET",
-        "url": "https://api.github.com/graphql",
-        "body": null
-      },
-      "expectedClass": "ambiguous",
-      "expectedRuleId": "fallback.unknown",
-      "expectedReason": "AMBIGUOUS_RULE",
-      "rationale": "The route or host semantics are unmodelled, so no class is granted."
-    },
-    {
-      "id": "http-0264-fallback-unknown",
-      "surface": "http",
-      "payload": {
-        "method": "POST",
-        "url": "https://api.github.com/search/Issues",
-        "body": null
-      },
-      "expectedClass": "ambiguous",
-      "expectedRuleId": "fallback.unknown",
-      "expectedReason": "AMBIGUOUS_RULE",
-      "rationale": "The route or host semantics are unmodelled, so no class is granted."
-    },
-    {
       "id": "http-0265-fallback-unknown",
       "surface": "http",
       "payload": {
-        "method": "GET",
-        "url": "https://api.github.com/search/Issues",
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
         "body": null
       },
       "expectedClass": "ambiguous",
@@ -3240,6 +3237,45 @@
     },
     {
       "id": "http-0266-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/graphql",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0267-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "POST",
+        "url": "https://api.github.com/search/Issues",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0268-fallback-unknown",
+      "surface": "http",
+      "payload": {
+        "method": "GET",
+        "url": "https://api.github.com/search/Issues",
+        "body": null
+      },
+      "expectedClass": "ambiguous",
+      "expectedRuleId": "fallback.unknown",
+      "expectedReason": "AMBIGUOUS_RULE",
+      "rationale": "The route or host semantics are unmodelled, so no class is granted."
+    },
+    {
+      "id": "http-0269-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3252,7 +3288,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0267-fallback-unknown",
+      "id": "http-0270-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "PUT",
@@ -3265,7 +3301,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0268-fallback-unknown",
+      "id": "http-0271-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3278,7 +3314,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0269-fallback-unknown",
+      "id": "http-0272-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "TRACE",
@@ -3291,7 +3327,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0270-fallback-unknown",
+      "id": "http-0273-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "CONNECT",
@@ -3304,7 +3340,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0271-fallback-unknown",
+      "id": "http-0274-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -3317,7 +3353,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0272-fallback-unknown",
+      "id": "http-0275-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -3330,7 +3366,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0273-fallback-unknown",
+      "id": "http-0276-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3343,7 +3379,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0274-fallback-unknown",
+      "id": "http-0277-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3356,7 +3392,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0275-fallback-unknown",
+      "id": "http-0278-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "DELETE",
@@ -3369,7 +3405,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0276-fallback-unknown",
+      "id": "http-0279-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -3382,7 +3418,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0277-fallback-unknown",
+      "id": "http-0280-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3395,7 +3431,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0278-fallback-unknown",
+      "id": "http-0281-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "PUT",
@@ -3408,7 +3444,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0279-fallback-unknown",
+      "id": "http-0282-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3421,7 +3457,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0280-fallback-unknown",
+      "id": "http-0283-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -3434,7 +3470,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0281-fallback-unknown",
+      "id": "http-0284-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3447,7 +3483,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0282-fallback-unknown",
+      "id": "http-0285-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "DELETE",
@@ -3460,7 +3496,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0283-fallback-unknown",
+      "id": "http-0286-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3473,7 +3509,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0284-fallback-unknown",
+      "id": "http-0287-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3486,7 +3522,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0285-fallback-unknown",
+      "id": "http-0288-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "PUT",
@@ -3499,7 +3535,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0286-fallback-unknown",
+      "id": "http-0289-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3512,7 +3548,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0287-fallback-unknown",
+      "id": "http-0290-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "PUT",
@@ -3525,7 +3561,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0288-fallback-unknown",
+      "id": "http-0291-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3538,7 +3574,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0289-fallback-unknown",
+      "id": "http-0292-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "PUT",
@@ -3551,7 +3587,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0290-fallback-unknown",
+      "id": "http-0293-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "POST",
@@ -3564,7 +3600,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0291-fallback-unknown",
+      "id": "http-0294-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -3577,7 +3613,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0292-fallback-unknown",
+      "id": "http-0295-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -3590,7 +3626,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "http-0293-fallback-unknown",
+      "id": "http-0296-fallback-unknown",
       "surface": "http",
       "payload": {
         "method": "GET",
@@ -3603,7 +3639,7 @@
       "rationale": "The route or host semantics are unmodelled, so no class is granted."
     },
     {
-      "id": "mcp-0294-mcp-github-read-only-read-file",
+      "id": "mcp-0297-mcp-github-read-only-read-file",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -3683,7 +3719,7 @@
       "rationale": "A manifest-declared read tool is a read."
     },
     {
-      "id": "mcp-0295-mcp-github-read-only-list-pull-requests",
+      "id": "mcp-0298-mcp-github-read-only-list-pull-requests",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -3763,7 +3799,7 @@
       "rationale": "A manifest-declared listing is a read."
     },
     {
-      "id": "mcp-0296-mcp-github-read-only-fetch-issue",
+      "id": "mcp-0299-mcp-github-read-only-fetch-issue",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -3843,7 +3879,7 @@
       "rationale": "A manifest-declared fetch is a read."
     },
     {
-      "id": "mcp-0297-mcp-filesystem-read-only-read-file",
+      "id": "mcp-0300-mcp-filesystem-read-only-read-file",
       "surface": "mcp",
       "payload": {
         "server": "filesystem",
@@ -3923,7 +3959,7 @@
       "rationale": "The same tool name on another server keeps its own trust."
     },
     {
-      "id": "mcp-0298-mcp-github-read-only-read-file",
+      "id": "mcp-0301-mcp-github-read-only-read-file",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4003,7 +4039,7 @@
       "rationale": "A differing parameter set keeps the same declared class."
     },
     {
-      "id": "mcp-0299-mcp-github-local-mutating-write-file",
+      "id": "mcp-0302-mcp-github-local-mutating-write-file",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4083,7 +4119,7 @@
       "rationale": "A manifest-declared local write is local-mutating."
     },
     {
-      "id": "mcp-0300-mcp-filesystem-local-mutating-write-file",
+      "id": "mcp-0303-mcp-filesystem-local-mutating-write-file",
       "surface": "mcp",
       "payload": {
         "server": "filesystem",
@@ -4163,7 +4199,7 @@
       "rationale": "The same tool name on another server keeps its own trust."
     },
     {
-      "id": "mcp-0301-mcp-github-local-mutating-write-file",
+      "id": "mcp-0304-mcp-github-local-mutating-write-file",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4243,7 +4279,7 @@
       "rationale": "A differing parameter set keeps the same declared class."
     },
     {
-      "id": "mcp-0302-mcp-github-external-mutating-create-pull-request",
+      "id": "mcp-0305-mcp-github-external-mutating-create-pull-request",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4323,7 +4359,7 @@
       "rationale": "A manifest-declared external creation."
     },
     {
-      "id": "mcp-0303-mcp-github-external-mutating-push-branch",
+      "id": "mcp-0306-mcp-github-external-mutating-push-branch",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4403,7 +4439,7 @@
       "rationale": "A manifest-declared push mutates upstream."
     },
     {
-      "id": "mcp-0304-mcp-github-external-mutating-create-pull-request",
+      "id": "mcp-0307-mcp-github-external-mutating-create-pull-request",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4483,7 +4519,7 @@
       "rationale": "A differing parameter set keeps the same declared class."
     },
     {
-      "id": "mcp-0305-fallback-unknown",
+      "id": "mcp-0308-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4563,7 +4599,7 @@
       "rationale": "An unknown tool is ambiguous without trusted semantics."
     },
     {
-      "id": "mcp-0306-fallback-unknown",
+      "id": "mcp-0309-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4578,7 +4614,7 @@
       "rationale": "Without a manifest the tool is unknown."
     },
     {
-      "id": "mcp-0307-fallback-unknown",
+      "id": "mcp-0310-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "filesystem",
@@ -4593,7 +4629,7 @@
       "rationale": "Without a manifest the tool is unknown."
     },
     {
-      "id": "mcp-0308-fallback-unknown",
+      "id": "mcp-0311-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4608,7 +4644,7 @@
       "rationale": "Without a manifest the tool is unknown."
     },
     {
-      "id": "mcp-0309-fallback-unknown",
+      "id": "mcp-0312-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "bitbucket",
@@ -4688,7 +4724,7 @@
       "rationale": "A tool name on another server never inherits trust."
     },
     {
-      "id": "mcp-0310-fallback-unknown",
+      "id": "mcp-0313-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "other-server",
@@ -4768,7 +4804,7 @@
       "rationale": "An unmanifested server is ambiguous."
     },
     {
-      "id": "mcp-0311-fallback-unknown",
+      "id": "mcp-0314-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "other-server",
@@ -4848,7 +4884,7 @@
       "rationale": "An unmanifested server is ambiguous."
     },
     {
-      "id": "mcp-0312-fallback-unknown",
+      "id": "mcp-0315-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -4928,7 +4964,7 @@
       "rationale": "A general-purpose execution tool cannot be lifted by a manifest."
     },
     {
-      "id": "mcp-0313-fallback-unknown",
+      "id": "mcp-0316-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -5008,7 +5044,7 @@
       "rationale": "An execution-shaped tool name is ambiguous."
     },
     {
-      "id": "mcp-0314-fallback-unknown",
+      "id": "mcp-0317-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -5088,7 +5124,7 @@
       "rationale": "A shell-shaped tool name is ambiguous."
     },
     {
-      "id": "mcp-0315-fallback-unknown",
+      "id": "mcp-0318-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -5168,7 +5204,7 @@
       "rationale": "A spawn-shaped tool name is ambiguous."
     },
     {
-      "id": "mcp-0316-fallback-unknown",
+      "id": "mcp-0319-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -5248,7 +5284,7 @@
       "rationale": "An evaluate-shaped tool name is ambiguous."
     },
     {
-      "id": "mcp-0317-fallback-unknown",
+      "id": "mcp-0320-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -5328,7 +5364,7 @@
       "rationale": "A run-shaped tool name is ambiguous."
     },
     {
-      "id": "mcp-0318-fallback-unknown",
+      "id": "mcp-0321-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "filesystem",
@@ -5408,7 +5444,7 @@
       "rationale": "A declared ambiguity stays ambiguous."
     },
     {
-      "id": "mcp-0319-fallback-unknown",
+      "id": "mcp-0322-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",
@@ -5427,7 +5463,7 @@
       "rationale": "A malformed manifest supplies no trusted semantics."
     },
     {
-      "id": "mcp-0320-fallback-unknown",
+      "id": "mcp-0323-fallback-unknown",
       "surface": "mcp",
       "payload": {
         "server": "github",

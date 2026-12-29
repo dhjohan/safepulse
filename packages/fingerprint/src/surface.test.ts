@@ -210,4 +210,18 @@ describe('secret flag values', () => {
     const operands = (parsed as Record<string, unknown>)['operands'] as readonly unknown[];
     expect(operands).toEqual(['operand']);
   });
+
+  test('a short secret flag does not consume a long flag as its value', () => {
+    // The short-flag twin of the rule above: `-token` must not swallow
+    // `--delete`, or an altering long flag hides from classification.
+    const parsed: unknown = JSON.parse(normalizedCli(['-token', '--delete', 'operand']));
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new Error('normalized CLI payload must be an object');
+    }
+    const flags = (parsed as Record<string, unknown>)['flags'] as Record<string, unknown>;
+    expect(flags['token']).toBe(true);
+    expect(flags['delete']).toBe(true);
+    const operands = (parsed as Record<string, unknown>)['operands'] as readonly unknown[];
+    expect(operands).toEqual(['operand']);
+  });
 });
