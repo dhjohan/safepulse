@@ -814,3 +814,216 @@ describe('rehydration audit timing', () => {
     expect(unwrap(await store.inspectIntegrity()).problems).toEqual([]);
   });
 });
+
+describe('collision blocker states name the blocking target', () => {
+  /** Drives one intent from prepared to a human-resolved ABORTED outcome. */
+  async function toAborted(
+    store: LedgerStore,
+    intentId: string,
+    times: readonly [string, string, string, string, string] = [
+      '2020-01-01T00:00:05Z',
+      '2020-01-01T00:00:10Z',
+      '2020-01-01T00:00:15Z',
+      '2020-01-01T00:00:20Z',
+      '2020-01-01T00:00:18Z',
+    ],
+  ): Promise<void> {
+    const current = unwrap(await store.getIntent({ intentId }));
+    const dispatched = unwrap(
+      await store.recordDispatchStart({
+        intentId,
+        expectedRecordVersion: current.recordVersion,
+        dispatchedAt: times[0],
+      }),
+    );
+    const unknown = unwrap(
+      await store.markUnknownOutcome({
+        intentId,
+        expectedRecordVersion: dispatched.recordVersion,
+        occurredAt: times[1],
+        cause: 'CRASH_INTERRUPTED',
+      }),
+    );
+    const escalated = unwrap(
+      await store.requestHumanResolution({
+        intentId,
+        expectedRecordVersion: unknown.recordVersion,
+        occurredAt: times[2],
+      }),
+    );
+    unwrap(
+      await store.resolveHuman({
+        intentId,
+        expectedRecordVersion: escalated.recordVersion,
+        occurredAt: times[3],
+        resolution: {
+          resolutionId: `resolution-${intentId}`,
+          operatorId: 'operator-blocker-1',
+          resolvedAt: times[4],
+          outcome: 'ABORTED',
+          justification: 'abandoned by an operator',
+          evidenceRefs: [],
+        },
+      }),
+    );
+  }
+
+  async function blockerFor(
+    store: LedgerStore,
+    naturalKey: string,
+  ): Promise<{ state: string; code: string }> {
+    const decision = unwrap(
+      await store.evaluateIntentCollision({ candidateNaturalKeys: [naturalKey] }),
+    );
+    expect(decision.allowed).toBe(false);
+    const blocker = decision.blockers[0];
+    if (blocker === undefined) {
+      throw new Error('expected one blocker');
+    }
+    return { state: blocker.state, code: blocker.code };
+  }
+
+  test('a DISPATCHED claim reports its actual state, not UNKNOWN_OUTCOME', async () => {
+    const store = await open(newPath('blocker-dispatched'));
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-blocker-d', KEY, 'target-blocker-d'),
+      }),
+    );
+    const current = unwrap(await store.getIntent({ intentId: 'intent-blocker-d' }));
+    unwrap(
+      await store.recordDispatchStart({
+        intentId: 'intent-blocker-d',
+        expectedRecordVersion: current.recordVersion,
+        dispatchedAt: '2020-01-01T00:00:05Z',
+      }),
+    );
+
+    const blocker = await blockerFor(store, KEY);
+    expect(blocker.state).toBe('DISPATCHED');
+    expect(blocker.code).toBe('E_INTENT_COLLISION_UNKNOWN_OUTCOME');
+  });
+
+  test('an UNKNOWN_OUTCOME claim reports its actual state', async () => {
+    const store = await open(newPath('blocker-unknown'));
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-blocker-u', KEY, 'target-blocker-u'),
+      }),
+    );
+    const current = unwrap(await store.getIntent({ intentId: 'intent-blocker-u' }));
+    const dispatched = unwrap(
+      await store.recordDispatchStart({
+        intentId: 'intent-blocker-u',
+        expectedRecordVersion: current.recordVersion,
+        dispatchedAt: '2020-01-01T00:00:05Z',
+      }),
+    );
+    unwrap(
+      await store.markUnknownOutcome({
+        intentId: 'intent-blocker-u',
+        expectedRecordVersion: dispatched.recordVersion,
+        occurredAt: '2020-01-01T00:00:10Z',
+        cause: 'CRASH_INTERRUPTED',
+      }),
+    );
+
+    const blocker = await blockerFor(store, KEY);
+    expect(blocker.state).toBe('UNKNOWN_OUTCOME');
+    expect(blocker.code).toBe('E_INTENT_COLLISION_UNKNOWN_OUTCOME');
+  });
+
+  test('a NEEDS_HUMAN_RESOLUTION claim reports its actual state', async () => {
+    const store = await open(newPath('blocker-h'));
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-blocker-h', KEY, 'target-blocker-h'),
+      }),
+    );
+    const current = unwrap(await store.getIntent({ intentId: 'intent-blocker-h' }));
+    const dispatched = unwrap(
+      await store.recordDispatchStart({
+        intentId: 'intent-blocker-h',
+        expectedRecordVersion: current.recordVersion,
+        dispatchedAt: '2020-01-01T00:00:05Z',
+      }),
+    );
+    const unknown = unwrap(
+      await store.markUnknownOutcome({
+        intentId: 'intent-blocker-h',
+        expectedRecordVersion: dispatched.recordVersion,
+        occurredAt: '2020-01-01T00:00:10Z',
+        cause: 'CRASH_INTERRUPTED',
+      }),
+    );
+    unwrap(
+      await store.requestHumanResolution({
+        intentId: 'intent-blocker-h',
+        expectedRecordVersion: unknown.recordVersion,
+        occurredAt: '2020-01-01T00:00:15Z',
+      }),
+    );
+
+    const blocker = await blockerFor(store, KEY);
+    expect(blocker.state).toBe('NEEDS_HUMAN_RESOLUTION');
+    expect(blocker.code).toBe('E_INTENT_COLLISION_UNKNOWN_OUTCOME');
+  });
+
+  test('a RECONCILED_ABSENT claim reports its actual state', async () => {
+    const store = await open(newPath('blocker-absent'));
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-blocker-a', KEY, 'target-blocker-a'),
+      }),
+    );
+    await toAbsent(store, 'intent-blocker-a', ANCHOR);
+
+    const blocker = await blockerFor(store, KEY);
+    expect(blocker.state).toBe('RECONCILED_ABSENT');
+    expect(blocker.code).toBe('E_RETRY_NOT_AUTHORIZED');
+  });
+
+  test('an ABORTED claim reports its actual state, not RECONCILED_ABSENT', async () => {
+    const store = await open(newPath('blocker-aborted'));
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-blocker-z', KEY, 'target-blocker-z'),
+      }),
+    );
+    await toAborted(store, 'intent-blocker-z');
+
+    const blocker = await blockerFor(store, KEY);
+    expect(blocker.state).toBe('ABORTED');
+    expect(blocker.code).toBe('E_RETRY_NOT_AUTHORIZED');
+  });
+
+  test('a compacted absent key reports RECONCILED_ABSENT from its tombstone', async () => {
+    const store = await open(newPath('blocker-retained-absent'));
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-blocker-r', KEY, 'target-blocker-r'),
+      }),
+    );
+    await toAbsent(store, 'intent-blocker-r', ANCHOR);
+    expect(unwrap(await sweep(store)).compactedIntentIds).toEqual(['intent-blocker-r']);
+
+    const blocker = await blockerFor(store, KEY);
+    expect(blocker.state).toBe('RECONCILED_ABSENT');
+    expect(blocker.code).toBe('E_RETRY_NOT_AUTHORIZED');
+  });
+
+  test('a compacted aborted key reports ABORTED from its tombstone', async () => {
+    const store = await open(newPath('blocker-retained-aborted'));
+    unwrap(
+      await store.prepareIntent({
+        candidate: candidate('intent-blocker-t', KEY, 'target-blocker-t'),
+      }),
+    );
+    await toAborted(store, 'intent-blocker-t');
+    expect(unwrap(await sweep(store)).compactedIntentIds).toEqual(['intent-blocker-t']);
+
+    const blocker = await blockerFor(store, KEY);
+    expect(blocker.state).toBe('ABORTED');
+    expect(blocker.code).toBe('E_RETRY_NOT_AUTHORIZED');
+  });
+});

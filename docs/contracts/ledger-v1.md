@@ -266,6 +266,13 @@ claim with disposition `REQUIRES_AUTHORIZATION`. Without an operator grant the k
 stays blocked with `E_RETRY_NOT_AUTHORIZED`; with a grant covering that key, the
 constraint no longer blocks.
 
+A collision blocker names the state of the blocking target itself - its live
+`target_state` from the projection, or the tombstone's compacted `terminal_state` once
+the record is gone - so `ABORTED` and `RECONCILED_ABSENT` stay distinguishable, as do
+the unresolved states behind `E_INTENT_COLLISION_UNKNOWN_OUTCOME` (`DISPATCHED`,
+`UNKNOWN_OUTCOME`, `NEEDS_HUMAN_RESOLUTION`). The code is what enforces the block; the
+state is what distinguishes it.
+
 ### Rehydration
 
 A retry against a compacted absent or aborted original **rehydrates** it inside the
@@ -355,6 +362,11 @@ path. The rules and their reasoning are in
   whose migration outlived the lease returns the lease written at bootstrap, possibly
   already near its expiry at return time, and fails closed at the first fence rather
   than silently reacquiring from a stale read.
+- A fault in the injected clock is a bounded failure (`E_LEDGER_IO`, reason
+  `CLOCK_FAILURE`), never a synchronous throw escaping a store API. A clock fault
+  proves nothing about ownership: it fences the current operation - the transaction
+  is refused or rolled back - without latching ownership loss, so a healthy clock
+  resumes on a still-valid lease.
 - Every write transaction is fenced at start and again immediately before `COMMIT`.
 - Lease and ledger writes share one connection, so a heartbeat cannot starve behind the
   ledger's own write lock.

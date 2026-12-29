@@ -843,3 +843,142 @@ describe('renewal during a long sweep', () => {
     expect(readLease(databasePath).owner_id).toBe('owner-sweep');
   }, 60_000);
 });
+
+describe('clock faults are bounded', () => {
+  /** A clock that can be made to throw on demand; a store holds one reference for its whole life. */
+  function faultableClock(start = 1_000_000): {
+    nowMs: () => number;
+    setFault: (fault: boolean) => void;
+  } {
+    let fault = false;
+    const current = start;
+    return {
+      nowMs: (): number => {
+        if (fault) {
+          throw new Error('clock fault');
+        }
+        return current;
+      },
+      setFault: (value: boolean): void => {
+        fault = value;
+      },
+    };
+  }
+
+  test('a heartbeat with a faulting clock returns a bounded failure and does not latch ownership', async () => {
+    const databasePath = newPath('clock-heartbeat');
+    const time = faultableClock();
+    const store = unwrap(
+      openLedgerStore(
+        {
+          databasePath,
+          ownership: {
+            ownerId: 'owner-clock',
+            ttlMs: 15_000,
+            heartbeatIntervalMs: 5_000,
+            nowMs: time.nowMs,
+          },
+        },
+        BASE,
+      ),
+    );
+    stores.push(store);
+    unwrap(await store.runRecovery({ recoveredAt: BASE }));
+
+    time.setFault(true);
+    const heartbeat = await store.heartbeat();
+    expect(heartbeat.ok).toBe(false);
+    if (!heartbeat.ok) {
+      expect(heartbeat.error.code).toBe('E_LEDGER_IO');
+      expect(heartbeat.error.details['reason']).toBe('CLOCK_FAILURE');
+    }
+
+    // A clock fault proves nothing about ownership: it fences this renewal only.
+    // A healthy clock can still renew a live lease.
+    time.setFault(false);
+    expect(code(await store.heartbeat())).toBe('OK');
+    expect(readLease(databasePath).owner_id).toBe('owner-clock');
+  }, 30_000);
+
+  test('a write with a faulting clock is refused bounded and leaves the store usable', async () => {
+    const databasePath = newPath('clock-transaction');
+    const time = faultableClock();
+    const store = unwrap(
+      openLedgerStore(
+        {
+          databasePath,
+          ownership: {
+            ownerId: 'owner-clock-tx',
+            ttlMs: 15_000,
+            heartbeatIntervalMs: 5_000,
+            nowMs: time.nowMs,
+          },
+        },
+        BASE,
+      ),
+    );
+    stores.push(store);
+    unwrap(await store.runRecovery({ recoveredAt: BASE }));
+
+    time.setFault(true);
+    const refused = await store.prepareIntent({ candidate: candidate('intent-clock-fault') });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.error.code).toBe('E_LEDGER_IO');
+      expect(refused.error.details['reason']).toBe('CLOCK_FAILURE');
+    }
+    expect(code(await store.getIntent({ intentId: 'intent-clock-fault' }))).toBe(
+      'E_LEDGER_NOT_FOUND',
+    );
+
+    // The fault fenced this operation without latching ownership loss: with a
+    // healthy clock the same store writes again.
+    time.setFault(false);
+    expect(
+      unwrap(await store.prepareIntent({ candidate: candidate('intent-clock-ok') })).recordVersion,
+    ).toBe(1);
+  }, 30_000);
+
+  test('an open with a faulting clock returns a bounded failure', () => {
+    const databasePath = newPath('clock-open');
+    const time = faultableClock();
+    time.setFault(true);
+    const opened = openLedgerStore(
+      {
+        databasePath,
+        ownership: {
+          ownerId: 'owner-clock-open',
+          ttlMs: 15_000,
+          heartbeatIntervalMs: 5_000,
+          nowMs: time.nowMs,
+        },
+      },
+      BASE,
+    );
+    expect(opened.ok).toBe(false);
+    if (!opened.ok) {
+      expect(opened.error.code).toBe('E_LEDGER_IO');
+      expect(opened.error.details['reason']).toBe('CLOCK_FAILURE');
+    }
+  }, 30_000);
+
+  test('a member open with a faulting clock returns a bounded failure', async () => {
+    const databasePath = newPath('clock-member');
+    const time = clock();
+    const owner = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-clock-member', time) }, BASE),
+    );
+    stores.push(owner);
+    unwrap(await owner.runRecovery({ recoveredAt: BASE }));
+    const descriptor = unwrap(await owner.describeMember());
+
+    const faulting = faultableClock();
+    faulting.setFault(true);
+    const member = openMemberLedgerStore(descriptor, { nowMs: faulting.nowMs });
+    expect(member.ok).toBe(false);
+    if (!member.ok) {
+      expect(member.error.code).toBe('E_LEDGER_IO');
+      expect(member.error.details['reason']).toBe('CLOCK_FAILURE');
+    }
+  }, 30_000);
+});

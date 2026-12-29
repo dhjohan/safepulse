@@ -361,11 +361,12 @@ describe('agent command success paths', () => {
       await fx.agent.evaluateIntentCollision({ candidateNaturalKeys: [keyFor('0010')] }),
     );
     expect(blocked.allowed).toBe(false);
-    // An UNRESOLVED claim blocks as an unknown outcome, whatever the record state.
+    // An UNRESOLVED claim blocks with the state of the target it shadows: a prepared
+    // record blocked a candidate as prepared, not as an unknown outcome.
     expect(blocked.blockers[0]).toMatchObject({
       naturalKey: keyFor('0010'),
       intentId: 'intent-cp-0010',
-      state: 'UNKNOWN_OUTCOME',
+      state: 'INTENT_PREPARED',
       code: 'E_INTENT_COLLISION_UNKNOWN_OUTCOME',
     });
   });
