@@ -981,4 +981,66 @@ describe('clock faults are bounded', () => {
       expect(member.error.details['reason']).toBe('CLOCK_FAILURE');
     }
   }, 30_000);
+
+  /**
+   * A clock that starts counting once armed and faults after `faultAfter` reads.
+   * Inside a sweep transaction the start fence is the first clock read, so
+   * arming with `faultAfter` 1 leaves the fence healthy and faults the very next
+   * read: the sweep's renewal deadline.
+   */
+  function armedClock(faultAfter: number): {
+    nowMs: () => number;
+    arm: () => void;
+  } {
+    let armed = false;
+    let calls = 0;
+    return {
+      nowMs: (): number => {
+        if (armed) {
+          calls += 1;
+          if (calls > faultAfter) {
+            throw new Error('clock fault');
+          }
+        }
+        return 1_000_000;
+      },
+      arm: (): void => {
+        armed = true;
+        calls = 0;
+      },
+    };
+  }
+
+  test('a faulting clock on the recovery renewal deadline is bounded', async () => {
+    const databasePath = newPath('clock-recovery-deadline');
+    const time = armedClock(1);
+    const store = unwrap(
+      openLedgerStore(
+        {
+          databasePath,
+          ownership: {
+            ownerId: 'owner-clock-recovery',
+            ttlMs: 15_000,
+            heartbeatIntervalMs: 5_000,
+            nowMs: time.nowMs,
+          },
+        },
+        BASE,
+      ),
+    );
+    stores.push(store);
+    // A healthy recovery first establishes the recovery gate.
+    unwrap(await store.runRecovery({ recoveredAt: BASE }));
+
+    // Arm the fault, then recover again: the start fence reads the clock once
+    // (healthy), then the sweep's renewal-deadline read faults. The fault must
+    // surface as a bounded CLOCK_FAILURE, not a generic IO error.
+    time.arm();
+    const recovered = await store.runRecovery({ recoveredAt: BASE });
+    expect(recovered.ok).toBe(false);
+    if (!recovered.ok) {
+      expect(recovered.error.code).toBe('E_LEDGER_IO');
+      expect(recovered.error.details['reason']).toBe('CLOCK_FAILURE');
+    }
+  }, 30_000);
 });
