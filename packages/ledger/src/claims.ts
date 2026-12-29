@@ -17,13 +17,14 @@ import type { NaturalKeyClaimDisposition } from './constants.js';
 /**
  * Disposition retained for a target in the given state.
  *
- * Note the deliberate `UNKNOWN_OUTCOME` and `NEEDS_HUMAN_RESOLUTION` rows. The
- * intent contract (`docs/contracts/intent-v1.md`) states that a valid operator
- * authorization *can* cover unknown and human-resolution targets. This package
- * currently retains those keys as `UNRESOLVED`, which blocks every candidate
- * including an authorized one. That divergence is frozen here, asserted by
- * `claims.test.ts`, and tracked in `docs/deferred-findings.md` until the
- * collision semantics are decided once rather than in two places.
+ * The `UNKNOWN_OUTCOME` and `NEEDS_HUMAN_RESOLUTION` rows retain `UNRESOLVED`,
+ * which blocks every candidate including an authorized one: an unknown outcome
+ * is never retryable on a grant alone, because retrying a mutation of unknown
+ * outcome risks executing it twice. The operator path is reconciliation first -
+ * to `RECONCILED_ABSENT` (proven absence, which an authorization can then cover)
+ * or `RECONCILED_COMMIT` (already committed) - and an authorized retry only
+ * after that. This matches `docs/contracts/intent-v1.md` and the schema's
+ * `evaluateIntentCollision` authority (D-1 closed).
  */
 export function claimDispositionFor(state: IntentState): NaturalKeyClaimDisposition | null {
   switch (state) {

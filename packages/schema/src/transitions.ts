@@ -267,9 +267,12 @@ function collisionFailure(target: Target, blocker: SchemaErrorCode): DomainResul
 
 /**
  * Decides whether candidate natural keys collide with existing target outcomes.
- * Committed targets always block. Other unresolved or administratively ended
- * targets require a valid operator authorization before a superseding intent
- * may proceed; abortion alone never proves absence.
+ * Committed targets always block. An unknown-outcome or human-resolution target
+ * also always blocks: retrying a mutation of unknown outcome risks executing it
+ * twice, so no authorization may cover it - the operator must reconcile first.
+ * Only administratively ended targets (a proven absence or an abortion) may
+ * proceed under a valid operator authorization; abortion alone never proves
+ * absence.
  */
 export function evaluateIntentCollision(
   existing: IntentRecord,
@@ -310,6 +313,18 @@ export function evaluateIntentCollision(
       return grant;
     }
     for (const target of blocked) {
+      // Fail-closed collision semantics (D-1): an unknown outcome or a pending
+      // human resolution is never retryable on a grant alone, because retrying a
+      // mutation of unknown outcome risks executing it twice. The operator must
+      // reconcile first - to a proven absence (which an authorization can then
+      // cover) or a proven commit - so a grant naming these targets cannot cover
+      // them, however valid it is otherwise.
+      if (
+        target.targetState === 'UNKNOWN_OUTCOME' ||
+        target.targetState === 'NEEDS_HUMAN_RESOLUTION'
+      ) {
+        return collisionFailure(target, 'E_INTENT_COLLISION_UNKNOWN_OUTCOME');
+      }
       if (!grant.value.authorizedTargetNaturalKeys.includes(target.naturalKey)) {
         return collisionFailure(target, 'E_RETRY_NOT_AUTHORIZED');
       }

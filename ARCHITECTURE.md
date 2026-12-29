@@ -542,7 +542,7 @@ Treat these as guarded; changing any requires a new contract/ADR and coordinated
   stay narrowly scoped. Never commit credentials, auth headers, cookies, or runtime
   databases (`*.db`, `*.sqlite*`, `.safepulse/`).
 - **Legacy / known-vestigial code** — `@safepulse/core` is vestigial (D-6): do not build
-  new features on it. Open deferred findings D-1–D-4, D-6, D-8, D-12 are tracked in
+  new features on it. Open deferred findings D-2–D-4, D-6, D-8, D-12 are tracked in
   `docs/deferred-findings.md`; do not delete or move them to Closed without addressing them.
 - **Branching and history** — never commit directly to `main`, force-push, amend/rebase
   pushed shared commits, or commit scratchpads / local machine paths / runtime databases.
