@@ -47,6 +47,7 @@ export {
 } from './node-ipc-endpoints.js';
 export {
   DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION,
+  DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS,
   createDaemonIpcListenerSet,
   serveDaemonIpcConnection,
   type DaemonIpcCleanupOps,

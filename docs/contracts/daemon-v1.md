@@ -400,6 +400,13 @@ bounded `id: "handshake"` failure frame carrying `E_DAEMON_PROTOCOL`, then close
 connections therefore cannot occupy connection slots indefinitely. The deadline is cleared
 once the handshake is authenticated and by any session failure.
 
+Writing a session-failure frame and closing the socket is bounded by
+`DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS` (5 seconds by default). If the socket has not drained
+or closed when that bound expires, the server unparks any drain waiters and destroys the
+socket, so a stalled or half-open peer cannot pin a connection slot or an in-flight frame
+slot. The flush bound applies to every session failure - handshake, framing, protocol, and
+handler-requested `failSession` alike.
+
 The listener, not the request, determines authority.
 
 ### Framing
