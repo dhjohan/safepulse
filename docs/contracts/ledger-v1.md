@@ -87,6 +87,8 @@ Two ports, deliberately separate.
 | `evaluateIntentCollision` | Ask whether candidate keys are blocked.                   |
 | `listClaims`              | Read the claims held for one intent.                      |
 
+`prepareIntent` persists only the canonical fresh-prepare shape. The candidate must already carry `stateReason` `DISPATCH_REQUESTED` with no detail, `dispatch` null, every target in `INTENT_PREPARED`, `updatedAt` equal to `createdAt`, and null or empty `supersedesIntentId`, `supersededByIntentId`, `retryAuthorization`, `evidence`, and `resolution`. A candidate carrying supersession, retry-authorization, or reconciliation metadata is rejected with `E_SCHEMA_VALIDATION` and writes nothing. That metadata enters a record only through its own operations — `createSupersedingIntent` for supersession and retry authorization, the reconciliation transitions for evidence — so an agent cannot forge an authorization, a supersession link, or an evidence trail through a prepared candidate.
+
 ### `OperatorLedgerPort`
 
 | Operation                    | Purpose                                               |

@@ -1203,6 +1203,35 @@ class SqliteLedgerCore {
         );
       }
 
+      // A fresh prepare is the initial shape only. Supersession, retry
+      // authorization, and reconciliation metadata enter a record through
+      // their own operations (`createSupersedingIntent`, the evidence
+      // transitions); accepting them here would let a prepared candidate
+      // forge an authorization, a supersession link, or an evidence trail it
+      // never earned. The superseding path builds its own record and never
+      // routes through this method, so enforcing the canonical shape here
+      // cannot touch legitimate supersession.
+      const canonicalFreshPrepare =
+        record.supersedesIntentId === null &&
+        record.supersededByIntentId === null &&
+        record.retryAuthorization === null &&
+        record.evidence.length === 0 &&
+        record.resolution.length === 0 &&
+        record.stateReason.code === 'DISPATCH_REQUESTED' &&
+        record.stateReason.detail === null &&
+        record.updatedAt === record.createdAt;
+      if (!canonicalFreshPrepare) {
+        return failure(
+          createLedgerError({
+            code: 'E_SCHEMA_VALIDATION',
+            message:
+              'a freshly prepared intent cannot carry supersession, retry authorization, or reconciliation metadata',
+            details: { reason: 'non-canonical-prepared-record' },
+            agentActions: ['amend-intent'],
+          }),
+        );
+      }
+
       const retired = this.assertIdentityUnused(record.intentId);
       if (retired !== null) {
         return failure(retired);

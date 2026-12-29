@@ -229,6 +229,49 @@ describe('opening and preparing', () => {
     );
   });
 
+  test('a candidate carrying non-canonical prepare metadata is rejected', async () => {
+    const store = await openStore();
+    const base = buildIntent({ intentId: 'intent-ledger-0010', naturalKey: KEY });
+    // Every candidate below parses as a valid intent record on its own; the
+    // ledger refuses them because a fresh prepare is the initial shape only.
+    // Supersession, retry authorization, and reconciliation metadata enter a
+    // record through their own operations, never through prepareIntent.
+    const forged: readonly IntentRecord[] = [
+      { ...base, supersededByIntentId: 'intent-ledger-0002' },
+      {
+        ...base,
+        supersedesIntentId: 'intent-ledger-0001',
+        retryAuthorization: {
+          ...retryGrant('intent-ledger-0001', [KEY]),
+          supersedingIntentId: base.intentId,
+        },
+      },
+      { ...base, evidence: [absenceEvidence({ probedAt: created })] },
+      {
+        ...base,
+        resolution: [
+          {
+            resolutionId: 'resolution-forged-01',
+            operatorId: 'operator-oncall-1',
+            resolvedAt: created,
+            outcome: 'ABORTED',
+            justification: null,
+            evidenceRefs: [],
+          },
+        ],
+      },
+      { ...base, stateReason: { code: 'RETRY_AUTHORIZED_BY_OPERATOR', detail: null } },
+      { ...base, stateReason: { code: 'DISPATCH_REQUESTED', detail: 'not-canonical' } },
+      { ...base, updatedAt: '2026-02-01T10:00:01Z' },
+    ];
+    for (const candidate of forged) {
+      expect(unwrapCode(await store.prepareIntent({ candidate }))).toBe('E_SCHEMA_VALIDATION');
+    }
+    expect(unwrapCode(await store.getIntent({ intentId: base.intentId }))).toBe(
+      'E_LEDGER_NOT_FOUND',
+    );
+  });
+
   test('re-preparing the identical record is an idempotent no-op', async () => {
     const store = await openStore();
     const candidate = buildIntent({ intentId: 'intent-ledger-0003', naturalKey: KEY });
