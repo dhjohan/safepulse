@@ -775,6 +775,9 @@ describe('IPC handshake and framing enforcement', () => {
       ['probeTimeoutMs', 0],
       ['failureFlushTimeoutMs', 0],
       ['failureFlushTimeoutMs', -1],
+      ['responseFlushTimeoutMs', 0],
+      ['responseFlushTimeoutMs', -1],
+      ['responseFlushTimeoutMs', 2.5],
     ] as const) {
       const rejected = createDaemonIpcListenerSet({
         instance: `test-${randomBytes(4).toString('hex')}`,

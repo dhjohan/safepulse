@@ -48,6 +48,7 @@ export {
 export {
   DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION,
   DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS,
+  DAEMON_IPC_RESPONSE_FLUSH_TIMEOUT_MS,
   createDaemonIpcListenerSet,
   serveDaemonIpcConnection,
   type DaemonIpcCleanupOps,

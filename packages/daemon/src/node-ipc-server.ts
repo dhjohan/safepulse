@@ -43,6 +43,9 @@ export const DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION = 16;
 /** Default maximum wait for a failure frame to flush and close before forcing destroy. */
 export const DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS = 5_000;
 
+/** Default maximum wait for a normal response frame to drain before forcing destroy. */
+export const DAEMON_IPC_RESPONSE_FLUSH_TIMEOUT_MS = 5_000;
+
 function transportFailure(
   code: DaemonError['code'],
   message: string,
@@ -110,6 +113,8 @@ export interface DaemonIpcConnectionOptions {
   readonly handshakeTimeoutMs?: number;
   /** Maximum wait for a failure frame to flush and close before forcing destroy. */
   readonly failureFlushTimeoutMs?: number;
+  /** Maximum wait for a normal response frame to drain before forcing destroy. */
+  readonly responseFlushTimeoutMs?: number;
   /** Test seam: timer scheduler for the handshake deadline. */
   readonly scheduler?: DaemonIpcTimerScheduler;
 }
@@ -183,6 +188,14 @@ export function serveDaemonIpcConnection(
     options.failureFlushTimeoutMs > 0
       ? options.failureFlushTimeoutMs
       : DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS;
+  // An invalid direct-use value falls back to the contract limit, exactly as
+  // the failure flush bound does; the listener set rejects invalid values.
+  const responseFlushTimeoutMs =
+    options.responseFlushTimeoutMs !== undefined &&
+    Number.isSafeInteger(options.responseFlushTimeoutMs) &&
+    options.responseFlushTimeoutMs > 0
+      ? options.responseFlushTimeoutMs
+      : DAEMON_IPC_RESPONSE_FLUSH_TIMEOUT_MS;
   let failFlushTimer: unknown = null;
   const clearFailFlushTimer = (): void => {
     if (failFlushTimer !== null) {
@@ -228,7 +241,25 @@ export function serveDaemonIpcConnection(
       return true;
     }
     await new Promise<void>((resolveDrain) => {
-      drainWaiters.add(resolveDrain);
+      if (closing) {
+        // A session failure owns the bounded teardown: its flush timer
+        // already unparks every waiter, so arming a second bound here would
+        // double-count the same stall.
+        drainWaiters.add(resolveDrain);
+        return;
+      }
+      // A backpressured normal write must not park forever: a half-open peer
+      // that never reads and never closes would pin this in-flight frame
+      // slot. On expiry, unpin every waiter and destroy the socket, exactly
+      // as the failure flush bound does.
+      const timer = scheduler.setTimeout(() => {
+        flushDrainWaiters();
+        socket.destroy();
+      }, responseFlushTimeoutMs);
+      drainWaiters.add(() => {
+        scheduler.clearTimeout(timer);
+        resolveDrain();
+      });
     });
     return !socket.destroyed;
   };
@@ -556,6 +587,8 @@ export interface DaemonIpcListenerSetOptions {
   readonly handshakeTimeoutMs?: number;
   /** Maximum wait for a failure frame to flush and close before forcing destroy. */
   readonly failureFlushTimeoutMs?: number;
+  /** Maximum wait for a normal response frame to drain before forcing destroy. */
+  readonly responseFlushTimeoutMs?: number;
   /** Test seam: replaces the socket factory used while probing endpoints. */
   readonly probeConnect?: (path: string) => Socket;
   /** Test seam: replaces the filesystem operations used during teardown. */
@@ -666,6 +699,7 @@ export function createDaemonIpcListenerSet(
     ['maxPendingFramesPerConnection', options.maxPendingFramesPerConnection],
     ['probeTimeoutMs', options.probeTimeoutMs],
     ['failureFlushTimeoutMs', options.failureFlushTimeoutMs],
+    ['responseFlushTimeoutMs', options.responseFlushTimeoutMs],
   ];
   for (const [field, value] of numericOptions) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
@@ -898,6 +932,9 @@ export function createDaemonIpcListenerSet(
           ...(options.failureFlushTimeoutMs === undefined
             ? {}
             : { failureFlushTimeoutMs: options.failureFlushTimeoutMs }),
+          ...(options.responseFlushTimeoutMs === undefined
+            ? {}
+            : { responseFlushTimeoutMs: options.responseFlushTimeoutMs }),
           ...(options.scheduler === undefined ? {} : { scheduler: options.scheduler }),
         });
         sessions.add(session);
