@@ -832,6 +832,25 @@ mcp('github', 'spawn', AMBIGUOUS, 'A spawn-shaped tool name is ambiguous.', mani
 mcp('github', 'evaluate', AMBIGUOUS, 'An evaluate-shaped tool name is ambiguous.', manifest);
 mcp('github', 'run', AMBIGUOUS, 'A run-shaped tool name is ambiguous.', manifest);
 mcp('filesystem', 'review_change', AMBIGUOUS, 'A declared ambiguity stays ambiguous.', manifest);
+mcp(
+  'github',
+  'list_pull_requests',
+  AMBIGUOUS,
+  'A malformed manifest supplies no trusted semantics.',
+  { version: 2, tools: [] },
+);
+mcp('github', 'read_file', AMBIGUOUS, 'Conflicting duplicate manifest entries grant no class.', {
+  version: 1,
+  tools: [
+    { server: 'github', toolName: 'read_file', mutationClass: READ_ONLY, ruleId: 'manifest' },
+    {
+      server: 'github',
+      toolName: 'read_file',
+      mutationClass: EXTERNAL_MUTATING,
+      ruleId: 'manifest',
+    },
+  ],
+});
 
 const document = {
   schemaVersion: 1,

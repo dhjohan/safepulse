@@ -672,16 +672,66 @@ function mcpShape(normalized: unknown): McpShape | null {
   return { server, toolName };
 }
 
+/**
+ * Runtime shape check for a caller-supplied manifest. The manifest arrives
+ * through a public API typed as `McpClassificationManifest`, but a caller
+ * that deserializes JSON is not type-checked, and a manifest that does not
+ * satisfy its own declared shape must never grant a class. One malformed
+ * entry invalidates the whole manifest: trusted semantics are all-or-nothing.
+ */
+function isUsableManifest(manifest: McpClassificationManifest): boolean {
+  const value = objectValue(manifest);
+  if (value?.['version'] !== 1) {
+    return false;
+  }
+  const tools = value['tools'];
+  if (!Array.isArray(tools)) {
+    return false;
+  }
+  return tools.every((tool) => {
+    const entry = objectValue(tool);
+    return (
+      entry !== null &&
+      typeof entry['server'] === 'string' &&
+      typeof entry['toolName'] === 'string' &&
+      isMutationClass(entry['mutationClass']) &&
+      typeof entry['ruleId'] === 'string'
+    );
+  });
+}
+
+type ManifestLookup =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'conflict' }
+  | { readonly kind: 'declared'; readonly mutationClass: MutationClass };
+
+/**
+ * Finds the trusted declaration for one tool identity. A manifest that does
+ * not satisfy the declared shape supplies nothing and is reported absent, so
+ * a malformed manifest fails closed to the no-manifest path. Duplicate
+ * entries for one identity must agree: the same class twice is one
+ * declaration, and different classes are a conflicting match (rule
+ * precedence 3), in either entry order.
+ */
 function manifestLookup(
   manifest: McpClassificationManifest | undefined,
   server: string,
   toolName: string,
-): MutationClass | null {
-  if (manifest === undefined) {
-    return null;
+): ManifestLookup {
+  if (manifest === undefined || !isUsableManifest(manifest)) {
+    return { kind: 'absent' };
   }
-  const entry = manifest.tools.find((tool) => tool.server === server && tool.toolName === toolName);
-  return entry === undefined ? null : entry.mutationClass;
+  const matches = manifest.tools.filter(
+    (tool) => tool.server === server && tool.toolName === toolName,
+  );
+  if (matches.length === 0) {
+    return { kind: 'absent' };
+  }
+  const declared = matches[0]?.mutationClass;
+  if (declared !== undefined && matches.every((tool) => tool.mutationClass === declared)) {
+    return { kind: 'declared', mutationClass: declared };
+  }
+  return { kind: 'conflict' };
 }
 
 /**
@@ -722,10 +772,18 @@ function classifyMcp(
     return ambiguous('mcp', 'AMBIGUOUS_RULE');
   }
 
-  const declared = manifestLookup(manifest, shape.server, shape.toolName);
-  if (declared === null) {
+  const lookup = manifestLookup(manifest, shape.server, shape.toolName);
+  if (lookup.kind === 'conflict') {
+    // Two manifest entries disagree about one tool identity. Rule precedence
+    // 3: conflicting matches with different classes produce `ambiguous`.
+    return ambiguous('mcp', 'CONFLICTING_RULES');
+  }
+  if (lookup.kind === 'absent') {
+    // No manifest, no entry for this identity, or a manifest that does not
+    // satisfy its own declared shape: trusted semantics are missing.
     return ambiguous('mcp', 'MANIFEST_REQUIRED');
   }
+  const declared = lookup.mutationClass;
   if (declared === 'ambiguous') {
     return ambiguous('mcp');
   }
