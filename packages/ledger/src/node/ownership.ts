@@ -193,14 +193,25 @@ export function bootstrapOwnership(
  *
  * Idempotent only for the same logical owner **and** the same process instance. A
  * different process presenting the same `ownerId` is a second owner, not a re-open.
+ *
+ * The read-decide-write runs inside one `BEGIN IMMEDIATE` transaction, mirroring
+ * `bootstrapOwnership`: two claimants that both saw a free or expired row must not
+ * both write, because the loser's stale token computation would overwrite the
+ * winner's fresh lease with a duplicated fencing token.
  */
 export function acquireOwnership(
   db: Database.Database,
   claim: OwnershipClaim,
 ): LedgerResult<OwnershipLease> {
   try {
+    db.exec('BEGIN IMMEDIATE');
+  } catch (error) {
+    return { ok: false, error: mapOwnershipError(error) };
+  }
+  try {
     const existing = readRow(db);
     if (existing === null) {
+      db.exec('ROLLBACK');
       return {
         ok: false,
         error: createLedgerError({
@@ -211,6 +222,7 @@ export function acquireOwnership(
       };
     }
     if (isThisProcess(existing, claim, claim.nowMs)) {
+      db.exec('COMMIT');
       return ok({
         ownerId: claim.ownerId,
         processKey: claim.processKey,
@@ -218,6 +230,7 @@ export function acquireOwnership(
       });
     }
     if (isHeldByAnyone(existing, claim.nowMs)) {
+      db.exec('ROLLBACK');
       return { ok: false, error: ownershipHeld(existing.owner_id ?? '', existing.expires_at_ms) };
     }
     const token = existing.fencing_token + 1;
@@ -234,8 +247,14 @@ export function acquireOwnership(
       claim.nowMs,
       claim.nowMs + claim.ttlMs,
     );
+    db.exec('COMMIT');
     return ok({ ownerId: claim.ownerId, processKey: claim.processKey, fencingToken: token });
   } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Intentionally ignored: the primary failure is the reported one.
+    }
     return { ok: false, error: mapOwnershipError(error) };
   }
 }

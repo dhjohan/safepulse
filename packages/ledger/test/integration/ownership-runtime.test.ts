@@ -439,6 +439,61 @@ describe('process-scoped defaults', () => {
     expect(readLease(databasePath).owner_id).toBe(lease.owner_id);
   }, 30_000);
 
+  test('a stepping clock cannot churn a joined open or bump the token', async () => {
+    const databasePath = newPath('stepping-clock');
+    const time = clock(1_000_000);
+    const first = unwrap(
+      openLedgerStore({ databasePath, ownership: ownership('owner-stepping', time) }, BASE),
+    );
+    stores.push(first);
+    unwrap(await first.runRecovery({ recoveredAt: BASE }));
+    // The first open at 1_000_000 takes token 1 with expiry 1_015_000.
+    expect(readLease(databasePath).fencing_token).toBe(1);
+
+    // An open used to sample the clock three times (bootstrap, joined-expiry,
+    // acquisition). A clock stepping past the expiry between those reads made the
+    // decisions disagree: the joined entry was replaced and the token bumped against a
+    // lease the row still named as this process's live one. One sample per open makes
+    // them agree by construction.
+    let reads = 0;
+    const stepping = (): number => {
+      reads += 1;
+      if (reads === 1) {
+        return 1_010_000; // inside the live lease: bootstrap keeps it
+      }
+      if (reads === 2) {
+        return 1_015_000; // at expiry: the old joined check failed here
+      }
+      return 1_020_000; // past expiry: the old acquisition reacquired here
+    };
+    const second = unwrap(
+      openLedgerStore(
+        {
+          databasePath,
+          ownership: {
+            ownerId: 'owner-stepping',
+            ttlMs: 15_000,
+            heartbeatIntervalMs: 5_000,
+            nowMs: stepping,
+          },
+        },
+        BASE,
+      ),
+    );
+    stores.push(second);
+
+    // Joining, not churning: the token the row held must still be the token it holds.
+    expect(readLease(databasePath).fencing_token).toBe(1);
+
+    // The joined handle shares the lease: closing it must not release, and the last
+    // close must release.
+    unwrap(await second.close());
+    expect(readLease(databasePath).owner_id).toBe('owner-stepping');
+    expect(readLease(databasePath).fencing_token).toBe(1);
+    unwrap(await first.close());
+    expect(readLease(databasePath).owner_id).toBeNull();
+  }, 30_000);
+
   test('shared ownership holds until the last holder closes', async () => {
     const databasePath = newPath('default-owner-release');
     const time = clock();

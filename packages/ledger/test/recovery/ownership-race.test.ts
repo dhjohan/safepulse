@@ -124,4 +124,45 @@ describe('ownership race', () => {
     }
     expect(leaseRow(space).fencing_token).toBe(2);
   });
+
+  test('processes racing for a released lease produce one owner and one token increment', async () => {
+    const space = workspace();
+
+    // Seed a free row: one full acquire/release cycle leaves owner NULL and token 1.
+    const seed = openLedgerStore(
+      {
+        databasePath: space.dbPath,
+        ownership: { ownerId: 'owner-seed', ttlMs: TTL_MS, heartbeatIntervalMs: HEARTBEAT_MS },
+      },
+      APPLIED_AT,
+    );
+    if (!seed.ok) {
+      throw new Error(`seed open failed: ${seed.error.code}`);
+    }
+    const seedStore = seed.value;
+    await seedStore.runRecovery({ recoveredAt: APPLIED_AT });
+    await seedStore.close();
+    const seeded = leaseRow(space);
+    expect(seeded.owner_id).toBeNull();
+    expect(seeded.fencing_token).toBe(1);
+
+    const workers = 6;
+    const { events } = await collectOwnershipResults(
+      'ownership-worker.mjs',
+      configs(space, workers),
+    );
+
+    const owners = events.filter((event) => event.event === 'OWNER');
+    const refused = events.filter((event) => event.event === 'REFUSED');
+    expect(owners, 'exactly one process may take the released lease').toHaveLength(1);
+    expect(refused).toHaveLength(workers - 1);
+    for (const loser of refused) {
+      expect(['E_LEDGER_OWNERSHIP_HELD', 'E_LEDGER_BUSY']).toContain(loser['code']);
+    }
+
+    // The token moves exactly once: the seed acquisition took 1, the race winner 2.
+    const lease = leaseRow(space);
+    expect(lease.owner_id).toBe(owners[0]?.['ownerId']);
+    expect(lease.fencing_token).toBe(2);
+  });
 });
