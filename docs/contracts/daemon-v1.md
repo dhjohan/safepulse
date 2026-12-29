@@ -407,6 +407,14 @@ socket, so a stalled or half-open peer cannot pin a connection slot or an in-fli
 slot. The flush bound applies to every session failure - handshake, framing, protocol, and
 handler-requested `failSession` alike.
 
+Ordinary response writes carry the same bound under `DAEMON_IPC_RESPONSE_FLUSH_TIMEOUT_MS`
+(5 seconds by default, configurable per listener set): a backpressured write parks the
+writer for at most that long, after which the server unparks every drain waiter and
+destroys the socket. A half-open peer that never reads and never closes therefore cannot
+pin an in-flight frame slot through the normal response path either. A session that is
+already closing owns its teardown through the failure flush bound alone, so a failure frame
+never carries a second response bound.
+
 The listener, not the request, determines authority.
 
 ### Framing

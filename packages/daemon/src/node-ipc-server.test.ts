@@ -15,9 +15,10 @@ import { describe, expect, test } from 'vitest';
 import { encodeDaemonIpcCredential, generateDaemonIpcCredential } from './node-ipc-credentials.js';
 import {
   DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS,
+  DAEMON_IPC_RESPONSE_FLUSH_TIMEOUT_MS,
   serveDaemonIpcConnection,
 } from './node-ipc-server.js';
-import { DAEMON_IPC_LIMITS, daemonIpcSuccessResponse } from './protocol.js';
+import { DAEMON_IPC_LIMITS, daemonIpcSuccessResponse, type DaemonIpcResponse } from './protocol.js';
 import type { DaemonIpcTimerScheduler } from './node-ipc-timers.js';
 
 /** A socket whose writes never complete: `write` always reports backpressure. */
@@ -389,6 +390,161 @@ describe('serveDaemonIpcConnection failure flush bound', () => {
     expect(scheduler.delays).toContain(DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS);
 
     // The flush bound expires: the socket is destroyed.
+    scheduler.fireDelay(DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS);
+    await session.whenClosed;
+    await flush();
+
+    expect(socket.destroyCount).toBe(1);
+    expect(session.bufferedFrameCount).toBe(0);
+    expect(scheduler.scheduledCount).toBe(0);
+  });
+});
+
+/**
+ * Bounded normal response flush: a backpressured response write must not
+ * park forever on a peer that neither reads nor closes. The bound mirrors
+ * the failure flush - on expiry every drain waiter is unpinned and the
+ * socket is destroyed, so a half-open peer cannot pin an in-flight frame
+ * slot through the normal response path.
+ */
+
+describe('serveDaemonIpcConnection response flush bound', () => {
+  const echoHandler = (message: unknown): DaemonIpcResponse => {
+    const id =
+      typeof message === 'object' && message !== null && 'id' in message
+        ? String(message.id)
+        : 'unknown';
+    return daemonIpcSuccessResponse(id, { ok: true });
+  };
+
+  test('a backpressured normal response unpins on the response flush bound', async () => {
+    const credential = generateDaemonIpcCredential();
+    const scheduler = new ManualScheduler();
+    const socket = new ControllableSocket();
+    socket.backpressured = true;
+    const session = serveDaemonIpcConnection(socket as unknown as Socket, {
+      role: 'agent',
+      credential,
+      scheduler,
+      handler: echoHandler,
+    });
+
+    feed(socket, { v: 1, credential: encodeDaemonIpcCredential(credential) });
+    await flush();
+    expect(session.authenticated).toBe(true);
+
+    // A valid request runs its handler; the success response parks on
+    // backpressure and arms the response flush bound. The in-flight frame
+    // slot stays pinned until the peer reads or the bound expires.
+    feed(socket, { v: 1, id: 'request-rflush-0001', operation: 'status', args: {} });
+    await flush();
+    expect(session.bufferedFrameCount).toBe(1);
+    expect(socket.destroyCount).toBe(0);
+    expect(scheduler.delays).toContain(DAEMON_IPC_RESPONSE_FLUSH_TIMEOUT_MS);
+
+    // The bound expires: every parked writer is unpinned and the socket dies.
+    scheduler.fireDelay(DAEMON_IPC_RESPONSE_FLUSH_TIMEOUT_MS);
+    await session.whenClosed;
+    await flush();
+
+    expect(socket.destroyCount).toBe(1);
+    expect(session.bufferedFrameCount).toBe(0);
+    expect(scheduler.scheduledCount).toBe(0);
+  });
+
+  test('a response write that drains before the bound ends cleanly', async () => {
+    const credential = generateDaemonIpcCredential();
+    const scheduler = new ManualScheduler();
+    const socket = new ControllableSocket();
+    socket.backpressured = true;
+    const session = serveDaemonIpcConnection(socket as unknown as Socket, {
+      role: 'agent',
+      credential,
+      scheduler,
+      handler: echoHandler,
+    });
+
+    feed(socket, { v: 1, credential: encodeDaemonIpcCredential(credential) });
+    await flush();
+    expect(session.authenticated).toBe(true);
+
+    feed(socket, { v: 1, id: 'request-rflush-0002', operation: 'status', args: {} });
+    await flush();
+    expect(session.bufferedFrameCount).toBe(1);
+    expect(scheduler.delays).toContain(DAEMON_IPC_RESPONSE_FLUSH_TIMEOUT_MS);
+
+    // The peer reads: the drain releases the writer and clears the bound.
+    socket.emit('drain');
+    await flush();
+
+    expect(socket.destroyCount).toBe(0);
+    expect(session.bufferedFrameCount).toBe(0);
+    // The handshake timer was cleared on auth; the response bound on drain.
+    expect(scheduler.scheduledCount).toBe(0);
+  });
+
+  test('a configured response flush bound is honored per connection', async () => {
+    const credential = generateDaemonIpcCredential();
+    const scheduler = new ManualScheduler();
+    const socket = new ControllableSocket();
+    socket.backpressured = true;
+    const session = serveDaemonIpcConnection(socket as unknown as Socket, {
+      role: 'agent',
+      credential,
+      scheduler,
+      responseFlushTimeoutMs: 1_234,
+      handler: echoHandler,
+    });
+
+    feed(socket, { v: 1, credential: encodeDaemonIpcCredential(credential) });
+    await flush();
+    expect(session.authenticated).toBe(true);
+
+    feed(socket, { v: 1, id: 'request-rflush-0003', operation: 'status', args: {} });
+    await flush();
+    expect(scheduler.delays).toContain(1_234);
+    expect(scheduler.delays).not.toContain(DAEMON_IPC_RESPONSE_FLUSH_TIMEOUT_MS);
+
+    scheduler.fireDelay(1_234);
+    await session.whenClosed;
+    await flush();
+
+    expect(socket.destroyCount).toBe(1);
+    expect(session.bufferedFrameCount).toBe(0);
+  });
+
+  test('a session failure during a parked normal write is governed by the failure bound', async () => {
+    const credential = generateDaemonIpcCredential();
+    const scheduler = new ManualScheduler();
+    const socket = new ControllableSocket();
+    socket.backpressured = true;
+    const session = serveDaemonIpcConnection(socket as unknown as Socket, {
+      role: 'agent',
+      credential,
+      scheduler,
+      // A distinct bound keeps the two timers distinguishable.
+      responseFlushTimeoutMs: 1_234,
+      handler: echoHandler,
+    });
+
+    feed(socket, { v: 1, credential: encodeDaemonIpcCredential(credential) });
+    await flush();
+    expect(session.authenticated).toBe(true);
+
+    // The normal response parks on its own bound.
+    feed(socket, { v: 1, id: 'request-rflush-0004', operation: 'status', args: {} });
+    await flush();
+    expect(scheduler.delays).toContain(1_234);
+
+    // A post-authentication protocol failure latches the session; its write
+    // parks under the failure flush bound, not a second response bound.
+    feed(socket, { v: 1, id: 'request-rflush-0005', credential: 'bad' });
+    await flush();
+    expect(scheduler.delays).toContain(DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS);
+    expect(scheduler.delays.filter((delay) => delay === 1_234)).toHaveLength(1);
+
+    // The failure bound expires: teardown owns both parked writers, and the
+    // close clears the still-armed response bound.
     scheduler.fireDelay(DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS);
     await session.whenClosed;
     await flush();
