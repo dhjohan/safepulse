@@ -40,6 +40,7 @@ import {
   type DomainResult as SchemaResult,
   type Identifier,
   type IntentRecord,
+  type IntentState,
   type NaturalKey,
 } from '@safepulse/schema';
 
@@ -468,7 +469,15 @@ class SqliteLedgerCore {
         }),
       );
     }
-    const nowMs = this.nowMs();
+    let nowMs: number;
+    try {
+      nowMs = this.nowMs();
+    } catch {
+      // A clock fault proves nothing about ownership, so this fences this
+      // renewal only: ownership is not latched, and a later heartbeat with a
+      // healthy clock can still renew a live lease.
+      return failure(clockFailure());
+    }
     const renewed = renewOwnership(this.db, this.lease, { ttlMs: this.ttlMs, nowMs });
     if (!renewed.ok) {
       this.ownershipLost = true;
@@ -581,7 +590,14 @@ class SqliteLedgerCore {
     if (this.lease === null || !this.isLeaseHolder) {
       return ok(undefined);
     }
-    const now = this.nowMs();
+    let now: number;
+    try {
+      now = this.nowMs();
+    } catch {
+      // Same boundary as the fence: a clock fault fails this sweep attempt
+      // bounded and rolls it back with the rest of the transaction.
+      return failure(clockFailure());
+    }
     if (now < deadline.nextAtMs) {
       return ok(undefined);
     }
@@ -607,7 +623,17 @@ class SqliteLedgerCore {
     if (this.lease === null) {
       return null;
     }
-    const verified = verifyOwnership(this.db, this.lease, this.nowMs());
+    let nowMs: number;
+    try {
+      nowMs = this.nowMs();
+    } catch {
+      // A clock fault proves nothing about ownership, so this returns a bounded
+      // fence failure for the current operation - the transaction is refused or
+      // rolled back - without latching ownership loss. A healthy clock can
+      // resume on a still-valid lease.
+      return clockFailure();
+    }
+    const verified = verifyOwnership(this.db, this.lease, nowMs);
     if (!verified.ok) {
       this.ownershipLost = true;
       this.recoveryCompleted = false;
@@ -943,6 +969,29 @@ class SqliteLedgerCore {
   }
 
   /**
+   * The live target state behind one claim.
+   *
+   * A claim is the storage-layer shadow of one target, so the blocker it
+   * produces names the state that target is actually in. The projection row
+   * cannot legitimately be missing - claims are deleted by the target cascade -
+   * so a null return only labels an impossible orphan with its claim class.
+   */
+  private claimTargetState(intentId: string, targetId: string): IntentState | null {
+    const row = this.db
+      .prepare(`SELECT target_state FROM targets WHERE intent_id = ? AND target_id = ?`)
+      .get(intentId, targetId) as { target_state: string } | undefined;
+    return row === undefined ? null : (row.target_state as IntentState);
+  }
+
+  /** The compacted terminal state behind one retained constraint. */
+  private retainedTerminalState(tombstoneIntentId: string): IntentState | null {
+    const row = this.db
+      .prepare(`SELECT terminal_state FROM retained_record_tombstones WHERE intent_id = ?`)
+      .get(tombstoneIntentId) as { terminal_state: string } | undefined;
+    return row === undefined ? null : (row.terminal_state as IntentState);
+  }
+
+  /**
    * Rewrites target projections and claims for one intent.
    *
    * Targets are deleted first so the claim cascade runs, then reinserted from
@@ -1045,11 +1094,17 @@ class SqliteLedgerCore {
       if (claim === null || claim.intent_id === candidateIntentId) {
         continue;
       }
+      // A blocker names the state the blocking target is actually in, not a
+      // class-wide literal: the contract describes collisions per target, so a
+      // committed claim behind RECONCILED_COMMIT, or an authorization-required
+      // claim behind ABORTED rather than RECONCILED_ABSENT, must stay
+      // distinguishable. The fallbacks label an impossible orphan claim with
+      // its claim class.
       if (claim.disposition === 'COMMITTED') {
         blockers.push({
           naturalKey,
           intentId: claim.intent_id,
-          state: 'COMMITTED',
+          state: this.claimTargetState(claim.intent_id, claim.target_id) ?? 'COMMITTED',
           code: 'E_ALREADY_COMMITTED',
         });
         continue;
@@ -1058,7 +1113,7 @@ class SqliteLedgerCore {
         blockers.push({
           naturalKey,
           intentId: claim.intent_id,
-          state: 'UNKNOWN_OUTCOME',
+          state: this.claimTargetState(claim.intent_id, claim.target_id) ?? 'UNKNOWN_OUTCOME',
           code: 'E_INTENT_COLLISION_UNKNOWN_OUTCOME',
         });
         continue;
@@ -1072,7 +1127,7 @@ class SqliteLedgerCore {
         blockers.push({
           naturalKey,
           intentId: claim.intent_id,
-          state: 'ABORTED',
+          state: this.claimTargetState(claim.intent_id, claim.target_id) ?? 'ABORTED',
           code: 'E_RETRY_NOT_AUTHORIZED',
         });
       }
@@ -1098,10 +1153,14 @@ class SqliteLedgerCore {
         return permitted;
       }
       if (!permitted.value) {
+        // The tombstone's compacted terminal state (ABORTED or
+        // RECONCILED_ABSENT) is the proof the key carries. The foreign key
+        // guarantees the tombstone exists, so the fallback only labels an
+        // impossible orphan.
         blockers.push({
           naturalKey,
           intentId: retained.tombstone_intent_id,
-          state: 'RECONCILED_ABSENT',
+          state: this.retainedTerminalState(retained.tombstone_intent_id) ?? 'RECONCILED_ABSENT',
           code: 'E_RETRY_NOT_AUTHORIZED',
         });
       }
@@ -2856,6 +2915,22 @@ function enableWriteAheadLogging(db: Database.Database): LedgerResult<void> {
 }
 
 /**
+ * Maps a fault in the injected clock to a bounded envelope. A clock fault is a
+ * defect in an injected dependency, not an engine or storage error, and its
+ * exception must never escape a `LedgerResult` API as a synchronous throw. The
+ * original error text is deliberately not copied: like the engine mapper, this
+ * envelope carries a fixed, bounded reason only.
+ */
+function clockFailure(): LedgerError {
+  return createLedgerError({
+    code: 'E_LEDGER_IO',
+    message: 'the ledger clock could not be read',
+    details: { reason: 'CLOCK_FAILURE' },
+    agentActions: ['await-human-resolution'],
+  });
+}
+
+/**
  * Adds the promise surface the ports declare.
  *
  * The engine is synchronous, so the core is synchronous. Every method here is a
@@ -3034,7 +3109,15 @@ export function openLedgerStore(
   // fresh read; the open returns the lease bootstrap wrote, which may already be near
   // its expiry at return time. That fails closed at the first fence instead of
   // silently reacquiring from a stale read, and the degradation path reacquires.
-  const nowMs = ownership.nowMs();
+  let nowMs: number;
+  try {
+    nowMs = ownership.nowMs();
+  } catch {
+    // A clock fault must not escape as a synchronous throw, and the handle
+    // opened above must not leak with it.
+    closeQuietly(db);
+    return failure(clockFailure());
+  }
 
   // One process, one owner per database. A second open joins the live entry rather than
   // acquiring again, which keeps the fencing token stable and makes the first close a
@@ -3271,7 +3354,16 @@ export function openMemberLedgerStore(
   // A member judging expiry with a different clock would refuse a healthy lease in
   // tests and, in production, could disagree with the owner about the same instant.
   const nowMs = options?.nowMs ?? Date.now;
-  const live = verifyOwnership(db, descriptor.lease, nowMs());
+  let sampled: number;
+  try {
+    sampled = nowMs();
+  } catch {
+    // A clock fault must not escape as a synchronous throw, and the handle
+    // opened above must not leak with it.
+    closeQuietly(db);
+    return failure(clockFailure());
+  }
+  const live = verifyOwnership(db, descriptor.lease, sampled);
   if (!live.ok) {
     closeQuietly(db);
     return failure(live.error);
