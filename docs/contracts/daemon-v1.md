@@ -693,10 +693,14 @@ that leaves other dispatches outstanding returns its own ledger result immediate
 settlement that drains the final outstanding entry waits for the already-initiated shutdown
 teardown, so a sequential client cannot deadlock waiting on work it has not issued yet.
 
-Any transition that leaves a drain with work still outstanding emits `resolve-drain-abandoned`,
-and the pending drain resolves with `E_DAEMON_DRAIN_ABANDONED` — never with
-`E_DAEMON_DISPATCHES_OUTSTANDING`, because after a resume the coordinator is `READY` and is not
-expecting anything. This applies to `resume`, `reacquire`, `shutdown`, and `close` alike.
+Any transition that leaves a drain with work still outstanding — or that leaves `QUIESCING` at
+all, because a `quiesce` may still be waiting on admitted store requests with zero outstanding
+dispatches — emits `resolve-drain-abandoned`, and the pending drain resolves with
+`E_DAEMON_DRAIN_ABANDONED` — never with `E_DAEMON_DISPATCHES_OUTSTANDING`, because after a
+resume the coordinator is `READY` and is not expecting anything. This applies to `resume`,
+`reacquire`, `shutdown`, and `close` alike. `quiesce` registers its drain waiter inside the same
+admission turn and re-checks `lifecycle === 'QUIESCING'` and a drained request set before
+reporting success, so an overtaken drain is never reported as a completed quiescence.
 
 A shutdown requested while a startup attempt is in flight is **refused**; the attempt is not
 abandoned and the coordinator does not drop into `STOPPING` mid-open. The attempt must finish
