@@ -1572,34 +1572,51 @@ class Coordinator {
       if (typeof timeout !== 'number') {
         return timeout;
       }
-      const admitted = await this.enqueue<boolean | CoordinatorResult<DaemonStatus>>(() => {
-        const denied = this.deny('quiesce');
-        if (denied) {
-          return denied;
-        }
-        this.transitionNow({ kind: 'quiesce-requested' });
-        return this.state.lifecycle === 'QUIESCING' ? true : refusal('E_DAEMON_NOT_READY');
-      });
-      if (typeof admitted !== 'boolean') {
-        return admitted;
-      }
-      if (!admitted) {
-        return refusal('E_DAEMON_NOT_READY');
-      }
       const isRequestDrained = (): boolean =>
         isDrained(this.state) && this.pendingStoreRequests.size === 0;
-      if (isRequestDrained()) {
-        return daemonOk(this.status());
+      const entered = await this.enqueue<
+        | { readonly kind: 'refused'; readonly result: CoordinatorResult<DaemonStatus> }
+        | { readonly kind: 'settled'; readonly status: DaemonStatus }
+        | { readonly kind: 'wait'; readonly promise: Promise<WaitOutcome> }
+      >(() => {
+        const denied = this.deny('quiesce');
+        if (denied) {
+          return { kind: 'refused', result: denied };
+        }
+        this.transitionNow({ kind: 'quiesce-requested' });
+        if (this.state.lifecycle !== 'QUIESCING') {
+          return { kind: 'refused', result: refusal('E_DAEMON_NOT_READY') };
+        }
+        if (isRequestDrained()) {
+          return { kind: 'settled', status: this.status() };
+        }
+        // Register the waiter inside this same FIFO turn so no later resume,
+        // shutdown, close, or reacquire can interleave before waitFor attaches.
+        return {
+          kind: 'wait',
+          promise: this.waitFor(
+            () => this.state.lifecycle !== 'QUIESCING' || isRequestDrained(),
+            timeout,
+            true,
+          ),
+        };
+      });
+      if (entered.kind === 'refused') {
+        return entered.result;
       }
-      const outcome = await this.waitFor(
-        () => this.state.lifecycle !== 'QUIESCING' || isRequestDrained(),
-        timeout,
-        true,
-      );
+      if (entered.kind === 'settled') {
+        return daemonOk(entered.status);
+      }
+      const outcome = await entered.promise;
       if (outcome === 'timeout') {
         return refusal('E_DAEMON_DISPATCHES_OUTSTANDING');
       }
       if (outcome === 'abandoned') {
+        return refusal('E_DAEMON_DRAIN_ABANDONED');
+      }
+      // Belt-and-suspenders: never report a completed quiescence if lifecycle
+      // left QUIESCING or new/pending request bookkeeping is still present.
+      if (this.state.lifecycle !== 'QUIESCING' || !isRequestDrained()) {
         return refusal('E_DAEMON_DRAIN_ABANDONED');
       }
       return daemonOk(this.status());

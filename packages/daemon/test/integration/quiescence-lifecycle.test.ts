@@ -8,7 +8,12 @@
 
 import { afterEach, describe, expect, test } from 'vitest';
 
-import { createDaemonFixture, prepareAndDispatch, type DaemonFixture } from '../support/fixture.js';
+import {
+  buildIntent,
+  createDaemonFixture,
+  prepareAndDispatch,
+  type DaemonFixture,
+} from '../support/fixture.js';
 
 let fixture: DaemonFixture | null = null;
 
@@ -254,6 +259,87 @@ describe('quiescence', () => {
     if (after.ok) {
       expect(after.value.record.state).toBe('INTENT_PREPARED');
     }
+  });
+
+  // The three tests below pin Finding 9: a quiesce that is waiting on admitted
+  // store requests (zero outstanding dispatches) must never report success when
+  // it is overtaken out of QUIESCING. The trailing getIntent registers a pending
+  // store request BEFORE its own turn runs, so quiesce sees a non-drained drain
+  // and parks a waiter; the overtaking operation is enqueued behind quiesce but
+  // ahead of the read, so it runs while the waiter is still pending.
+  test('a quiesce waiting on a pending store request is abandoned when resume overtakes it', async () => {
+    const fx = await startedFixture();
+    const { agent, operator } = fx;
+
+    const preparePromise = agent.prepareIntent({
+      candidate: buildIntent({ intentId: 'intent-q-0008' }),
+    });
+    const quiescePromise = operator.quiesce(10_000);
+    const resumePromise = operator.resume();
+    const readPromise = agent.getIntent({ intentId: 'intent-q-0008-missing' });
+
+    const prepared = await preparePromise;
+    expect(prepared.ok).toBe(true);
+    const resumed = await resumePromise;
+    expect(resumed.ok).toBe(true);
+    if (resumed.ok) {
+      expect(resumed.value.lifecycle).toBe('READY');
+    }
+    await expect(quiescePromise).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'E_DAEMON_DRAIN_ABANDONED' },
+    });
+    await readPromise.catch(() => undefined);
+  });
+
+  test('a quiesce waiting on a pending store request is abandoned when shutdown overtakes it', async () => {
+    const fx = await startedFixture();
+    const { agent, operator } = fx;
+
+    const preparePromise = agent.prepareIntent({
+      candidate: buildIntent({ intentId: 'intent-q-0009' }),
+    });
+    const quiescePromise = operator.quiesce(10_000);
+    const shutdownPromise = operator.shutdown(10_000);
+    const readPromise = agent.getIntent({ intentId: 'intent-q-0009-missing' });
+
+    const prepared = await preparePromise;
+    expect(prepared.ok).toBe(true);
+    const stopped = await shutdownPromise;
+    expect(stopped.ok).toBe(true);
+    if (stopped.ok) {
+      expect(stopped.value.lifecycle).toBe('STOPPED');
+    }
+    await expect(quiescePromise).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'E_DAEMON_DRAIN_ABANDONED' },
+    });
+    await readPromise.catch(() => undefined);
+  });
+
+  test('a quiesce waiting on a pending store request is abandoned when close overtakes it', async () => {
+    const fx = await startedFixture();
+    const { agent, operator } = fx;
+
+    const preparePromise = agent.prepareIntent({
+      candidate: buildIntent({ intentId: 'intent-q-0010' }),
+    });
+    const quiescePromise = operator.quiesce(10_000);
+    const closePromise = fx.coordinator.close();
+    const readPromise = agent.getIntent({ intentId: 'intent-q-0010-missing' });
+
+    const prepared = await preparePromise;
+    expect(prepared.ok).toBe(true);
+    const closed = await closePromise;
+    expect(closed.ok).toBe(true);
+    if (closed.ok) {
+      expect(closed.value.lifecycle).toBe('STOPPED');
+    }
+    await expect(quiescePromise).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'E_DAEMON_DRAIN_ABANDONED' },
+    });
+    await readPromise.catch(() => undefined);
   });
 });
 

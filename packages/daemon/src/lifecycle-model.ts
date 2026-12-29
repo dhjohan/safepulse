@@ -490,7 +490,13 @@ function resourceTransitionInFlight(state: CoordinatorState): boolean {
 }
 
 function abandonedDrain(state: CoordinatorState): readonly CoordinatorEffect[] {
-  return state.outstanding.length === 0 ? [] : [{ effect: 'resolve-drain-abandoned' }];
+  // A drain is abandoned when leaving a drain with work still outstanding, OR
+  // when leaving QUIESCING at all: a quiesce may still be waiting on admitted
+  // store requests even with zero outstanding dispatches, so every path that
+  // exits QUIESCING must wake that waiter as abandoned rather than settled.
+  return state.outstanding.length > 0 || state.lifecycle === 'QUIESCING'
+    ? [{ effect: 'resolve-drain-abandoned' }]
+    : [];
 }
 
 /**

@@ -535,6 +535,32 @@ describe('ordinary correlated lifecycle', () => {
     expect(resumed.effects).toEqual([{ effect: 'resolve-drain-abandoned' }]);
   });
 
+  test('leaving QUIESCING with no outstanding dispatch still abandons a pending drain', () => {
+    // A quiesce can be waiting on admitted store requests even with zero
+    // outstanding dispatches, so every path that exits QUIESCING must wake
+    // that waiter as abandoned rather than letting it observe a plain
+    // lifecycle change.
+    const quiescing = transition(readyState(), { kind: 'quiesce-requested' }).state;
+    expect(quiescing.lifecycle).toBe('QUIESCING');
+    expect(quiescing.outstanding).toHaveLength(0);
+
+    const resumed = transition(quiescing, { kind: 'resume-requested' });
+    expect(resumed.state.lifecycle).toBe('READY');
+    expect(resumed.effects).toEqual([{ effect: 'resolve-drain-abandoned' }]);
+
+    const shutting = transition(quiescing, { kind: 'shutdown-requested' });
+    expect(shutting.state.lifecycle).toBe('STOPPING');
+    expect(shutting.effects).toContainEqual({ effect: 'resolve-drain-abandoned' });
+
+    const closing = transition(quiescing, { kind: 'close-requested' });
+    expect(closing.effects).toContainEqual({ effect: 'resolve-drain-abandoned' });
+
+    // reacquire requires DEGRADED health.
+    const degraded: CoordinatorState = { ...quiescing, health: 'DEGRADED' };
+    const reacquired = transition(degraded, { kind: 'reacquire-requested' });
+    expect(reacquired.effects).toContainEqual({ effect: 'resolve-drain-abandoned' });
+  });
+
   test('shutdown waits for identity-based settlement before closing', () => {
     const dispatched = transition(readyState(), {
       kind: 'dispatch-recorded',
