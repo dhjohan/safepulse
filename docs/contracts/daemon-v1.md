@@ -368,6 +368,15 @@ reported as one bounded failure frame with `id: "handshake"` carrying
 `E_DAEMON_UNAUTHORIZED` (wrong credential) or `E_DAEMON_PROTOCOL` (malformed handshake),
 after which the server closes the connection.
 
+`handshake` is a reserved request id: it names the server's own bounded handshake-failure
+frames and is therefore not a legal request correlation id. A request frame whose `id` is
+`handshake` is malformed (`E_DAEMON_PROTOCOL`, field `id`) on both sides — the client refuses
+to send it, and the server parser rejects it, taking the same latched session-failure path as
+any other malformed frame. The response decoder accepts the reserved id only in the server's
+bounded failure shape; a success or UNKNOWN-outcome envelope carrying it is malformed. The
+client consumes the server's `id: "handshake"` frame as a handshake control frame and never
+correlates it to a request.
+
 Any session failure latches the connection: once a protocol or authentication failure has
 written its single bounded failure frame, the session decodes no further frames and starts
 no new handler invocation, even for requests already decoded and queued when the failure
@@ -377,6 +386,12 @@ latched path, and in both cases the one bounded frame is the only frame the conn
 receives for that failure. Ordinary refusals are not session failures and never close the
 session. Operations already running are not cancelled; their responses may be lost with
 the closed connection, which clients treat as unknown outcome.
+
+On the client, a fatal data error — a framing or response-parse failure, or a handshake
+rejection frame — terminates the connection synchronously: `closed` becomes true before the
+socket's close event is observed, and pending calls settle with that specific failure. Any
+later `call()` resolves as `E_DAEMON_OUTCOME_UNKNOWN`, or as the latched handshake failure
+after a handshake rejection; a closed client never writes another request.
 
 An unauthenticated connection that does not complete its handshake within the contract's
 handshake timeout - 10 seconds by default, configurable per listener set and rejected as

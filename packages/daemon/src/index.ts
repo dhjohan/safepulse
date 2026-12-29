@@ -54,6 +54,7 @@ export {
   DAEMON_IPC_CREDENTIAL_BYTES,
   DAEMON_IPC_CREDENTIAL_TEXT_LENGTH,
   DAEMON_IPC_INSTANCE_MAX_LENGTH,
+  DAEMON_IPC_RESERVED_REQUEST_ID,
   daemonIpcEndpointBaseName,
   daemonIpcFailureResponse,
   daemonIpcOperationClass,

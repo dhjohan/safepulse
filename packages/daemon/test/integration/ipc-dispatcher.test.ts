@@ -171,6 +171,37 @@ describe('IPC dispatcher protocol session failures', () => {
     expect(read.ok).toBe(false);
   });
 
+  test('a reserved handshake id is rejected as malformed and nothing executes', async () => {
+    const { fixture, instance, runDir, agentCredential } = await startedFixture();
+    const endpoint = resolveEndpoint(instance, runDir, 'agent');
+    const raw = await rawConnect(endpoint.path);
+    await handshake(raw, agentCredential);
+
+    // `handshake` is the server's own control id, never a request id; a
+    // hand-crafted frame carrying it is malformed and fails the session.
+    sendRaw(
+      raw.socket,
+      request('handshake', 'prepareIntent', {
+        candidate: buildIntent({ intentId: 'intent-ipc-reserved-0001' }),
+      }),
+    );
+
+    const frame = (await raw.waitForFrame()) as Record<string, unknown>;
+    expect(frame['id']).toBe('unknown');
+    const failure = frame['result'] as { ok: boolean; error: { code: string; details: unknown } };
+    expect(failure.ok).toBe(false);
+    expect(failure.error.code).toBe('E_DAEMON_PROTOCOL');
+    expect(failure.error.details).toEqual({ field: 'id' });
+
+    await raw.closed;
+    await flush();
+    expect(raw.frames).toHaveLength(1);
+
+    // The refused candidate was never admitted to the ledger.
+    const read = await fixture.operator.getIntent({ intentId: 'intent-ipc-reserved-0001' });
+    expect(read.ok).toBe(false);
+  });
+
   test('an ordinary refusal does not close the session', async () => {
     const { instance, runDir, agentCredential } = await startedFixture();
     const endpoint = resolveEndpoint(instance, runDir, 'agent');
