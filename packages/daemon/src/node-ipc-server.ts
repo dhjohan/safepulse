@@ -40,6 +40,9 @@ import {
 /** Default number of decoded-but-unprocessed frames buffered per connection. */
 export const DAEMON_IPC_MAX_PENDING_FRAMES_PER_CONNECTION = 16;
 
+/** Default maximum wait for a failure frame to flush and close before forcing destroy. */
+export const DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS = 5_000;
+
 function transportFailure(
   code: DaemonError['code'],
   message: string,
@@ -70,9 +73,10 @@ function extractRequestId(message: unknown): string {
  */
 export interface DaemonIpcHandlerContext {
   /**
-   * Writes this one bounded failure frame and closes the session. The
-   * handler's returned response is then discarded. Resolves once the frame
-   * has been handed to the socket (or the session is already closing).
+   * Writes this one bounded failure frame and closes the session (forcing
+   * destroy if the flush/close bound expires). The handler's returned response
+   * is then discarded. Resolves once the frame has been handed to the socket,
+   * the flush bound destroys the socket, or the session is already closing.
    */
   failSession(response: DaemonIpcResponse): Promise<void>;
 }
@@ -104,6 +108,8 @@ export interface DaemonIpcConnectionOptions {
   readonly maxPendingFramesPerConnection?: number;
   /** Maximum wait for the handshake frame; defaults to the contract limit. */
   readonly handshakeTimeoutMs?: number;
+  /** Maximum wait for a failure frame to flush and close before forcing destroy. */
+  readonly failureFlushTimeoutMs?: number;
   /** Test seam: timer scheduler for the handshake deadline. */
   readonly scheduler?: DaemonIpcTimerScheduler;
 }
@@ -171,11 +177,25 @@ export function serveDaemonIpcConnection(
       handshakeTimer = null;
     }
   };
+  const failureFlushTimeoutMs =
+    options.failureFlushTimeoutMs !== undefined &&
+    Number.isSafeInteger(options.failureFlushTimeoutMs) &&
+    options.failureFlushTimeoutMs > 0
+      ? options.failureFlushTimeoutMs
+      : DAEMON_IPC_FAILURE_FLUSH_TIMEOUT_MS;
+  let failFlushTimer: unknown = null;
+  const clearFailFlushTimer = (): void => {
+    if (failFlushTimer !== null) {
+      scheduler.clearTimeout(failFlushTimer);
+      failFlushTimer = null;
+    }
+  };
 
   const closedPromise = new Promise<void>((resolveClosed) => {
     socket.once('close', () => {
       closed = true;
       clearHandshakeTimer();
+      clearFailFlushTimer();
       flushDrainWaiters();
       resolveClosed();
     });
@@ -198,7 +218,12 @@ export function serveDaemonIpcConnection(
     if (!encoded.ok) {
       return false;
     }
-    const flushed = socket.write(encoded.value);
+    let flushed: boolean;
+    try {
+      flushed = socket.write(encoded.value);
+    } catch {
+      return false;
+    }
     if (flushed) {
       return true;
     }
@@ -216,8 +241,29 @@ export function serveDaemonIpcConnection(
     }
     closing = true;
     clearHandshakeTimer();
-    await writeFrame(response);
-    socket.end();
+    if (!closed && !socket.destroyed && failFlushTimer === null) {
+      failFlushTimer = scheduler.setTimeout(() => {
+        failFlushTimer = null;
+        // Unpark writers waiting on drain before destroy so handleMessage's
+        // finally decrements inFlight even if 'close' is delayed.
+        flushDrainWaiters();
+        socket.destroy();
+      }, failureFlushTimeoutMs);
+    }
+    const flushed = await writeFrame(response);
+    if (closed || socket.destroyed) {
+      clearFailFlushTimer();
+      return;
+    }
+    if (flushed) {
+      // Keep failFlushTimer armed across end() so a half-open peer that
+      // ignores FIN is still destroyed when the bound expires. A normal
+      // close clears the timer in the 'close' listener above.
+      socket.end();
+    } else {
+      clearFailFlushTimer();
+      socket.destroy();
+    }
   };
 
   const maybeResume = (): void => {
@@ -508,6 +554,8 @@ export interface DaemonIpcListenerSetOptions {
   readonly probeTimeoutMs?: number;
   /** Maximum wait for a connection's handshake frame; defaults to the contract limit. */
   readonly handshakeTimeoutMs?: number;
+  /** Maximum wait for a failure frame to flush and close before forcing destroy. */
+  readonly failureFlushTimeoutMs?: number;
   /** Test seam: replaces the socket factory used while probing endpoints. */
   readonly probeConnect?: (path: string) => Socket;
   /** Test seam: replaces the filesystem operations used during teardown. */
@@ -617,6 +665,7 @@ export function createDaemonIpcListenerSet(
     ['maxFrameBytes', options.maxFrameBytes],
     ['maxPendingFramesPerConnection', options.maxPendingFramesPerConnection],
     ['probeTimeoutMs', options.probeTimeoutMs],
+    ['failureFlushTimeoutMs', options.failureFlushTimeoutMs],
   ];
   for (const [field, value] of numericOptions) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
@@ -846,6 +895,9 @@ export function createDaemonIpcListenerSet(
           ...(options.handshakeTimeoutMs === undefined
             ? {}
             : { handshakeTimeoutMs: options.handshakeTimeoutMs }),
+          ...(options.failureFlushTimeoutMs === undefined
+            ? {}
+            : { failureFlushTimeoutMs: options.failureFlushTimeoutMs }),
           ...(options.scheduler === undefined ? {} : { scheduler: options.scheduler }),
         });
         sessions.add(session);
