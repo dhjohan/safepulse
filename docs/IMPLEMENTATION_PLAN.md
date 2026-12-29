@@ -115,8 +115,28 @@ PRs #82–#92 followed E4 on `main`:
 - #91 `fix(daemon): stop the shutdown sweep retrying a failed unbind`
 - #92 `chore(fingerprint): format the generated corpus in corpus:generate`
 
-Open issues: **#76** (coordinated Node 22 → 26 upgrade) and **#77** (flaky
-`ipc-binder` probe under Ubuntu CI load).
+PRs #93–#96 continued the post-E4 review fixes; #93 closed the flaky-probe issue:
+
+- #93 `fix(daemon): retry inconclusive endpoint probes in ipc-binder tests` (closes #77)
+- #94 `fix(daemon): observe teardown failures across reacquisition and close D-11`
+- #95 `fix(ledger): verify full intent projections and refuse compacted retry grants`
+- #96 `docs: reconcile post-E4 ledger history, tracker, and stale comments`
+
+PRs #97–#105 are the approved remediation of the deferred-findings review (findings
+1–11 plus review finding F-A), one PR per approved sub-step:
+
+- #97 `fix(fingerprint): stop secret flags from swallowing long flags`
+- #98 `fix(fingerprint): validate MCP manifest and resolve duplicate entries`
+- #99 `fix(ledger): reject non-canonical metadata in prepareIntent`
+- #100 `fix(ledger): make ownership acquisition atomic and clock-consistent`
+- #101 `fix(ledger): bound clock failures and derive collision blocker state`
+- #102 `fix(daemon): reserve the handshake id and latch the client terminal state`
+- #103 `fix(daemon): bound failure-frame flush and destroy stalled IPC sockets`
+- #104 `fix(daemon): return E_DAEMON_DRAIN_ABANDONED when quiesce is overtaken`
+- #105 `fix(fingerprint): stop short secret flags swallowing long flags`
+
+Open issues: **#76** (coordinated Node 22 → 26 upgrade). Issue **#77** (flaky
+`ipc-binder` probe under Ubuntu CI load) is closed by #93.
 
 **Phase 5 sequencing is not yet decided.** `README.md` puts CLI shims and operator
 controls before MCP/HTTP, while this plan groups MCP/CLI/HTTP in Phase 5 and operator

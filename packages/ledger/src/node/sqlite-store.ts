@@ -1050,7 +1050,15 @@ class SqliteLedgerCore {
         const blocker: CollisionBlocker = {
           naturalKey: target.naturalKey,
           intentId: existing.intent_id,
-          state: target.targetState,
+          // The blocker names the state of the claim that is actually blocking,
+          // not the candidate target's state, matching evaluateClaims.
+          state:
+            this.claimTargetState(existing.intent_id, existing.target_id) ??
+            (existing.disposition === 'COMMITTED'
+              ? 'COMMITTED'
+              : existing.disposition === 'UNRESOLVED'
+                ? 'UNKNOWN_OUTCOME'
+                : 'ABORTED'),
           code:
             existing.disposition === 'COMMITTED'
               ? 'E_ALREADY_COMMITTED'
@@ -1867,7 +1875,14 @@ class SqliteLedgerCore {
         const total = this.count('intents');
         const recoveredIntentIds: Identifier[] = [];
 
-        const renewalDeadline = { nextAtMs: this.nowMs() + this.heartbeatIntervalMs };
+        let renewalDeadline: { nextAtMs: number };
+        try {
+          renewalDeadline = { nextAtMs: this.nowMs() + this.heartbeatIntervalMs };
+        } catch {
+          // A clock fault proves nothing about ownership, so this fences the
+          // sweep only: ownership is not latched and a later renewal can proceed.
+          return failure(clockFailure());
+        }
         for (const row of rows) {
           // A sweep over many records can outlive the lease. Renew by elapsed time, not
           // by record count: a count is too eager for fast records and too late for slow
@@ -1984,7 +1999,14 @@ class SqliteLedgerCore {
         .all(policy.batchSize * 4) as IntentRow[];
 
       const compactedIntentIds: Identifier[] = [];
-      const renewalDeadline = { nextAtMs: this.nowMs() + this.heartbeatIntervalMs };
+      let renewalDeadline: { nextAtMs: number };
+      try {
+        renewalDeadline = { nextAtMs: this.nowMs() + this.heartbeatIntervalMs };
+      } catch {
+        // A clock fault proves nothing about ownership, so this fences the
+        // sweep only: ownership is not latched and a later renewal can proceed.
+        return failure(clockFailure());
+      }
       for (const row of rows) {
         const renewed = this.renewOwnershipIfDue(renewalDeadline);
         if (!renewed.ok) {
