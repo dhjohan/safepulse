@@ -122,7 +122,7 @@ PRs #93–#96 continued the post-E4 review fixes; #93 closed the flaky-probe iss
 - #95 `fix(ledger): verify full intent projections and refuse compacted retry grants`
 - #96 `docs: reconcile post-E4 ledger history, tracker, and stale comments`
 
-PRs #97–#105 are the approved remediation of the deferred-findings review (findings
+PRs #97–#108 are the approved remediation of the deferred-findings review (findings
 1–11 plus review finding F-A), one PR per approved sub-step:
 
 - #97 `fix(fingerprint): stop secret flags from swallowing long flags`
@@ -134,16 +134,34 @@ PRs #97–#105 are the approved remediation of the deferred-findings review (fin
 - #103 `fix(daemon): bound failure-frame flush and destroy stalled IPC sockets`
 - #104 `fix(daemon): return E_DAEMON_DRAIN_ABANDONED when quiesce is overtaken`
 - #105 `fix(fingerprint): stop short secret flags swallowing long flags`
+- #106 `fix(ledger): bound recovery renewal clock and name the blocking claim state`
+- #107 `fix(daemon): bound the normal response drain wait on IPC connections`
+- #108 `fix(schema): refuse grant coverage of unknown-outcome collision targets`
+
+Node runtime upgrade (closes #76):
+
+- #109 `chore: coordinated Node 22 to 26 upgrade`
+
+Phase 5 vertical-slice plan (PR #110):
+
+- #110 `docs: record vertical-slice Phase 5A sequencing and ADR 0010`
 
 Open issues: none. Issue **#77** (flaky `ipc-binder` probe under Ubuntu CI load) is closed
-by #93; issue **#76** (coordinated Node 22 → 26 upgrade) is closed by the Node 26 upgrade.
+by #93; issue **#76** (coordinated Node 22 → 26 upgrade) is closed by #109.
 
 **Phase 5 sequencing is resolved: a vertical slice.** The order is daemon host
 (`ledgerd`) → minimal operator CLI → CLI shims (`gh pr create` first) →
 read-only reconcilers → MCP/HTTP. The vertical-slice steps land as focused PRs,
 one at a time: 5A.1 plan + ADR 0010, 5A.2 `ledgerd` host, 5A.3 operator CLI,
-5A.4 first CLI shim. Phase 5 (interception surfaces) remains NOT STARTED
-(needs approval).
+5A.4 first CLI shim.
+
+Status per sub-step:
+
+- 5A.1 plan + ADR 0010 — DONE (PR #110, `5d62d29`).
+- 5A.2 `ledgerd` host — NOT STARTED (needs approval).
+- 5A.3 operator CLI — NOT STARTED (needs approval).
+- 5A.4 first CLI shim — NOT STARTED (needs approval).
+- Remaining Phase 5 interception surfaces (MCP/HTTP) — NOT STARTED (needs approval).
 
 ## Phase 5 — Interception surfaces — NOT STARTED (needs approval)
 
