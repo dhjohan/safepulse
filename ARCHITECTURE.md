@@ -39,13 +39,14 @@ Corepack), workspace `packages/*`, `strictPeerDependencies: true`,
 
 ### Per-package dependencies (exact)
 
-| Package                  | Dependencies                                                     | Notes                                                       |
-| :----------------------- | :--------------------------------------------------------------- | :---------------------------------------------------------- |
-| `@safepulse/schema`      | `zod@4.6.7`                                                      | Pure domain package.                                        |
-| `@safepulse/fingerprint` | none (dev: `@safepulse/schema` workspace)                        | Pure root export; `./node` is the only Node digest adapter. |
-| `@safepulse/ledger`      | `@safepulse/schema` (workspace), `better-sqlite3@13.2.0`         | dev: `@types/better-sqlite3@9.6.0`.                         |
-| `@safepulse/daemon`      | `@safepulse/ledger` (workspace), `@safepulse/schema` (workspace) | No native dependency of its own.                            |
-| `@safepulse/core`        | none                                                             | Vestigial (D-6); do not build on it.                        |
+| Package                  | Dependencies                                                     | Notes                                                               |
+| :----------------------- | :--------------------------------------------------------------- | :------------------------------------------------------------------ |
+| `@safepulse/schema`      | `zod@4.6.7`                                                      | Pure domain package.                                                |
+| `@safepulse/fingerprint` | none (dev: `@safepulse/schema` workspace)                        | Pure root export; `./node` is the only Node digest adapter.         |
+| `@safepulse/ledger`      | `@safepulse/schema` (workspace), `better-sqlite3@13.2.0`         | dev: `@types/better-sqlite3@9.6.0`.                                 |
+| `@safepulse/daemon`      | `@safepulse/ledger` (workspace), `@safepulse/schema` (workspace) | No native dependency of its own.                                    |
+| `@safepulse/cli`         | `@safepulse/daemon` (workspace), `@safepulse/schema` (workspace) | Private; operator CLI only, agent subcommands deferred to Phase 5B. |
+| `@safepulse/core`        | none                                                             | Vestigial (D-6); do not build on it.                                |
 
 ### Tooling pins (outside npm)
 
@@ -107,6 +108,9 @@ safepulse/
    │  ├─ src/                # pure contract (index, ports, claims, errors, types)
    │  ├─ src/node/           # SQLite implementation (sqlite-store, migrations, ownership…)
    │  └─ test/{integration/,recovery/,support/,workers/}
+   ├─ cli/
+   │  ├─ src/                # pure argv parser (parseCliArgv) + operator runner (runCli, ADR 0010 envelope/exit codes)
+   │  └─ test/integration/
    ├─ daemon/
    │  ├─ src/                # pure model + protocol + node-store + node-ipc-* (see below)
    │  └─ test/{integration/,recovery/,support/}
@@ -134,6 +138,7 @@ tooling and must not be committed.
 | `@safepulse/daemon`      | `./node`      | `dist/node-store.js`  | Real store-backed coordinator: open → integrity → recovery → bind → heartbeat → READY; agent/operator facades; IPC binder.                                     |
 | `@safepulse/daemon`      | `./node-ipc`  | `dist/node-ipc.js`    | Node IPC transport: framing, credentials, endpoints, client/listener set, coordinator-scoped dispatcher.                                                       |
 | `@safepulse/daemon`      | `./node-host` | `dist/node-host.js`   | Ledgerd host: wraps `createCoordinator` and the node-ipc credential/endpoint helpers.                                                                          |
+| `@safepulse/cli`         | `.`           | `dist/index.js`       | Operator CLI (`safepulse` bin): single-line JSON envelopes, ADR 0010 exit codes; operator-only commands.                                                       |
 | `@safepulse/core`        | `.`           | `dist/index.js`       | Vestigial toolchain probe (`CORE_PACKAGE_NAME`).                                                                                                               |
 
 ### Dependency direction and purity
@@ -142,6 +147,7 @@ tooling and must not be committed.
 @safepulse/schema  ←  @safepulse/ledger (runtime)
 @safepulse/schema  ←  @safepulse/fingerprint (dev only)
 @safepulse/ledger, @safepulse/schema  ←  @safepulse/daemon (runtime)
+@safepulse/daemon, @safepulse/schema  ←  @safepulse/cli (runtime)
 @safepulse/core    (standalone, vestigial)
 ```
 

@@ -210,6 +210,15 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.12)(vite@8.4.1(@types/node@26.6.12))
 
+  packages/cli:
+    dependencies:
+      '@safepulse/daemon':
+        specifier: workspace:*
+        version: link:../daemon
+      '@safepulse/schema':
+        specifier: workspace:*
+        version: link:../schema
+
   packages/core: {}
 
   packages/daemon:
