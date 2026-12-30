@@ -138,11 +138,12 @@ PRs #97–#105 are the approved remediation of the deferred-findings review (fin
 Open issues: none. Issue **#77** (flaky `ipc-binder` probe under Ubuntu CI load) is closed
 by #93; issue **#76** (coordinated Node 22 → 26 upgrade) is closed by the Node 26 upgrade.
 
-**Phase 5 sequencing is not yet decided.** `README.md` puts CLI shims and operator
-controls before MCP/HTTP, while this plan groups MCP/CLI/HTTP in Phase 5 and operator
-tooling in Phase 8. Before Phase 5 starts, resolve the order explicitly — for example
-a vertical slice (daemon host → minimal operator CLI → CLI shims → read-only
-reconcilers) before MCP/HTTP.
+**Phase 5 sequencing is resolved: a vertical slice.** The order is daemon host
+(`ledgerd`) → minimal operator CLI → CLI shims (`gh pr create` first) →
+read-only reconcilers → MCP/HTTP. The vertical-slice steps land as focused PRs,
+one at a time: 5A.1 plan + ADR 0010, 5A.2 `ledgerd` host, 5A.3 operator CLI,
+5A.4 first CLI shim. Phase 5 (interception surfaces) remains NOT STARTED
+(needs approval).
 
 ## Phase 5 — Interception surfaces — NOT STARTED (needs approval)
 
