@@ -279,7 +279,7 @@ adds the async facade.
 - Migrations are **forward-only**, versioned, applied each inside one transaction. An engine
   that finds an unknown newer version refuses to open rather than repair. No down migrations,
   no destructive changes.
-- Frozen migrations are SHA-256 guarded (`migrations-frozen.test.ts`); never edit version 1–4.
+- Frozen migrations are SHA-256 guarded (`migrations-frozen.test.ts`); never edit version 1–5.
 - Version 5 (`PROCESS_KEY_MIGRATION_VERSION`) adds `ledger_ownership.process_key` via
   `apply(db)` only when absent, converging three starting shapes (v4 pre-column, v4 edited
   in place, fresh bootstrap with column).
@@ -519,8 +519,9 @@ Treat these as guarded; changing any requires a new contract/ADR and coordinated
   general `dist/`, `build/`, `out/`, `coverage/`, `.turbo/`, `.cache/`. Regenerate with the
   owning tool (`pnpm build`, `pnpm --filter @safepulse/schema contracts:generate`,
   `pnpm install`, etc.). Never hand-edit generated corpus output.
-- **Frozen migrations** — `packages/ledger/src/node/migrations.ts` versions 1–4 are frozen
-  and SHA-256 guarded. Never edit a shipped migration; add a new forward-only version.
+- **Frozen migrations** — `packages/ledger/src/node/migrations.ts` versions 1–5 are frozen
+  and SHA-256 guarded (v5 also carries a behaviour manifest). Never edit a shipped
+  migration; add a new forward-only version.
 - **`packages/schema` purity** — `packages/schema/src` must not use Node I/O, time,
   randomness, network, process, filesystem, or environment access. Do not add a Node import
   or dependency there. `packages/schema` is a pure domain package (no ledger, daemon,
