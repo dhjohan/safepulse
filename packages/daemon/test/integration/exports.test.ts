@@ -18,6 +18,7 @@ import { DAEMON_ERROR_CODES } from '@safepulse/daemon';
 import * as daemon from '@safepulse/daemon';
 import * as daemonNode from '@safepulse/daemon/node';
 import * as daemonNodeIpc from '@safepulse/daemon/node-ipc';
+import * as daemonNodeHost from '@safepulse/daemon/node-host';
 
 const directories: string[] = [];
 
@@ -89,6 +90,8 @@ const NODE_IPC_EXPORTS = [
   'writeDaemonIpcCredentialFile',
 ] as const;
 
+const NODE_HOST_EXPORTS = ['createNodeHost', 'parseNodeHostArgv', 'startNodeHost'] as const;
+
 describe('daemon root exports', () => {
   test('the pure root exports its model', () => {
     for (const name of ROOT_EXPORTS) {
@@ -107,6 +110,13 @@ describe('daemon root exports', () => {
       expect(daemonNodeIpc, `missing export ${name}`).toHaveProperty(name);
     }
     expect(daemonNodeIpc).not.toHaveProperty('createCoordinator');
+  });
+
+  test('the node-host export exposes the host factory, argv parser, and CLI entry', () => {
+    for (const name of NODE_HOST_EXPORTS) {
+      expect(daemonNodeHost, `missing export ${name}`).toHaveProperty(name);
+    }
+    expect(daemonNodeHost).not.toHaveProperty('createCoordinator');
   });
 
   test('the pure root imports no Node built-in', () => {

@@ -123,17 +123,18 @@ tooling and must not be committed.
 
 ### Package / export surface
 
-| Package                  | Export       | Source entry          | Role                                                                                                                                                           |
-| :----------------------- | :----------- | :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@safepulse/schema`      | `.`          | `dist/index.js`       | Frozen intent records, state machine, evidence, errors, Zod schemas, generated JSON Schema. No Node I/O, time, randomness, network, process, fs, env in `src`. |
-| `@safepulse/fingerprint` | `.`          | `dist/index.js`       | Pure canonicalization (RFC 8785), redaction, classification, salted-HMAC equality. Machine salt injected by callers.                                           |
-| `@safepulse/fingerprint` | `./node`     | `dist/node-digest.js` | The only Node digest adapter.                                                                                                                                  |
-| `@safepulse/ledger`      | `.`          | `dist/index.js`       | Pure ledger contract: ports, results, errors, claims, ownership types, dispatch protocol.                                                                      |
-| `@safepulse/ledger`      | `./node`     | `dist/node-store.js`  | Synchronous SQLite WAL ledger (better-sqlite3), migrations, ownership/fencing, integrity, retention.                                                           |
-| `@safepulse/daemon`      | `.`          | `dist/index.js`       | Pure coordinator lifecycle state machine, admission matrix, outstanding-dispatch set, lifecycle types, bounded errors.                                         |
-| `@safepulse/daemon`      | `./node`     | `dist/node-store.js`  | Real store-backed coordinator: open → integrity → recovery → bind → heartbeat → READY; agent/operator facades; IPC binder.                                     |
-| `@safepulse/daemon`      | `./node-ipc` | `dist/node-ipc.js`    | Node IPC transport: framing, credentials, endpoints, client/listener set, coordinator-scoped dispatcher.                                                       |
-| `@safepulse/core`        | `.`          | `dist/index.js`       | Vestigial toolchain probe (`CORE_PACKAGE_NAME`).                                                                                                               |
+| Package                  | Export        | Source entry          | Role                                                                                                                                                           |
+| :----------------------- | :------------ | :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@safepulse/schema`      | `.`           | `dist/index.js`       | Frozen intent records, state machine, evidence, errors, Zod schemas, generated JSON Schema. No Node I/O, time, randomness, network, process, fs, env in `src`. |
+| `@safepulse/fingerprint` | `.`           | `dist/index.js`       | Pure canonicalization (RFC 8785), redaction, classification, salted-HMAC equality. Machine salt injected by callers.                                           |
+| `@safepulse/fingerprint` | `./node`      | `dist/node-digest.js` | The only Node digest adapter.                                                                                                                                  |
+| `@safepulse/ledger`      | `.`           | `dist/index.js`       | Pure ledger contract: ports, results, errors, claims, ownership types, dispatch protocol.                                                                      |
+| `@safepulse/ledger`      | `./node`      | `dist/node-store.js`  | Synchronous SQLite WAL ledger (better-sqlite3), migrations, ownership/fencing, integrity, retention.                                                           |
+| `@safepulse/daemon`      | `.`           | `dist/index.js`       | Pure coordinator lifecycle state machine, admission matrix, outstanding-dispatch set, lifecycle types, bounded errors.                                         |
+| `@safepulse/daemon`      | `./node`      | `dist/node-store.js`  | Real store-backed coordinator: open → integrity → recovery → bind → heartbeat → READY; agent/operator facades; IPC binder.                                     |
+| `@safepulse/daemon`      | `./node-ipc`  | `dist/node-ipc.js`    | Node IPC transport: framing, credentials, endpoints, client/listener set, coordinator-scoped dispatcher.                                                       |
+| `@safepulse/daemon`      | `./node-host` | `dist/node-host.js`   | Ledgerd host: wraps `createCoordinator` and the node-ipc credential/endpoint helpers.                                                                          |
+| `@safepulse/core`        | `.`           | `dist/index.js`       | Vestigial toolchain probe (`CORE_PACKAGE_NAME`).                                                                                                               |
 
 ### Dependency direction and purity
 
