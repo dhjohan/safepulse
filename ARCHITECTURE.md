@@ -8,7 +8,7 @@ or `AGENTS.md`, the contract and `AGENTS.md` win.
 
 See also: `README.md` (pitch, safety properties), `docs/IMPLEMENTATION_PLAN.md` (phased
 plan and status), `AGENTS.md` (binding contributor rules), `docs/deferred-findings.md`
-(known deferrals), `docs/adr/0001–0009` (accepted decisions).
+(known deferrals), `docs/adr/0001–0010` (accepted decisions).
 
 ---
 
@@ -85,7 +85,7 @@ safepulse/
 │  ├─ PULL_REQUEST_TEMPLATE.md
 │  └─ workflows/{quality,security}.yml
 ├─ docs/
-│  ├─ adr/0001–0009-*.md     # accepted architecture decisions
+│  ├─ adr/0001–0010-*.md     # accepted architecture decisions
 │  ├─ contracts/             # normative contracts v1
 │  │  ├─ intent-v1.md
 │  │  ├─ classification-v1.md
@@ -562,5 +562,5 @@ Treat these as guarded; changing any requires a new contract/ADR and coordinated
 | Classification / fingerprint contracts | `docs/contracts/classification-v1.md`, `docs/contracts/fingerprint-v1.md` |
 | Ledger storage, ownership, retention   | `docs/contracts/ledger-v1.md`, `packages/ledger/src/`                     |
 | Daemon lifecycle, facades, IPC         | `docs/contracts/daemon-v1.md`, `packages/daemon/src/`                     |
-| Accepted architecture decisions        | `docs/adr/0001–0009-*.md`                                                 |
+| Accepted architecture decisions        | `docs/adr/0001–0010-*.md`                                                 |
 | Known deferrals / corrections          | `docs/deferred-findings.md`                                               |
