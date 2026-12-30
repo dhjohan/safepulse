@@ -5,7 +5,7 @@
 
 import { afterEach, describe, expect, test } from 'vitest';
 
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -80,6 +80,75 @@ describe('createNodeHost', () => {
     expect(existsSync(agentPath)).toBe(true);
     const loaded = await loadDaemonIpcCredentialFile(agentPath);
     expect(loaded.ok).toBe(true);
+  });
+
+  test('provisions the agent credential when the runtimeDir does not exist yet', async () => {
+    const parent = directory();
+    const runtimeDir = join(parent, 'fresh');
+    const result = await daemonNodeHost.createNodeHost({
+      databasePath: join(parent, 'ledger.db'),
+      runtimeDir,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    const agentPath = join(runtimeDir, 'agent');
+    expect(existsSync(agentPath)).toBe(true);
+    const loaded = await loadDaemonIpcCredentialFile(agentPath);
+    expect(loaded.ok).toBe(true);
+  });
+
+  test('an existing invalid agent file is refused with its original load detail', async () => {
+    const dir = directory();
+    const agentPath = join(dir, 'agent');
+    writeFileSync(agentPath, 'not-a-credential\n');
+    chmodSync(agentPath, 0o600);
+    const result = await daemonNodeHost.createNodeHost({
+      databasePath: join(dir, 'ledger.db'),
+      runtimeDir: dir,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('unreachable');
+    }
+    expect(result.error.code).toBe('E_DAEMON_CONFIG');
+    expect(result.error.details['field']).toBe('credential');
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'an agent file accessible to group or others is refused on POSIX',
+    async () => {
+      const dir = directory();
+      const agentPath = join(dir, 'agent');
+      writeFileSync(agentPath, 'not-a-credential\n');
+      chmodSync(agentPath, 0o644);
+      const result = await daemonNodeHost.createNodeHost({
+        databasePath: join(dir, 'ledger.db'),
+        runtimeDir: dir,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) {
+        throw new Error('unreachable');
+      }
+      expect(result.error.code).toBe('E_DAEMON_CONFIG');
+      expect(result.error.details['field']).toBe('credentialMode');
+    },
+  );
+
+  test('a runtimeDir that cannot be a directory fails configuration', async () => {
+    const dir = directory();
+    const filePath = join(dir, 'not-a-dir');
+    writeFileSync(filePath, 'placeholder');
+    const result = await daemonNodeHost.createNodeHost({
+      databasePath: join(dir, 'ledger.db'),
+      runtimeDir: filePath,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('unreachable');
+    }
+    expect(result.error.code).toBe('E_DAEMON_CONFIG');
   });
 
   test('fails when the operator credential path does not exist', async () => {

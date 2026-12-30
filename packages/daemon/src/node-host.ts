@@ -8,10 +8,13 @@
  * coordinator or database exists).
  */
 
+import { existsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { DaemonStatus } from './index.js';
 import { daemonFailure, daemonOk, type CoordinatorResult, type DaemonResult } from './errors.js';
+import { ensureDaemonIpcRuntimeDirectory } from './node-ipc-endpoints.js';
 import { createCoordinator, type DaemonIpcOptions } from './node-store.js';
 import {
   generateDaemonIpcCredential,
@@ -112,6 +115,39 @@ export function parseNodeHostArgv(argv: readonly string[]): NodeHostArgvParseRes
 }
 
 /**
+ * Ensures the directory that will receive a provisioned agent credential
+ * exists before the write. The transport creates the owner-only POSIX runtime
+ * directory only at bind time, which is after this provisioning step; an
+ * explicitly requested credential path is the deployer's responsibility and
+ * is never auto-created.
+ */
+async function ensureAgentCredentialDirectory(
+  options: NodeHostOptions,
+): Promise<DaemonResult<void>> {
+  if (options.agentCredentialPath !== undefined || options.runtimeDir === undefined) {
+    return daemonOk(undefined);
+  }
+  if (process.platform === 'win32') {
+    try {
+      await mkdir(options.runtimeDir, { recursive: true });
+      return daemonOk(undefined);
+    } catch {
+      return daemonFailure(
+        'E_DAEMON_CONFIG',
+        'the runtime directory could not be created',
+        { field: 'runtimeDir' },
+        ['operator-action'],
+      );
+    }
+  }
+  const ensured = await ensureDaemonIpcRuntimeDirectory(options.runtimeDir);
+  if (!ensured.ok) {
+    return ensured;
+  }
+  return daemonOk(undefined);
+}
+
+/**
  * Creates a host: it resolves the role credentials (loading the agent file
  * if present and provisioning a fresh one otherwise; an explicitly requested
  * operator file must load), then wraps `createCoordinator` with the IPC
@@ -134,9 +170,18 @@ export async function createNodeHost(options: NodeHostOptions): Promise<NodeHost
   const loadedAgent = await loadDaemonIpcCredentialFile(agentPath);
   if (loadedAgent.ok) {
     agent = loadedAgent.value;
+  } else if (existsSync(agentPath)) {
+    // An existing but invalid file is never overwritten (`writeDaemonIpcCredentialFile`
+    // uses 'wx'), so surface the original load refusal: the real fault is the
+    // file's content or POSIX mode, not a failed write.
+    return loadedAgent;
   } else {
-    // Provision a fresh agent credential file. `writeDaemonIpcCredentialFile`
-    // never overwrites, so an existing invalid file stays a config error.
+    // Provision a fresh agent credential file, creating the runtime directory
+    // first when this is the derived default location.
+    const ensured = await ensureAgentCredentialDirectory(options);
+    if (!ensured.ok) {
+      return ensured;
+    }
     const credential = generateDaemonIpcCredential();
     const written = await writeDaemonIpcCredentialFile(agentPath, credential);
     if (!written.ok) {
