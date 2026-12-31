@@ -3,7 +3,9 @@
  *
  * Pipeline:
  *   config -> parseGhCreateArgv (exit 3) -> validateRealGhPath (exit 1)
- *   -> classifyMutationRequest (exit 3) -> fingerprintRequest with omit policy (exit 1)
+ *   -> classifyMutationRequest (exit 3) -> pre-dispatch anchor capture when a read
+ *   token is configured (exit 1 on failure, nothing prepared or sent)
+ *   -> fingerprintRequest with omit policy (exit 1)
  *   -> local parseDaemonIpcRequest (exit 1) -> resolve 'agent' endpoint -> load agent credential
  *   -> connect -> prepareIntent -> recordDispatchStart -> execReal
  *   -> commitDispatchedIntent (exit 0) or markUnknownOutcome (exit 2).
@@ -11,6 +13,7 @@
  * Never retries a mutation. Never calls markFailedSafe after recordDispatchStart.
  * Never persists raw argv, PR title/body, credentials, or gh stdout/stderr.
  * Never falls back to operator authority.
+ * Never falls back to GH_TOKEN or GITHUB_TOKEN for the read token.
  */
 
 import { execFile } from 'node:child_process';
@@ -31,6 +34,8 @@ import {
 } from '@safepulse/daemon/node-ipc';
 import { classifyMutationRequest, fingerprintRequest } from '@safepulse/fingerprint';
 import { createNodeDigestProvider } from '@safepulse/fingerprint/node';
+import { captureGithubPrPreDispatchAnchor, defaultHttpGet } from '@safepulse/reconciler/node';
+import { parseGithubPrNaturalKey } from '@safepulse/reconciler';
 import { REDACTION_POLICY_VERSION, type IntentPayload, type IntentRecord } from '@safepulse/schema';
 
 import { errorEnvelopeLine, unknownOutcomeEnvelopeLine, type EnvelopeError } from './envelope.js';
@@ -66,6 +71,12 @@ export type GhExecReal = (
   options: GhExecOptions,
 ) => Promise<GhExecResult>;
 
+export type CaptureAnchorResult =
+  | { readonly ok: true; readonly anchorRef: string }
+  | { readonly ok: false; readonly reason: string };
+
+export type CaptureAnchorFn = (naturalKey: string, token: string) => Promise<CaptureAnchorResult>;
+
 export interface GhShimIo {
   writeStdout(chunk: string): void;
   writeStderr(line: string): void;
@@ -79,6 +90,7 @@ export interface RunGhShimDeps {
   readonly makeUuid?: () => string;
   readonly execReal?: GhExecReal;
   readonly selfBinPath?: string;
+  readonly captureAnchor?: CaptureAnchorFn;
 }
 
 const defaultIo: GhShimIo = {
@@ -130,6 +142,17 @@ function defaultExecReal(
       },
     );
   });
+}
+
+async function defaultCaptureAnchor(
+  naturalKey: string,
+  token: string,
+): Promise<CaptureAnchorResult> {
+  const parsedKey = parseGithubPrNaturalKey(naturalKey);
+  if (parsedKey === null) {
+    return { ok: false, reason: 'invalid-natural-key' };
+  }
+  return captureGithubPrPreDispatchAnchor(parsedKey, { httpGet: defaultHttpGet, token });
 }
 
 function usageError(field: string, message: string): EnvelopeError {
@@ -272,6 +295,7 @@ export async function runGhShim(
   const makeUuid = deps.makeUuid ?? randomUUID;
   const execReal = deps.execReal ?? defaultExecReal;
   const selfBinPath = deps.selfBinPath ?? SHIM_BIN_PATH;
+  const captureAnchor = deps.captureAnchor ?? defaultCaptureAnchor;
 
   // 1. Config check (exit 1).
   const loadedConfig = loadGhShimConfigFromEnv(env, { platform });
@@ -329,6 +353,31 @@ export async function runGhShim(
     return 3;
   }
 
+  // 4b. Pre-dispatch read-only anchor capture (only when a read token is configured).
+  // A failed capture aborts before anything is prepared or sent; the envelope is
+  // fully static so the read token and upstream text can never leak into output.
+  let anchorRef: string | null = null;
+  if (config.githubReadToken !== undefined) {
+    let anchorResult: CaptureAnchorResult;
+    try {
+      anchorResult = await captureAnchor(parsedArgv.value.naturalKey, config.githubReadToken);
+    } catch {
+      anchorResult = { ok: false, reason: 'http-error' };
+    }
+    if (!anchorResult.ok) {
+      io.writeStderr(
+        errorEnvelopeLine(PRE_DISPATCH_REQUEST_ID, {
+          code: 'E_SHIM_ANCHOR',
+          message: 'pre-dispatch anchor capture failed; nothing was sent',
+          details: { phase: 'anchor' },
+          agentActions: ['operator-action'],
+        }),
+      );
+      return 1;
+    }
+    anchorRef = anchorResult.anchorRef;
+  }
+
   // 5. Fingerprint & redact before any IPC or persistence. Explicit 'omit'
   // policy avoids requiring a machine-salt file in 5A.4 while guaranteeing
   // zero secret leakage.
@@ -376,8 +425,9 @@ export async function runGhShim(
           sha256: fingerprinted.value.payloadSha256,
         };
 
-  // Canonical fresh-prepare shape required by sqlite-store.ts.
-  // anchorRef is null honestly: pre-dispatch read-only probing arrives in Phase 6.
+  // Canonical fresh-prepare shape required by sqlite-store.ts. anchorRef is
+  // captured pre-dispatch when a read token is configured; otherwise null
+  // (reconciliation disabled, preserving backward compatibility).
   const candidate: IntentRecord = {
     version: 1,
     intentId,
@@ -396,7 +446,7 @@ export async function runGhShim(
         naturalKey: parsedArgv.value.naturalKey,
         targetState: 'INTENT_PREPARED',
         payloadSha256: fingerprinted.value.payloadSha256,
-        anchorRef: null,
+        anchorRef,
         evidenceRefs: [],
       },
     ],

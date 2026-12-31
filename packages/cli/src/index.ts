@@ -35,6 +35,8 @@ export {
 
 export {
   runGhShim,
+  type CaptureAnchorFn,
+  type CaptureAnchorResult,
   type GhExecOptions,
   type GhExecReal,
   type GhExecResult,

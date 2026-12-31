@@ -442,6 +442,35 @@ describe('loadGhShimConfigFromEnv', () => {
       expect(goodTimeouts.config.execTimeoutMs).toBe(9000);
     }
   });
+
+  test('accepts a non-empty read token and rejects an empty one without falling back to GH_TOKEN', () => {
+    const withToken = loadGhShimConfigFromEnv(
+      { ...required, SAFEPULSE_GITHUB_READ_TOKEN: 'read-token-value', GH_TOKEN: 'fallback-token' },
+      { platform: 'win32' },
+    );
+    expect(withToken.ok).toBe(true);
+    if (withToken.ok) {
+      expect(withToken.config.githubReadToken).toBe('read-token-value');
+    }
+
+    const emptyToken = loadGhShimConfigFromEnv(
+      { ...required, SAFEPULSE_GITHUB_READ_TOKEN: '', GH_TOKEN: 'fallback-token' },
+      { platform: 'win32' },
+    );
+    expect(emptyToken.ok).toBe(false);
+    if (!emptyToken.ok) {
+      expect(emptyToken.field).toBe('githubReadToken');
+    }
+
+    const withoutToken = loadGhShimConfigFromEnv(
+      { ...required, GH_TOKEN: 'fallback-token' },
+      { platform: 'win32' },
+    );
+    expect(withoutToken.ok).toBe(true);
+    if (withoutToken.ok) {
+      expect(withoutToken.config.githubReadToken).toBeUndefined();
+    }
+  });
 });
 
 describe('sanitizeChildEnv', () => {
@@ -451,6 +480,7 @@ describe('sanitizeChildEnv', () => {
       SAFEPULSE_INSTANCE: 'ledgerd',
       safepulse_real_gh: '/usr/bin/gh',
       SAFEPULSE_RESPONSE_TIMEOUT_MS: '5000',
+      SAFEPULSE_GITHUB_READ_TOKEN: 'read-token-value',
       GH_TOKEN: 'gh-token-value',
       GITHUB_TOKEN: 'github-token-value',
       PATH: '/usr/bin',

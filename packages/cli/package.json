@@ -27,6 +27,7 @@
   "dependencies": {
     "@safepulse/daemon": "workspace:*",
     "@safepulse/fingerprint": "workspace:*",
+    "@safepulse/reconciler": "workspace:*",
     "@safepulse/schema": "workspace:*"
   }
 }
