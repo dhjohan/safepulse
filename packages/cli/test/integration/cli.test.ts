@@ -9,9 +9,11 @@
 
 import { afterEach, describe, expect, test } from 'vitest';
 
+import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createNodeHost, type NodeHost } from '@safepulse/daemon/node-host';
 import {
@@ -121,6 +123,18 @@ function singleLine(lines: readonly string[]): string {
     throw new Error(`expected exactly one line, got ${String(lines.length)}`);
   }
   return line;
+}
+
+const TS = '2026-02-01T10:00:00Z';
+
+function errorOf(line: string): Record<string, unknown> {
+  const envelope = parseEnvelope(line);
+  const result = envelope['result'] as Record<string, unknown> | undefined;
+  if (result !== undefined) {
+    return result['error'] as Record<string, unknown>;
+  }
+  // Outcome-UNKNOWN frames carry the error at the top level.
+  return envelope['error'] as Record<string, unknown>;
 }
 
 describe('safepulse operator CLI', () => {
@@ -294,5 +308,179 @@ describe('safepulse operator CLI', () => {
       unknown
     >;
     expect(error['code']).toBe('E_DAEMON_CONFIG');
+  });
+
+  test('shutdown over IPC exits 2 with an UNKNOWN envelope', async () => {
+    const fixture = await startHost();
+    // The daemon tears the listener down before the response frame can be
+    // delivered, so the client observes a disconnect after its request was
+    // sent. That is the conservative outcome contract, not a hang.
+    const { exitCode, captured } = await captureIo(fixture, ['shutdown']);
+
+    expect(exitCode).toBe(2);
+    expect(captured.stdout).toEqual([]);
+    expect(captured.stderr).toHaveLength(1);
+    const envelope = parseEnvelope(singleLine(captured.stderr));
+    expect(envelope['outcome']).toBe('UNKNOWN');
+    const error = errorOf(singleLine(captured.stderr));
+    expect(error['code']).toBe('E_DAEMON_OUTCOME_UNKNOWN');
+  });
+
+  test('a wrong operator credential is refused with exit 1', async () => {
+    const fixture = await startHost();
+    const wrongPath = join(fixture.directory, 'wrong');
+    const wrongWrite = await writeDaemonIpcCredentialFile(wrongPath, generateDaemonIpcCredential());
+    if (!wrongWrite.ok) {
+      throw new Error(`fixture could not write the wrong credential: ${wrongWrite.error.code}`);
+    }
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io: CliIo = {
+      writeStdout: (line) => stdout.push(line),
+      writeStderr: (line) => stderr.push(line),
+    };
+    const exitCode = await runCli(
+      [
+        'status',
+        '--operator-credential',
+        wrongPath,
+        '--runtime-dir',
+        fixture.runtimeDir,
+        '--instance',
+        fixture.instance,
+      ],
+      io,
+    );
+
+    expect(exitCode).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(stderr).toHaveLength(1);
+    const error = errorOf(singleLine(stderr));
+    expect(error['code']).toBe('E_DAEMON_UNAUTHORIZED');
+  });
+
+  test('recovery run while READY is refused with exit 1', async () => {
+    const fixture = await startHost();
+    const { exitCode, captured } = await captureIo(fixture, [
+      'recovery',
+      'run',
+      '--recovered-at',
+      TS,
+    ]);
+
+    expect(exitCode).toBe(1);
+    expect(captured.stdout).toEqual([]);
+    const error = errorOf(singleLine(captured.stderr));
+    expect(error['code']).toBe('E_DAEMON_NOT_READY');
+  });
+
+  test('recovery run after a drained quiesce is admitted and returns a report', async () => {
+    const fixture = await startHost();
+    const quiesced = await captureIo(fixture, ['quiesce']);
+    expect(quiesced.exitCode).toBe(0);
+
+    const { exitCode, captured } = await captureIo(fixture, [
+      'recovery',
+      'run',
+      '--recovered-at',
+      TS,
+    ]);
+
+    expect(exitCode).toBe(0);
+    expect(captured.stderr).toEqual([]);
+    const envelope = parseEnvelope(singleLine(captured.stdout));
+    const result = envelope['result'] as Record<string, unknown>;
+    expect(result['ok']).toBe(true);
+    const value = result['value'] as Record<string, unknown>;
+    expect(value['recoveredIntentIds']).toEqual([]);
+  });
+
+  test('retention run while READY is admitted and returns a report', async () => {
+    const fixture = await startHost();
+    const { exitCode, captured } = await captureIo(fixture, [
+      'retention',
+      'run',
+      '--retained-at',
+      TS,
+      '--max-failed-safe-age-days',
+      '0',
+      '--batch-size',
+      '1',
+    ]);
+
+    expect(exitCode).toBe(0);
+    expect(captured.stderr).toEqual([]);
+    const envelope = parseEnvelope(singleLine(captured.stdout));
+    const result = envelope['result'] as Record<string, unknown>;
+    expect(result['ok']).toBe(true);
+    const value = result['value'] as Record<string, unknown>;
+    expect(value['compactedIntentIds']).toEqual([]);
+  });
+
+  test('reacquire while HEALTHY is refused with exit 1', async () => {
+    const fixture = await startHost();
+    const { exitCode, captured } = await captureIo(fixture, ['reacquire']);
+
+    expect(exitCode).toBe(1);
+    expect(captured.stdout).toEqual([]);
+    const error = errorOf(singleLine(captured.stderr));
+    expect(error['code']).toBe('E_DAEMON_NOT_READY');
+  });
+
+  test('resume after quiesce returns the daemon to READY', async () => {
+    const fixture = await startHost();
+    const quiesced = await captureIo(fixture, ['quiesce']);
+    expect(quiesced.exitCode).toBe(0);
+
+    const { exitCode, captured } = await captureIo(fixture, ['resume']);
+
+    expect(exitCode).toBe(0);
+    expect(captured.stderr).toEqual([]);
+    const envelope = parseEnvelope(singleLine(captured.stdout));
+    const result = envelope['result'] as Record<string, unknown>;
+    expect(result['ok']).toBe(true);
+    const value = result['value'] as Record<string, unknown>;
+    expect(value['lifecycle']).toBe('READY');
+  });
+
+  test('the bin wrapper runs the CLI as a subprocess and exits 0', async () => {
+    const fixture = await startHost();
+    const bin = fileURLToPath(new URL('../../bin/safepulse.mjs', import.meta.url));
+    const outcome = await new Promise<{ exitCode: number | null; stdout: string; stderr: string }>(
+      (resolve, reject) => {
+        execFile(
+          process.execPath,
+          [
+            bin,
+            'status',
+            '--operator-credential',
+            fixture.operatorPath,
+            '--runtime-dir',
+            fixture.runtimeDir,
+            '--instance',
+            fixture.instance,
+          ],
+          { shell: false, timeout: 30_000 },
+          (error, stdout, stderr) => {
+            if (error && typeof error.code !== 'number') {
+              reject(new Error(`bin wrapper could not start: ${error.message}`));
+              return;
+            }
+            resolve({
+              exitCode: error ? (typeof error.code === 'number' ? error.code : null) : 0,
+              stdout,
+              stderr,
+            });
+          },
+        );
+      },
+    );
+
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.stderr).toBe('');
+    const envelope = parseEnvelope(outcome.stdout.trim());
+    expect(envelope['id']).toBe(CLI_REQUEST_ID);
+    const result = envelope['result'] as Record<string, unknown>;
+    expect(result['ok']).toBe(true);
   });
 });
