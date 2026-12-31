@@ -24,6 +24,7 @@ import {
   runCli,
   runGhShim,
   type CliIo,
+  type CaptureAnchorFn,
   type GhExecOptions,
   type GhExecReal,
   type GhExecResult,
@@ -176,6 +177,7 @@ function runShim(
   fixture: ShimFixture,
   execReal: GhExecReal,
   env: Readonly<Record<string, string | undefined>> = fixture.env,
+  captureAnchor?: CaptureAnchorFn,
 ): Promise<{ readonly exitCode: number; readonly captured: CapturedShim }> {
   const stdout: string[] = [];
   const stderr: string[] = [];
@@ -191,6 +193,7 @@ function runShim(
     nowMs: () => FIXED_NOW_MS,
     makeUuid,
     execReal,
+    ...(captureAnchor === undefined ? {} : { captureAnchor }),
   }).then((exitCode) => ({ exitCode, captured: { stdout, stderr, rawStderr } }));
 }
 
@@ -543,6 +546,81 @@ describe('safepulse-gh shim', () => {
       expect(key.toUpperCase().startsWith('SAFEPULSE_')).toBe(false);
     }
     expect(childEnv['GH_TOKEN']).toBe('keep-me');
+  });
+
+  test('a configured read token captures a pre-dispatch anchor that is persisted on the intent', async () => {
+    const fixture = await startHost();
+    const { execReal, calls } = recordingExec(SUCCESS_EXEC);
+    const token = ['anchor', 'read', 'token', 'value'].join('-');
+    const env = { ...fixture.env, SAFEPULSE_GITHUB_READ_TOKEN: token };
+    let captureCalls = 0;
+    const captureAnchor: CaptureAnchorFn = (naturalKey, readToken) => {
+      captureCalls += 1;
+      expect(naturalKey).toBe('github:acme/widgets:pr:main:feat/one');
+      expect(readToken).toBe(token);
+      return Promise.resolve({ ok: true, anchorRef: 'ghpr1:m10:t1767225600' });
+    };
+
+    const { exitCode } = await runShim(VALID_ARGV, fixture, execReal, env, captureAnchor);
+
+    expect(exitCode).toBe(0);
+    expect(captureCalls).toBe(1);
+    expect(calls).toHaveLength(1);
+    const childEnv = calls[0]?.options.env ?? {};
+    expect(childEnv['SAFEPULSE_GITHUB_READ_TOKEN']).toBeUndefined();
+    expect(JSON.stringify(calls[0]?.options.env)).not.toContain(token);
+
+    const { record } = await getIntent(fixture, firstIntentId());
+    const targets = record['targets'] as readonly Record<string, unknown>[];
+    expect(targets[0]?.['anchorRef']).toBe('ghpr1:m10:t1767225600');
+  });
+
+  test('a failed anchor capture refuses before any intent is prepared or gh is invoked', async () => {
+    const fixture = await startHost();
+    const { execReal, calls } = recordingExec(SUCCESS_EXEC);
+    const token = ['anchor', 'read', 'token', 'value'].join('-');
+    const env = { ...fixture.env, SAFEPULSE_GITHUB_READ_TOKEN: token };
+    let captureCalls = 0;
+    const captureAnchor: CaptureAnchorFn = () => {
+      captureCalls += 1;
+      return Promise.resolve({ ok: false, reason: 'http-timeout' });
+    };
+
+    const { exitCode, captured } = await runShim(VALID_ARGV, fixture, execReal, env, captureAnchor);
+
+    expect(exitCode).toBe(1);
+    expect(captureCalls).toBe(1);
+    expect(calls).toHaveLength(0);
+    expect(captured.stdout).toEqual([]);
+    expect(captured.rawStderr).toEqual([]);
+    expect(errorOf(singleLine(captured.stderr))['code']).toBe('E_SHIM_ANCHOR');
+
+    const lookup = await runOperator(fixture, ['intent', 'get', firstIntentId()]);
+    expect(lookup.exitCode).toBe(1);
+    expect(errorOf(singleLine(lookup.stderr))['code']).toBe('E_LEDGER_NOT_FOUND');
+  });
+
+  test('anchor failure envelopes never contain the read token, even for hostile captureAnchor results', async () => {
+    const fixture = await startHost();
+    const { execReal, calls } = recordingExec(SUCCESS_EXEC);
+    const token = ['ghp', 'a'.repeat(36)].join('_');
+    const env = { ...fixture.env, SAFEPULSE_GITHUB_READ_TOKEN: token };
+
+    const throwing: CaptureAnchorFn = () => {
+      throw new Error(`token was ${token}`);
+    };
+    const throwingOutcome = await runShim(VALID_ARGV, fixture, execReal, env, throwing);
+    expect(throwingOutcome.exitCode).toBe(1);
+    expect(JSON.stringify(throwingOutcome.captured)).not.toContain(token);
+    expect(errorOf(singleLine(throwingOutcome.captured.stderr))['code']).toBe('E_SHIM_ANCHOR');
+
+    const leaking: CaptureAnchorFn = () => Promise.resolve({ ok: false, reason: token });
+    const leakingOutcome = await runShim(VALID_ARGV, fixture, execReal, env, leaking);
+    expect(leakingOutcome.exitCode).toBe(1);
+    expect(JSON.stringify(leakingOutcome.captured)).not.toContain(token);
+    expect(errorOf(singleLine(leakingOutcome.captured.stderr))['code']).toBe('E_SHIM_ANCHOR');
+
+    expect(calls).toHaveLength(0);
   });
 });
 

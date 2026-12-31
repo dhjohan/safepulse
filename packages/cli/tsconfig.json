@@ -5,6 +5,8 @@
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
+      "@safepulse/reconciler": ["../reconciler/src/index.ts"],
+      "@safepulse/reconciler/node": ["../reconciler/src/node.ts"],
       "@safepulse/cli": ["./src/index.ts"],
       "@safepulse/daemon": ["../daemon/src/index.ts"],
       "@safepulse/daemon/node-ipc": ["../daemon/src/node-ipc.ts"],

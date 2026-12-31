@@ -36,6 +36,7 @@ export interface GhShimConfig {
   readonly agentId: string;
   readonly responseTimeoutMs?: number;
   readonly execTimeoutMs: number;
+  readonly githubReadToken?: string;
 }
 
 export type GhShimConfigResult =
@@ -385,6 +386,18 @@ export function loadGhShimConfigFromEnv(
     execTimeoutMs = parsed;
   }
 
+  // Optional read-only GitHub token for pre-dispatch anchor capture. Never falls
+  // back to GH_TOKEN or GITHUB_TOKEN; empty string is a configuration error.
+  const rawGithubReadToken = env['SAFEPULSE_GITHUB_READ_TOKEN'];
+  if (rawGithubReadToken === '') {
+    return {
+      ok: false,
+      field: 'githubReadToken',
+      message: 'SAFEPULSE_GITHUB_READ_TOKEN must not be empty when set',
+    };
+  }
+  const githubReadToken = rawGithubReadToken;
+
   return {
     ok: true,
     config: {
@@ -395,6 +408,7 @@ export function loadGhShimConfigFromEnv(
       execTimeoutMs,
       ...(runtimeDir === undefined ? {} : { runtimeDir }),
       ...(responseTimeoutMs === undefined ? {} : { responseTimeoutMs }),
+      ...(githubReadToken === undefined ? {} : { githubReadToken }),
     },
   };
 }
