@@ -19,3 +19,25 @@ export {
   type CliConnectionOptions,
   type CliOptions,
 } from './argv.js';
+
+export {
+  DEFAULT_GH_AGENT_ID,
+  DEFAULT_GH_EXEC_TIMEOUT_MS,
+  loadGhShimConfigFromEnv,
+  monotonicIso,
+  parseGhCreateArgv,
+  sanitizeChildEnv,
+  type GhCreateParseResult,
+  type GhShimConfig,
+  type GhShimConfigResult,
+  type ParsedGhCreate,
+} from './gh-argv.js';
+
+export {
+  runGhShim,
+  type GhExecOptions,
+  type GhExecReal,
+  type GhExecResult,
+  type GhShimIo,
+  type RunGhShimDeps,
+} from './gh-shim.js';

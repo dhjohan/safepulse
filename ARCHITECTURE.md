@@ -1,8 +1,9 @@
 # SafePulse Architecture
 
 **Status:** pre-alpha. This document describes the repository as merged on `main` after
-E4.4: the E4 phase is complete. Post-E4 work (interception, reconcilers, sandbox
-anti-bypass, operator tooling) requires explicit approval. Normative behaviour lives in
+Phase 5A.4: the E4 phase and the Phase 5A vertical slice (5A.1–5A.4) are complete.
+Further post-E4 work (remaining interception surfaces, reconcilers, sandbox
+anti-bypass, operator TUI) requires explicit approval. Normative behaviour lives in
 `docs/contracts/*`; this file is a map, not a contract. When it disagrees with a contract
 or `AGENTS.md`, the contract and `AGENTS.md` win.
 
@@ -39,14 +40,14 @@ Corepack), workspace `packages/*`, `strictPeerDependencies: true`,
 
 ### Per-package dependencies (exact)
 
-| Package                  | Dependencies                                                     | Notes                                                                                                                                                  |
-| :----------------------- | :--------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@safepulse/schema`      | `zod@4.6.7`                                                      | Pure domain package.                                                                                                                                   |
-| `@safepulse/fingerprint` | none (dev: `@safepulse/schema` workspace)                        | Pure root export; `./node` is the only Node digest adapter.                                                                                            |
-| `@safepulse/ledger`      | `@safepulse/schema` (workspace), `better-sqlite3@13.2.0`         | dev: `@types/better-sqlite3@9.6.0`.                                                                                                                    |
-| `@safepulse/daemon`      | `@safepulse/ledger` (workspace), `@safepulse/schema` (workspace) | No native dependency of its own.                                                                                                                       |
-| `@safepulse/cli`         | `@safepulse/daemon` (workspace), `@safepulse/schema` (workspace) | Private; operator CLI (`safepulse`) now; agent CLI shims (`safepulse-gh`) arrive in 5A.4 as separate entrypoints with separate credentials (ADR 0010). |
-| `@safepulse/core`        | none                                                             | Vestigial (D-6); do not build on it.                                                                                                                   |
+| Package                  | Dependencies                                                                                           | Notes                                                                                                                                             |
+| :----------------------- | :----------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@safepulse/schema`      | `zod@4.6.7`                                                                                            | Pure domain package.                                                                                                                              |
+| `@safepulse/fingerprint` | none (dev: `@safepulse/schema` workspace)                                                              | Pure root export; `./node` is the only Node digest adapter.                                                                                       |
+| `@safepulse/ledger`      | `@safepulse/schema` (workspace), `better-sqlite3@13.2.0`                                               | dev: `@types/better-sqlite3@9.6.0`.                                                                                                               |
+| `@safepulse/daemon`      | `@safepulse/ledger` (workspace), `@safepulse/schema` (workspace)                                       | No native dependency of its own.                                                                                                                  |
+| `@safepulse/cli`         | `@safepulse/daemon` (workspace), `@safepulse/fingerprint` (workspace), `@safepulse/schema` (workspace) | Private; operator CLI (`safepulse`) and agent shim (`safepulse-gh`, `gh pr create`) as separate entrypoints with separate credentials (ADR 0010). |
+| `@safepulse/core`        | none                                                                                                   | Vestigial (D-6); do not build on it.                                                                                                              |
 
 ### Tooling pins (outside npm)
 
@@ -165,8 +166,8 @@ tooling and must not be committed.
 
 - Pure (root export, no Node): `index.ts`, `lifecycle-model.ts`, `lifecycle-types.ts`,
   `outstanding.ts`, `protocol.ts`, `errors.ts`, plus co-located `*.test.ts`.
-- Node-only (`./node`, `./node-ipc`): `node-store.ts`, `node-ipc.ts`,
-  `node-ipc-{client,server,framing,credentials,endpoints,timers,dispatcher}.ts`.
+- Node-only (`./node`, `./node-ipc`, `./node-host`): `node-store.ts`, `node-host.ts`,
+  `node-ipc.ts`, `node-ipc-{client,server,framing,credentials,endpoints,timers,dispatcher}.ts`.
 
 ---
 
