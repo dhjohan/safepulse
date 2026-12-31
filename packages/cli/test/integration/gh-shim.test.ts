@@ -442,8 +442,7 @@ describe('safepulse-gh shim', () => {
 
   test('a thrown execReal after dispatch settles UNKNOWN_OUTCOME (never markFailedSafe)', async () => {
     const fixture = await startHost();
-    const execReal: GhExecReal = () =>
-      Promise.reject(new Error('synthetic spawn failure'));
+    const execReal: GhExecReal = () => Promise.reject(new Error('synthetic spawn failure'));
     const { exitCode, captured } = await runShim(VALID_ARGV, fixture, execReal);
 
     expect(exitCode).toBe(2);
