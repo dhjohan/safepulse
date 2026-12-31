@@ -25,8 +25,8 @@ const REPO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/u
 const BRANCH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
 const HEAD_PATTERN = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*:)?[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
 const ANCHOR_PATTERN = /^ghpr1:m([0-9]+):t([0-9]+)$/u;
-const NEXT_LINK_PATTERN = /<[^>]+>\s*;\s*rel\s*=\s*"?next"?/iu;
 const DIGITS_ONLY = /^[0-9]+$/u;
+const MAX_LINK_HEADER_LENGTH = 8192;
 
 export interface ParsedGithubPrNaturalKey {
   readonly owner: string;
@@ -224,9 +224,110 @@ export function buildGithubPrListUrl(
   return url.toString();
 }
 
+function isWhitespace(value: string | undefined): boolean {
+  return value === ' ' || value === '\t';
+}
+
+/** Linear scan for a Link header value carrying `rel="next"`; malformed input is conservative. */
+function hasRelNext(link: string): boolean {
+  if (link.length > MAX_LINK_HEADER_LENGTH) {
+    return true;
+  }
+  const lower = link.toLowerCase();
+  let index = 0;
+  while (index < lower.length) {
+    while (index < lower.length) {
+      const separator = lower[index];
+      if (separator !== ' ' && separator !== '\t' && separator !== ',') {
+        break;
+      }
+      index += 1;
+    }
+    if (index >= lower.length) {
+      return false;
+    }
+    if (lower[index] !== '<') {
+      return true;
+    }
+    const close = lower.indexOf('>', index + 1);
+    if (close === -1) {
+      return true;
+    }
+    index = close + 1;
+    while (index < lower.length) {
+      while (isWhitespace(lower[index])) {
+        index += 1;
+      }
+      const separator = lower[index];
+      if (separator === undefined) {
+        return false;
+      }
+      if (separator === ',') {
+        index += 1;
+        break;
+      }
+      if (separator !== ';') {
+        return true;
+      }
+      index += 1;
+      while (isWhitespace(lower[index])) {
+        index += 1;
+      }
+      const nameStart = index;
+      while (index < lower.length) {
+        const char = lower[index];
+        if (
+          char === undefined ||
+          char === '=' ||
+          char === ';' ||
+          char === ',' ||
+          isWhitespace(char)
+        ) {
+          break;
+        }
+        index += 1;
+      }
+      const name = lower.slice(nameStart, index);
+      while (isWhitespace(lower[index])) {
+        index += 1;
+      }
+      if (lower[index] !== '=') {
+        continue;
+      }
+      index += 1;
+      while (isWhitespace(lower[index])) {
+        index += 1;
+      }
+      let value: string;
+      if (lower[index] === '"') {
+        const quoteEnd = lower.indexOf('"', index + 1);
+        if (quoteEnd === -1) {
+          return true;
+        }
+        value = lower.slice(index + 1, quoteEnd);
+        index = quoteEnd + 1;
+      } else {
+        const valueStart = index;
+        while (index < lower.length) {
+          const char = lower[index];
+          if (char === undefined || char === ';' || char === ',') {
+            break;
+          }
+          index += 1;
+        }
+        value = lower.slice(valueStart, index).trim();
+      }
+      if (name === 'rel' && value.split(/[ \t]+/u).includes('next')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function hasNextPage(headers: Readonly<Record<string, string | undefined>>): boolean {
   const link = headers['link'];
-  return link !== undefined && NEXT_LINK_PATTERN.test(link);
+  return link !== undefined && hasRelNext(link);
 }
 
 function isPositiveCacheAge(headers: Readonly<Record<string, string | undefined>>): boolean {

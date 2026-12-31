@@ -454,6 +454,26 @@ describe('classifyGithubPrProbeResponse', () => {
     }
   });
 
+  test('link header parsing only rejects rel=next and treats malformed links conservatively', () => {
+    const prevOnly = classify(
+      intent,
+      response(200, [], {
+        link: '<https://api.github.com/repos/acme/widgets/pulls?page=0>; rel="prev"',
+      }),
+    );
+    expect(prevOnly.kind).toBe('absence');
+
+    const malformed = classify(
+      intent,
+      response(200, [], { link: '<https://api.github.com/unclosed' }),
+    );
+    expect(malformed.kind).toBe('inconclusive');
+    if (malformed.kind === 'inconclusive') {
+      expect(malformed.reason).toBe('RECONCILER_FAILURE');
+      expect(malformed.upstreamStatus).toBeNull();
+    }
+  });
+
   test('non-single-target and non-github natural keys are inconclusive', () => {
     const otherKey = makeIntent('ghpr1:m10:t1767225600', 'git:acme/widgets:main:abc');
     const decision = classify(otherKey, response(200, []));
