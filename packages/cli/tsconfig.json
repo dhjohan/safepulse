@@ -9,6 +9,8 @@
       "@safepulse/daemon": ["../daemon/src/index.ts"],
       "@safepulse/daemon/node-ipc": ["../daemon/src/node-ipc.ts"],
       "@safepulse/daemon/node-host": ["../daemon/src/node-host.ts"],
+      "@safepulse/fingerprint": ["../fingerprint/src/index.ts"],
+      "@safepulse/fingerprint/node": ["../fingerprint/src/node-digest.ts"],
       "@safepulse/ledger": ["../ledger/src/index.ts"],
       "@safepulse/ledger/node": ["../ledger/src/node-store.ts"],
       "@safepulse/schema": ["../schema/src/index.ts"]

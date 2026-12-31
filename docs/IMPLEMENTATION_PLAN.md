@@ -4,9 +4,10 @@ This is the phased implementation plan and status tracker for SafePulse. It is t
 plan of record; normative behavior lives in `docs/contracts/*` and binding contributor
 rules live in `AGENTS.md`. When this file disagrees with a contract, the contract wins.
 
-Current status: **pre-alpha**, Phase 0–E4 complete. E4.4 (contract/handoff/deferred
-reconciliation) closed the phase.
-**Everything after E4 requires explicit approval; the project stops after E4 until then.**
+Current status: **pre-alpha**, Phase 0–E4 and Phase 5A (5A.1–5A.4) complete. E4.4
+(contract/handoff/deferred reconciliation) closed Phase 4; the 5A vertical slice landed
+the `ledgerd` host, operator CLI, and first agent shim.
+**Everything after E4 requires explicit approval; the project stops after each approved step.**
 
 Each phase lands as one or more focused branches/PRs (`chore/`, `feat/`, `fix/`,
 `sec/`), one logical task per branch, atomic Conventional Commits. No phase begins
@@ -160,7 +161,7 @@ Status per sub-step:
 - 5A.1 plan + ADR 0010 — DONE (PR #110, `5d62d29`).
 - 5A.2 `ledgerd` host — DONE (PR #112).
 - 5A.3 operator CLI — DONE (PR #113).
-- 5A.4 first CLI shim — NOT STARTED (needs approval).
+- 5A.4 first CLI shim — DONE (branch `feat/gh-pr-create-shim`, `safepulse-gh` for `gh pr create`).
 - Remaining Phase 5 interception surfaces (MCP/HTTP) — NOT STARTED (needs approval).
 
 ## Phase 5 — Interception surfaces — NOT STARTED (needs approval)

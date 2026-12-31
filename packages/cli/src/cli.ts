@@ -39,6 +39,7 @@ import {
 } from '@safepulse/daemon';
 
 import { parseCliArgv, type CliCommandKind, type CliCommandOptions } from './argv.js';
+import { errorEnvelopeLine, unknownOutcomeEnvelopeLine } from './envelope.js';
 
 /** The one correlation id a one-shot invocation carries. */
 export const CLI_REQUEST_ID = 'cli-1';
@@ -65,73 +66,6 @@ export interface CliIo {
 export interface RunCliOptions {
   /** Platform override; defaults to the host. Mirrors the parse/resolve seams. */
   platform?: string;
-}
-
-interface EnvelopeError {
-  readonly code: string;
-  readonly message: string;
-  readonly details: Readonly<Record<string, string>>;
-  readonly agentActions: readonly string[];
-}
-
-/**
- * Bounds an error message to printable ASCII of at most `MAX_MESSAGE_LENGTH`
- * characters, matching the schema/ledger/daemon envelope convention. Raw argv
- * values that reach a message (flag tokens, flag values, positionals) are
- * replaced with control characters so a secret or an oversized string can never
- * be echoed verbatim to stderr.
- */
-const MAX_MESSAGE_LENGTH = 200;
-const PRINTABLE_ASCII_ONLY = /[^\x20-\x7E]/g;
-
-function boundMessage(message: string): string {
-  return message.replace(PRINTABLE_ASCII_ONLY, '?').slice(0, MAX_MESSAGE_LENGTH);
-}
-
-/** Bounds one detail entry: printable-ASCII key (shape-checked) and value. */
-function boundDetail(key: string, value: string): readonly [string, string] {
-  const boundedKey = boundMessage(key).slice(0, 64);
-  const safeKey = /^[a-zA-Z][a-zA-Z0-9._-]*$/.test(boundedKey) ? boundedKey : 'detail';
-  return [safeKey, boundMessage(value)];
-}
-
-function boundDetails(details: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
-  const bounded: Record<string, string> = {};
-  for (const [key, value] of Object.entries(details).slice(0, 16)) {
-    const [safeKey, safeValue] = boundDetail(key, value);
-    bounded[safeKey] = safeValue;
-  }
-  return bounded;
-}
-
-function cliErrorLine(error: EnvelopeError): string {
-  return JSON.stringify({
-    v: DAEMON_IPC_PROTOCOL_VERSION,
-    id: CLI_REQUEST_ID,
-    result: {
-      ok: false,
-      error: {
-        code: error.code,
-        message: boundMessage(error.message),
-        details: boundDetails(error.details),
-        agentActions: error.agentActions,
-      },
-    },
-  });
-}
-
-function outcomeUnknownLine(error: EnvelopeError): string {
-  return JSON.stringify({
-    v: DAEMON_IPC_PROTOCOL_VERSION,
-    id: CLI_REQUEST_ID,
-    outcome: 'UNKNOWN',
-    error: {
-      code: error.code,
-      message: boundMessage(error.message),
-      details: boundDetails(error.details),
-      agentActions: error.agentActions,
-    },
-  });
 }
 
 function argsFor(command: CliCommandOptions): Record<string, unknown> {
@@ -184,7 +118,7 @@ export async function runCli(
   const parsed = parseCliArgv(argv, { platform });
   if (!parsed.ok) {
     io.writeStderr(
-      cliErrorLine({
+      errorEnvelopeLine(CLI_REQUEST_ID, {
         code: 'E_CLI_USAGE',
         message: parsed.error,
         details: { field: 'usage' },
@@ -207,7 +141,7 @@ export async function runCli(
   };
   const validated = parseDaemonIpcRequest(request, 'operator');
   if (!validated.ok) {
-    io.writeStderr(cliErrorLine(validated.error));
+    io.writeStderr(errorEnvelopeLine(CLI_REQUEST_ID, validated.error));
     return 1;
   }
 
@@ -218,13 +152,13 @@ export async function runCli(
     platform,
   });
   if (!endpoint.ok) {
-    io.writeStderr(cliErrorLine(endpoint.error));
+    io.writeStderr(errorEnvelopeLine(CLI_REQUEST_ID, endpoint.error));
     return 1;
   }
 
   const credential = await loadDaemonIpcCredentialFile(connection.operatorCredential, { platform });
   if (!credential.ok) {
-    io.writeStderr(cliErrorLine(credential.error));
+    io.writeStderr(errorEnvelopeLine(CLI_REQUEST_ID, credential.error));
     return 1;
   }
 
@@ -236,7 +170,7 @@ export async function runCli(
       : { responseTimeoutMs: connection.responseTimeoutMs }),
   });
   if (!clientResult.ok) {
-    io.writeStderr(cliErrorLine(clientResult.error));
+    io.writeStderr(errorEnvelopeLine(CLI_REQUEST_ID, clientResult.error));
     return 1;
   }
   const client = clientResult.value;
@@ -245,10 +179,10 @@ export async function runCli(
     const response = await client.call(validated.value);
     if (!response.ok) {
       if (response.error.code === 'E_DAEMON_OUTCOME_UNKNOWN') {
-        io.writeStderr(outcomeUnknownLine(response.error));
+        io.writeStderr(unknownOutcomeEnvelopeLine(CLI_REQUEST_ID, response.error));
         return 2;
       }
-      io.writeStderr(cliErrorLine(response.error));
+      io.writeStderr(errorEnvelopeLine(CLI_REQUEST_ID, response.error));
       return 1;
     }
 

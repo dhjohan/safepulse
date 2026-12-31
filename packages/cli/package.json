@@ -10,7 +10,8 @@
     }
   },
   "bin": {
-    "safepulse": "./bin/safepulse.mjs"
+    "safepulse": "./bin/safepulse.mjs",
+    "safepulse-gh": "./bin/safepulse-gh.mjs"
   },
   "files": [
     "dist",
@@ -25,6 +26,7 @@
   },
   "dependencies": {
     "@safepulse/daemon": "workspace:*",
+    "@safepulse/fingerprint": "workspace:*",
     "@safepulse/schema": "workspace:*"
   }
 }

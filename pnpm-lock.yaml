@@ -215,6 +215,9 @@ importers:
       '@safepulse/daemon':
         specifier: workspace:*
         version: link:../daemon
+      '@safepulse/fingerprint':
+        specifier: workspace:*
+        version: link:../fingerprint
       '@safepulse/schema':
         specifier: workspace:*
         version: link:../schema
