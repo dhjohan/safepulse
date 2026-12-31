@@ -159,7 +159,7 @@ Status per sub-step:
 
 - 5A.1 plan + ADR 0010 — DONE (PR #110, `5d62d29`).
 - 5A.2 `ledgerd` host — DONE (PR #112).
-- 5A.3 operator CLI — NOT STARTED (needs approval).
+- 5A.3 operator CLI — DONE (PR #113).
 - 5A.4 first CLI shim — NOT STARTED (needs approval).
 - Remaining Phase 5 interception surfaces (MCP/HTTP) — NOT STARTED (needs approval).
 
