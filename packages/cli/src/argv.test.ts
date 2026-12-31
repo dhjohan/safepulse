@@ -7,7 +7,12 @@
 
 import { describe, expect, test } from 'vitest';
 
-import { DEFAULT_INSTANCE, MAX_RETENTION_BATCH_SIZE, parseCliArgv } from './argv.js';
+import {
+  DEFAULT_INSTANCE,
+  MAX_RETENTION_BATCH_SIZE,
+  parseCliArgv,
+  type CliCommandOptions,
+} from './argv.js';
 
 const TS = '2026-02-01T10:00:00Z';
 const VALID_INTENT_ID = 'intent-cli-0001';
@@ -32,6 +37,11 @@ function parseError(argv: readonly string[], parent: { platform: string } = PARE
     throw new Error('expected a parse failure');
   }
   return result.error;
+}
+
+/** Narrows the discriminated command union to its optional timeout field. */
+function timeoutOf(command: CliCommandOptions): number | undefined {
+  return command.kind === 'quiesce' || command.kind === 'shutdown' ? command.timeoutMs : undefined;
 }
 
 describe('parseCliArgv', () => {
@@ -63,11 +73,13 @@ describe('parseCliArgv', () => {
 
   test('accepts the lifecycle commands with and without a timeout', () => {
     expect(
-      parseOk(['quiesce', '--operator-credential', 'c.txt'], WINDOWS).command.timeoutMs,
+      timeoutOf(parseOk(['quiesce', '--operator-credential', 'c.txt'], WINDOWS).command),
     ).toBeUndefined();
     expect(
-      parseOk(['quiesce', '--timeout-ms', '100', '--operator-credential', 'c.txt'], WINDOWS).command
-        .timeoutMs,
+      timeoutOf(
+        parseOk(['quiesce', '--timeout-ms', '100', '--operator-credential', 'c.txt'], WINDOWS)
+          .command,
+      ),
     ).toBe(100);
     expect(parseOk(['resume', '--operator-credential', 'c.txt'], WINDOWS).command.kind).toBe(
       'resume',
@@ -76,8 +88,10 @@ describe('parseCliArgv', () => {
       'reacquire',
     );
     expect(
-      parseOk(['shutdown', '--timeout-ms', '5', '--operator-credential', 'c.txt'], WINDOWS).command
-        .timeoutMs,
+      timeoutOf(
+        parseOk(['shutdown', '--timeout-ms', '5', '--operator-credential', 'c.txt'], WINDOWS)
+          .command,
+      ),
     ).toBe(5);
   });
 
@@ -193,6 +207,16 @@ describe('parseCliArgv', () => {
     );
     expect(options.connection.runtimeDir).toBe('/run/safepulse');
     expect(options.connection.instance).toBe('default-host');
+
+    // On Windows --runtime-dir is accepted (the parser keeps it) even though the
+    // endpoint resolver ignores it, and its absence is not an error.
+    const withRuntimeDir = parseOk(
+      ['status', '--operator-credential', 'c.txt', '--runtime-dir', 'C:\\runtime'],
+      WINDOWS,
+    );
+    expect(withRuntimeDir.connection.runtimeDir).toBe('C:\\runtime');
+    const withoutRuntimeDir = parseOk(['status', '--operator-credential', 'c.txt'], WINDOWS);
+    expect(withoutRuntimeDir.connection.runtimeDir).toBeUndefined();
   });
 
   test('rejects command-specific flags on the wrong commands', () => {
@@ -250,9 +274,7 @@ describe('parseCliArgv', () => {
         ],
         WINDOWS,
       ),
-    ).toBe(
-      "invalid --recovered-at '2026-02-01T10:00:00+00:00': expected a UTC RFC 3339 timestamp (e.g. 2026-02-01T10:00:00Z)",
-    );
+    ).toBe('invalid --recovered-at: expected a UTC RFC 3339 timestamp (e.g. 2026-02-01T10:00:00Z)');
     expect(
       parseError(
         [
@@ -269,18 +291,16 @@ describe('parseCliArgv', () => {
         ],
         WINDOWS,
       ),
-    ).toBe(
-      "invalid --retained-at '2023-02-29T10:00:00Z': expected a UTC RFC 3339 timestamp (e.g. 2026-02-01T10:00:00Z)",
-    );
+    ).toBe('invalid --retained-at: expected a UTC RFC 3339 timestamp (e.g. 2026-02-01T10:00:00Z)');
   });
 
   test('validates integers: positive timeout, non-negative days, bounded batch size', () => {
     expect(
       parseError(['quiesce', '--timeout-ms', '0', '--operator-credential', 'c.txt'], WINDOWS),
-    ).toBe("invalid --timeout-ms '0': expected a positive integer");
+    ).toBe('invalid --timeout-ms: expected a positive integer');
     expect(
       parseError(['quiesce', '--timeout-ms', '1.5', '--operator-credential', 'c.txt'], WINDOWS),
-    ).toBe("invalid --timeout-ms '1.5': expected a positive integer");
+    ).toBe('invalid --timeout-ms: expected a positive integer');
     expect(
       parseError(
         [
@@ -297,7 +317,7 @@ describe('parseCliArgv', () => {
         ],
         WINDOWS,
       ),
-    ).toBe("invalid --max-failed-safe-age-days '-1': expected an integer >= 0");
+    ).toBe('invalid --max-failed-safe-age-days: expected an integer >= 0');
     expect(
       parseError(
         [
@@ -314,7 +334,7 @@ describe('parseCliArgv', () => {
         ],
         WINDOWS,
       ),
-    ).toBe("invalid --batch-size '0': expected an integer between 1 and 500");
+    ).toBe('invalid --batch-size: expected an integer between 1 and 500');
     expect(
       parseError(
         [
@@ -331,7 +351,7 @@ describe('parseCliArgv', () => {
         ],
         WINDOWS,
       ),
-    ).toBe("invalid --batch-size '501': expected an integer between 1 and 500");
+    ).toBe('invalid --batch-size: expected an integer between 1 and 500');
   });
 
   test('validates --response-timeout-ms', () => {
@@ -340,11 +360,45 @@ describe('parseCliArgv', () => {
         ['status', '--response-timeout-ms', '0', '--operator-credential', 'c.txt'],
         WINDOWS,
       ),
-    ).toBe("invalid --response-timeout-ms '0': expected a positive integer");
+    ).toBe('invalid --response-timeout-ms: expected a positive integer');
     const options = parseOk(
       ['status', '--response-timeout-ms', '5000', '--operator-credential', 'c.txt'],
       WINDOWS,
     );
     expect(options.connection.responseTimeoutMs).toBe(5000);
+  });
+
+  test('never echoes raw argv values verbatim in error messages', () => {
+    // A secret embedded in a flag token is stripped down to the flag name.
+    expect(
+      parseError(
+        ['status', '--credential=hunter2secret', '--operator-credential', 'c.txt'],
+        WINDOWS,
+      ),
+    ).toBe('unknown flag: --credential');
+    // A secret passed as a value cannot reach the message.
+    expect(
+      parseError(
+        ['quiesce', '--timeout-ms', 'topsecret', '--operator-credential', 'c.txt'],
+        WINDOWS,
+      ),
+    ).toBe('invalid --timeout-ms: expected a positive integer');
+    // An oversized positional argument is truncated, never echoed whole.
+    expect(parseError(['status', 'x'.repeat(500), '--operator-credential', 'c.txt'], WINDOWS)).toBe(
+      `unexpected argument: ${'x'.repeat(32)}`,
+    );
+    // Control characters in a positional are not echoed.
+    expect(parseError(['status', 'evil\nnow', '--operator-credential', 'c.txt'], WINDOWS)).toBe(
+      'unexpected argument: evil',
+    );
+  });
+
+  test('rejects an empty --instance and an empty credential value', () => {
+    expect(
+      parseError(['status', '--instance', '', '--operator-credential', 'c.txt'], WINDOWS),
+    ).toBe('invalid --instance: expected a non-empty value');
+    expect(parseError(['status', '--operator-credential', ''], WINDOWS)).toBe(
+      'missing required flag: --operator-credential',
+    );
   });
 });

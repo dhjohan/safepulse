@@ -12,7 +12,19 @@
  *
  * No banner, no ads, no credential material: error envelopes carry the
  * daemon's own bounded `{ code, message, details, agentActions }` shape, which
- * never carries file paths, credential bytes, or raw flags.
+ * never carries file paths, credential bytes, or raw flags. Messages are
+ * re-bounded here to printable ASCII of at most 200 characters regardless of
+ * their source, so a raw argv value can never be echoed verbatim.
+ *
+ * `E_CLI_USAGE` is a CLI-local code: it is not part of `DAEMON_ERROR_CODES`,
+ * `LEDGER_STORAGE_ERROR_CODES`, or `SCHEMA_ERROR_CODES`. A consumer that parses
+ * CLI stderr must not assume it can decode every envelope with
+ * `parseDaemonIpcResponse`; usage/config failures carry `E_CLI_USAGE` instead.
+ *
+ * Lifecycle note: a clean `shutdown` tears the IPC listener down before the
+ * response frame is written, so `safepulse shutdown` over IPC exits 2 with an
+ * `UNKNOWN` outcome envelope rather than 0. That is the conservative outcome
+ * contract (ADR 0005 / ADR 0010), not a hang or a lost mutation.
  */
 
 import {
@@ -62,6 +74,36 @@ interface EnvelopeError {
   readonly agentActions: readonly string[];
 }
 
+/**
+ * Bounds an error message to printable ASCII of at most `MAX_MESSAGE_LENGTH`
+ * characters, matching the schema/ledger/daemon envelope convention. Raw argv
+ * values that reach a message (flag tokens, flag values, positionals) are
+ * replaced with control characters so a secret or an oversized string can never
+ * be echoed verbatim to stderr.
+ */
+const MAX_MESSAGE_LENGTH = 200;
+const PRINTABLE_ASCII_ONLY = /[^\x20-\x7E]/g;
+
+function boundMessage(message: string): string {
+  return message.replace(PRINTABLE_ASCII_ONLY, '?').slice(0, MAX_MESSAGE_LENGTH);
+}
+
+/** Bounds one detail entry: printable-ASCII key (shape-checked) and value. */
+function boundDetail(key: string, value: string): readonly [string, string] {
+  const boundedKey = boundMessage(key).slice(0, 64);
+  const safeKey = /^[a-zA-Z][a-zA-Z0-9._-]*$/.test(boundedKey) ? boundedKey : 'detail';
+  return [safeKey, boundMessage(value)];
+}
+
+function boundDetails(details: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+  const bounded: Record<string, string> = {};
+  for (const [key, value] of Object.entries(details).slice(0, 16)) {
+    const [safeKey, safeValue] = boundDetail(key, value);
+    bounded[safeKey] = safeValue;
+  }
+  return bounded;
+}
+
 function cliErrorLine(error: EnvelopeError): string {
   return JSON.stringify({
     v: DAEMON_IPC_PROTOCOL_VERSION,
@@ -70,8 +112,8 @@ function cliErrorLine(error: EnvelopeError): string {
       ok: false,
       error: {
         code: error.code,
-        message: error.message,
-        details: error.details,
+        message: boundMessage(error.message),
+        details: boundDetails(error.details),
         agentActions: error.agentActions,
       },
     },
@@ -85,8 +127,8 @@ function outcomeUnknownLine(error: EnvelopeError): string {
     outcome: 'UNKNOWN',
     error: {
       code: error.code,
-      message: error.message,
-      details: error.details,
+      message: boundMessage(error.message),
+      details: boundDetails(error.details),
       agentActions: error.agentActions,
     },
   });
@@ -102,11 +144,9 @@ function argsFor(command: CliCommandOptions): Record<string, unknown> {
       return {};
     case 'intent-get':
     case 'claims-list':
-      // An absent intentId means the parse layer let something through; the
-      // protocol gate below will convert it into a bounded exit-1 envelope.
-      return command.intentId === undefined ? {} : { intentId: command.intentId };
+      return { intentId: command.intentId };
     case 'recovery-run':
-      return command.recoveredAt === undefined ? {} : { recoveredAt: command.recoveredAt };
+      return { recoveredAt: command.recoveredAt };
     case 'retention-run':
       return {
         retainedAt: command.retainedAt,
@@ -155,6 +195,22 @@ export async function runCli(
   }
   const { command, connection } = parsed.options;
 
+  // Build and validate the IPC request before opening an authenticated
+  // connection. If argv.ts ever drifted from protocol.ts, this fails closed
+  // locally with a bounded envelope instead of connecting and authenticating
+  // first.
+  const request = {
+    v: DAEMON_IPC_PROTOCOL_VERSION,
+    id: CLI_REQUEST_ID,
+    operation: OPERATION_FOR[command.kind],
+    args: argsFor(command),
+  };
+  const validated = parseDaemonIpcRequest(request, 'operator');
+  if (!validated.ok) {
+    io.writeStderr(cliErrorLine(validated.error));
+    return 1;
+  }
+
   const endpoint = resolveDaemonIpcEndpoint({
     instance: connection.instance,
     role: 'operator',
@@ -186,18 +242,6 @@ export async function runCli(
   const client = clientResult.value;
 
   try {
-    const request = {
-      v: DAEMON_IPC_PROTOCOL_VERSION,
-      id: CLI_REQUEST_ID,
-      operation: OPERATION_FOR[command.kind],
-      args: argsFor(command),
-    };
-    const validated = parseDaemonIpcRequest(request, 'operator');
-    if (!validated.ok) {
-      io.writeStderr(cliErrorLine(validated.error));
-      return 1;
-    }
-
     const response = await client.call(validated.value);
     if (!response.ok) {
       if (response.error.code === 'E_DAEMON_OUTCOME_UNKNOWN') {

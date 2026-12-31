@@ -39,14 +39,14 @@ Corepack), workspace `packages/*`, `strictPeerDependencies: true`,
 
 ### Per-package dependencies (exact)
 
-| Package                  | Dependencies                                                     | Notes                                                               |
-| :----------------------- | :--------------------------------------------------------------- | :------------------------------------------------------------------ |
-| `@safepulse/schema`      | `zod@4.6.7`                                                      | Pure domain package.                                                |
-| `@safepulse/fingerprint` | none (dev: `@safepulse/schema` workspace)                        | Pure root export; `./node` is the only Node digest adapter.         |
-| `@safepulse/ledger`      | `@safepulse/schema` (workspace), `better-sqlite3@13.2.0`         | dev: `@types/better-sqlite3@9.6.0`.                                 |
-| `@safepulse/daemon`      | `@safepulse/ledger` (workspace), `@safepulse/schema` (workspace) | No native dependency of its own.                                    |
-| `@safepulse/cli`         | `@safepulse/daemon` (workspace), `@safepulse/schema` (workspace) | Private; operator CLI only, agent subcommands deferred to Phase 5B. |
-| `@safepulse/core`        | none                                                             | Vestigial (D-6); do not build on it.                                |
+| Package                  | Dependencies                                                     | Notes                                                                                                                                                  |
+| :----------------------- | :--------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@safepulse/schema`      | `zod@4.6.7`                                                      | Pure domain package.                                                                                                                                   |
+| `@safepulse/fingerprint` | none (dev: `@safepulse/schema` workspace)                        | Pure root export; `./node` is the only Node digest adapter.                                                                                            |
+| `@safepulse/ledger`      | `@safepulse/schema` (workspace), `better-sqlite3@13.2.0`         | dev: `@types/better-sqlite3@9.6.0`.                                                                                                                    |
+| `@safepulse/daemon`      | `@safepulse/ledger` (workspace), `@safepulse/schema` (workspace) | No native dependency of its own.                                                                                                                       |
+| `@safepulse/cli`         | `@safepulse/daemon` (workspace), `@safepulse/schema` (workspace) | Private; operator CLI (`safepulse`) now; agent CLI shims (`safepulse-gh`) arrive in 5A.4 as separate entrypoints with separate credentials (ADR 0010). |
+| `@safepulse/core`        | none                                                             | Vestigial (D-6); do not build on it.                                                                                                                   |
 
 ### Tooling pins (outside npm)
 

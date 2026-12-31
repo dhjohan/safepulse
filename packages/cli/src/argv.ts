@@ -30,16 +30,27 @@ export type CliCommandKind =
   | 'reacquire'
   | 'shutdown';
 
-/** Parsed, validated command. Absent fields are absent keys, not undefined. */
-export interface CliCommandOptions {
-  readonly kind: CliCommandKind;
-  readonly intentId?: string;
-  readonly recoveredAt?: string;
-  readonly retainedAt?: string;
-  readonly maxFailedSafeAgeDays?: number;
-  readonly batchSize?: number;
-  readonly timeoutMs?: number;
-}
+/**
+ * Parsed, validated command. A discriminated union on `kind`: fields a command
+ * does not carry are absent from the type, not just from the value.
+ */
+export type CliCommandOptions =
+  | { readonly kind: 'status' }
+  | { readonly kind: 'describe' }
+  | { readonly kind: 'integrity-inspect' }
+  | { readonly kind: 'intent-get'; readonly intentId: string }
+  | { readonly kind: 'claims-list'; readonly intentId: string }
+  | { readonly kind: 'recovery-run'; readonly recoveredAt: string }
+  | {
+      readonly kind: 'retention-run';
+      readonly retainedAt: string;
+      readonly maxFailedSafeAgeDays: number;
+      readonly batchSize: number;
+    }
+  | { readonly kind: 'quiesce'; readonly timeoutMs?: number }
+  | { readonly kind: 'resume' }
+  | { readonly kind: 'reacquire' }
+  | { readonly kind: 'shutdown'; readonly timeoutMs?: number };
 
 /** Parsed, validated connection options. */
 export interface CliConnectionOptions {
@@ -95,10 +106,23 @@ const COMMAND_SPEC: Readonly<
 const KNOWN_FLAGS: ReadonlySet<string> = new Set([
   ...REJECTED_FLAGS,
   ...CONNECTION_FLAGS,
-  ...['recovery-run', 'retention-run', 'quiesce', 'shutdown'].flatMap(
-    (kind) => COMMAND_SPEC[kind as CliCommandKind].flags,
-  ),
+  ...Object.values(COMMAND_SPEC).flatMap((spec) => spec.flags),
 ]);
+
+/**
+ * Echoes at most a safe token fragment; anything else becomes a placeholder.
+ * Messages never carry caller-supplied values verbatim.
+ */
+function echoToken(raw: string): string {
+  const match = /^[A-Za-z0-9-]{1,32}/.exec(raw);
+  return match ? match[0] : '<arg>';
+}
+
+/** Echoes at most a flag name (never an embedded value); else a placeholder. */
+function echoFlag(raw: string): string {
+  const match = /^--[A-Za-z0-9-]{1,64}/.exec(raw);
+  return match ? match[0] : '<flag>';
+}
 
 /** Parses a digit-only integer, never a scientific/float form. */
 function parseDigitsInteger(raw: string): number | null {
@@ -117,7 +141,7 @@ function parseTimestampFlag(
   if (!parsed.success) {
     return {
       ok: false,
-      error: `invalid ${flag} '${raw}': expected a UTC RFC 3339 timestamp (e.g. 2026-02-01T10:00:00Z)`,
+      error: `invalid ${flag}: expected a UTC RFC 3339 timestamp (e.g. 2026-02-01T10:00:00Z)`,
     };
   }
   return { ok: true, value: parsed.data };
@@ -149,17 +173,17 @@ export function parseCliArgv(
       continue;
     }
     if (REJECTED_FLAGS.has(token)) {
-      return { ok: false, error: `unsupported flag: ${token}` };
+      return { ok: false, error: `unsupported flag: ${echoFlag(token)}` };
     }
     if (!KNOWN_FLAGS.has(token)) {
-      return { ok: false, error: `unknown flag: ${token}` };
+      return { ok: false, error: `unknown flag: ${echoFlag(token)}` };
     }
     const value = argv[index + 1];
     if (value === undefined || value.startsWith('--')) {
-      return { ok: false, error: `flag ${token} requires a value` };
+      return { ok: false, error: `flag ${echoFlag(token)} requires a value` };
     }
     if (flags.has(token)) {
-      return { ok: false, error: `duplicate flag: ${token}` };
+      return { ok: false, error: `duplicate flag: ${echoFlag(token)}` };
     }
     flags.set(token, value);
     index += 1;
@@ -190,7 +214,7 @@ export function parseCliArgv(
     if (CONNECTION_FLAGS.has(flag) || spec.flags.includes(flag)) {
       continue;
     }
-    return { ok: false, error: `unsupported flag for command: ${flag}` };
+    return { ok: false, error: `unsupported flag for command: ${echoFlag(flag)}` };
   }
   for (const required of spec.required) {
     if (!flags.has(required)) {
@@ -199,6 +223,9 @@ export function parseCliArgv(
   }
 
   const instance = flags.get('--instance') ?? DEFAULT_INSTANCE;
+  if (instance === '') {
+    return { ok: false, error: 'invalid --instance: expected a non-empty value' };
+  }
   const operatorCredential = flags.get('--operator-credential');
   if (operatorCredential === undefined || operatorCredential === '') {
     return { ok: false, error: 'missing required flag: --operator-credential' };
@@ -215,7 +242,7 @@ export function parseCliArgv(
     if (parsed === null || parsed <= 0) {
       return {
         ok: false,
-        error: `invalid --response-timeout-ms '${rawTimeout}': expected a positive integer`,
+        error: 'invalid --response-timeout-ms: expected a positive integer',
       };
     }
     responseTimeoutMs = parsed;
@@ -228,7 +255,7 @@ export function parseCliArgv(
     if (parsed === null || parsed <= 0) {
       return {
         ok: false,
-        error: `invalid --timeout-ms '${rawTimeoutMs}': expected a positive integer`,
+        error: 'invalid --timeout-ms: expected a positive integer',
       };
     }
     timeoutMs = parsed;
@@ -261,7 +288,7 @@ export function parseCliArgv(
     if (parsed === null) {
       return {
         ok: false,
-        error: `invalid --max-failed-safe-age-days '${rawMaxDays}': expected an integer >= 0`,
+        error: 'invalid --max-failed-safe-age-days: expected an integer >= 0',
       };
     }
     maxFailedSafeAgeDays = parsed;
@@ -274,24 +301,29 @@ export function parseCliArgv(
     if (parsed === null || parsed < 1 || parsed > MAX_RETENTION_BATCH_SIZE) {
       return {
         ok: false,
-        error: `invalid --batch-size '${rawBatchSize}': expected an integer between 1 and ${String(MAX_RETENTION_BATCH_SIZE)}`,
+        error: `invalid --batch-size: expected an integer between 1 and ${String(MAX_RETENTION_BATCH_SIZE)}`,
       };
     }
     batchSize = parsed;
   }
 
+  const command = buildCommand(
+    kind,
+    intentId,
+    recoveredAt,
+    retainedAt,
+    maxFailedSafeAgeDays,
+    batchSize,
+    timeoutMs,
+  );
+  if (!command.ok) {
+    return command;
+  }
+
   return {
     ok: true,
     options: {
-      command: {
-        kind,
-        ...(intentId === undefined ? {} : { intentId }),
-        ...(recoveredAt === undefined ? {} : { recoveredAt }),
-        ...(retainedAt === undefined ? {} : { retainedAt }),
-        ...(maxFailedSafeAgeDays === undefined ? {} : { maxFailedSafeAgeDays }),
-        ...(batchSize === undefined ? {} : { batchSize }),
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
-      },
+      command: command.value,
       connection: {
         instance,
         operatorCredential,
@@ -300,6 +332,58 @@ export function parseCliArgv(
       },
     },
   };
+}
+
+/**
+ * Narrows the validated loose fields into the discriminated command union.
+ * Each field is only present on the kinds that carry it, so callers get the
+ * exact shape instead of a bag of optional properties. The per-kind branches
+ * assert the field the validation layer already guaranteed; a missing one is a
+ * construction invariant violation, returned as a bounded failure rather than
+ * silently defaulted.
+ */
+function buildCommand(
+  kind: CliCommandKind,
+  intentId: string | undefined,
+  recoveredAt: string | undefined,
+  retainedAt: string | undefined,
+  maxFailedSafeAgeDays: number | undefined,
+  batchSize: number | undefined,
+  timeoutMs: number | undefined,
+): { ok: true; value: CliCommandOptions } | { ok: false; error: string } {
+  switch (kind) {
+    case 'status':
+    case 'describe':
+    case 'integrity-inspect':
+    case 'resume':
+    case 'reacquire':
+      return { ok: true, value: { kind } };
+    case 'intent-get':
+    case 'claims-list':
+      if (intentId === undefined) {
+        return { ok: false, error: `invalid command: ${kind} requires an intentId` };
+      }
+      return { ok: true, value: { kind, intentId } };
+    case 'recovery-run':
+      if (recoveredAt === undefined) {
+        return { ok: false, error: 'invalid command: recovery-run requires a recoveredAt' };
+      }
+      return { ok: true, value: { kind, recoveredAt } };
+    case 'retention-run':
+      if (
+        retainedAt === undefined ||
+        maxFailedSafeAgeDays === undefined ||
+        batchSize === undefined
+      ) {
+        return { ok: false, error: 'invalid command: retention-run requires all retention flags' };
+      }
+      return { ok: true, value: { kind, retainedAt, maxFailedSafeAgeDays, batchSize } };
+    case 'quiesce':
+    case 'shutdown':
+      return timeoutMs === undefined
+        ? { ok: true, value: { kind } }
+        : { ok: true, value: { kind, timeoutMs } };
+  }
 }
 
 type CommandClass =
@@ -319,7 +403,7 @@ function classifyCommand(positional: readonly string[]): CommandClass {
     first === 'shutdown'
   ) {
     if (second !== undefined) {
-      return { ok: false, error: `unexpected argument: ${second}` };
+      return { ok: false, error: `unexpected argument: ${echoToken(second)}` };
     }
     return { ok: true, kind: first };
   }
@@ -327,11 +411,11 @@ function classifyCommand(positional: readonly string[]): CommandClass {
     if (second !== 'inspect') {
       return {
         ok: false,
-        error: `unknown command: integrity${second !== undefined ? ` ${second}` : ''}`,
+        error: `unknown command: integrity${second !== undefined ? ` ${echoToken(second)}` : ''}`,
       };
     }
     if (third !== undefined) {
-      return { ok: false, error: `unexpected argument: ${third}` };
+      return { ok: false, error: `unexpected argument: ${echoToken(third)}` };
     }
     return { ok: true, kind: 'integrity-inspect' };
   }
@@ -339,14 +423,14 @@ function classifyCommand(positional: readonly string[]): CommandClass {
     if (second !== 'get') {
       return {
         ok: false,
-        error: `unknown command: intent${second !== undefined ? ` ${second}` : ''}`,
+        error: `unknown command: intent${second !== undefined ? ` ${echoToken(second)}` : ''}`,
       };
     }
     if (third === undefined) {
       return { ok: false, error: 'intent get requires an intentId' };
     }
     if (positional.length !== 3) {
-      return { ok: false, error: `unexpected argument: ${positional[3] ?? ''}` };
+      return { ok: false, error: 'unexpected argument' };
     }
     return { ok: true, kind: 'intent-get', intentId: third };
   }
@@ -354,14 +438,14 @@ function classifyCommand(positional: readonly string[]): CommandClass {
     if (second !== 'list') {
       return {
         ok: false,
-        error: `unknown command: claims${second !== undefined ? ` ${second}` : ''}`,
+        error: `unknown command: claims${second !== undefined ? ` ${echoToken(second)}` : ''}`,
       };
     }
     if (third === undefined) {
       return { ok: false, error: 'claims list requires an intentId' };
     }
     if (positional.length !== 3) {
-      return { ok: false, error: `unexpected argument: ${positional[3] ?? ''}` };
+      return { ok: false, error: 'unexpected argument' };
     }
     return { ok: true, kind: 'claims-list', intentId: third };
   }
@@ -369,11 +453,11 @@ function classifyCommand(positional: readonly string[]): CommandClass {
     if (second !== 'run') {
       return {
         ok: false,
-        error: `unknown command: recovery${second !== undefined ? ` ${second}` : ''}`,
+        error: `unknown command: recovery${second !== undefined ? ` ${echoToken(second)}` : ''}`,
       };
     }
     if (third !== undefined) {
-      return { ok: false, error: `unexpected argument: ${third}` };
+      return { ok: false, error: `unexpected argument: ${echoToken(third)}` };
     }
     return { ok: true, kind: 'recovery-run' };
   }
@@ -381,13 +465,13 @@ function classifyCommand(positional: readonly string[]): CommandClass {
     if (second !== 'run') {
       return {
         ok: false,
-        error: `unknown command: retention${second !== undefined ? ` ${second}` : ''}`,
+        error: `unknown command: retention${second !== undefined ? ` ${echoToken(second)}` : ''}`,
       };
     }
     if (third !== undefined) {
-      return { ok: false, error: `unexpected argument: ${third}` };
+      return { ok: false, error: `unexpected argument: ${echoToken(third)}` };
     }
     return { ok: true, kind: 'retention-run' };
   }
-  return { ok: false, error: `unknown command: ${first}` };
+  return { ok: false, error: `unknown command: ${echoToken(first)}` };
 }
